@@ -53,8 +53,10 @@ ai00-engine --help
 
 ## Web 管理与测试台
 
-`ai00-engine`（或 `serve`）启动后浏览器打开 `http://127.0.0.1:8080/`，左侧「管理测试台」按钮或设置里的
-`engine / 测试台` 标签提供：
+`ai00-engine`（或 `serve`）启动后浏览器打开 `http://127.0.0.1:8080/` 即为现代化 Ai00-X Engine Console
+（暗色/浅色主题、Geist 自托管字体，参考 Unsloth/Strata 风格重设计）；经典聊天工作台仍保留在 `http://127.0.0.1:8080/chat`，Console 侧栏与各页面均有入口。
+
+Console 的概览 / 模型管理 / 对话测试 / RWKV 实验室 / 系统与连接页面提供：
 
 - **引擎状态**：读取 `GET /api/engine` 与 `/api/stats`，显示版本、后端/GPU、上下文与并发槽位、模型目录、已加载模型、当前运行态；支持模型列表/加载切换（models 页）与一键卸载当前模型。
 - **Chat 完成测试**：直接向 `/v1/chat/completions` 发送非流式测试请求，显示回复、HTTP 状态、耗时、prompt/decode tok/s 与 token 数。

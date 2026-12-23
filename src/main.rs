@@ -4002,8 +4002,18 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                             oc.fetch_sub(1, Relaxed);
                             return;
                         }
-                        Ok(r) if r.method == "GET" && r.path == "/" && !no_webui && (k.read().unwrap().any() || serve::host_ok(&r.host, &a, &allowed)) => {
-                            let _ = write!(&c, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{PAGE}", PAGE.len(), cors = serve::cors(&c));
+                        Ok(r) if r.method == "GET" && (r.path == "/" || r.path == "/chat") && !no_webui && (k.read().unwrap().any() || serve::host_ok(&r.host, &a, &allowed)) => {
+                            let page = if r.path == "/chat" { PAGE } else { serve::CONSOLE };
+                            let _ = write!(&c, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{page}", page.len(), cors = serve::cors(&c));
+                            oc.fetch_sub(1, Relaxed);
+                            return;
+                        }
+                        // Self-hosted fonts of the console page under /fonts/, embedded like the page itself.
+                        Ok(r) if r.method == "GET" && (k.read().unwrap().any() || serve::host_ok(&r.host, &a, &allowed))
+                            && let Some(file) = r.path.strip_prefix("/fonts/")
+                            && let Some((_, ty, b)) = serve::FONTS.iter().find(|&(n, _, _)| *n == file) => {
+                            let _ = write!(&c, "HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\nCache-Control: max-age=31536000, immutable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len());
+                            let _ = c.write_all(b);
                             oc.fetch_sub(1, Relaxed);
                             return;
                         }
@@ -6854,7 +6864,7 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                 "loaded": loaded,
                 "options": {"gpu": e.gpu, "backend": backend, "parallel": e.parallel, "ctx": e.ctx, "devices": e.device},
                 "exe": std::env::current_exe().ok().map(|p| p.display().to_string()),
-                "endpoints": {"openai": "/v1", "health": "/health", "web": "/"}
+                "endpoints": {"openai": "/v1", "health": "/health", "web": "/", "chat": "/chat"}
             });
             send(&mut w, "200 OK", info)
         }

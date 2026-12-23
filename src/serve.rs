@@ -442,8 +442,17 @@ pub fn held(c: &mut impl std::io::Write, last: &mut std::time::Instant) -> bool 
 }
 
 /// `Authorization` header check for `--api-key`, without an early exit on the first differing byte.
-/// The chat page of `serve`.
+/// The legacy chat workspace page of `serve` (`/chat`).
 pub const PAGE: &str = include_str!("web/index.html");
+/// The Ai00-X Engine management/test console served at `/`.
+pub const CONSOLE: &str = include_str!("web/console.html");
+/// Self-hosted Geist / Geist Mono fonts for the console (SIL OFL 1.1, see `web/fonts/Geist-OFL.txt`).
+pub const FONTS: &[(&str, &str, &[u8])] = &[
+    ("Geist-latin.woff2", "font/woff2", include_bytes!("web/fonts/Geist-latin.woff2")),
+    ("Geist-latin-ext.woff2", "font/woff2", include_bytes!("web/fonts/Geist-latin-ext.woff2")),
+    ("GeistMono-latin.woff2", "font/woff2", include_bytes!("web/fonts/GeistMono-latin.woff2")),
+    ("GeistMono-latin-ext.woff2", "font/woff2", include_bytes!("web/fonts/GeistMono-latin-ext.woff2")),
+];
 
 /// The KaTeX files the chat page needs to show math in replies, by the path they are served at. Embedded like the
 /// page itself, so the server stays one file that works without the network.
