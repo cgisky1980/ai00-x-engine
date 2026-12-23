@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2024"
 # `if let` match guards are stable from 1.95.
 rust-version = "1.95"
-license-file = "LICENSE.md"
-description = "Ai00-X standalone GGUF inference engine (derived from RustingStrata, see NOTICE.md)"
+license = "Apache-2.0 OR MIT"
+description = "Ai00-X Engine: high-performance pure-Rust GGUF inference engine with RWKV-7, MoE, ASR/TTS and OpenAI-compatible server"
 publish = false
 readme = "README.md"
-keywords = ["llm", "gguf", "inference", "cuda", "vulkan"]
+keywords = ["llm", "gguf", "rwkv", "moe", "inference"]
 categories = ["science", "command-line-utilities"]
 
 # Standalone workspace: the engine is built and shipped as an independent process,

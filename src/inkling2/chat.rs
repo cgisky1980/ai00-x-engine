@@ -1,4 +1,4 @@
-//! `rustingstrata generate|chat|serve` for Inkling 2: greedy, GPU for the matvecs and the expert cache, state kept across turns.
+//! `ai00-engine generate|chat|serve` for Inkling 2: greedy, GPU for the matvecs and the expert cache, state kept across turns.
 //! A reply is a list of blocks, each `<|message_model|>`, a content token, the body and `<|end_message|>`; the model
 //! writes the block headers itself, so the prompt has no generation prefix.
 use super::forward::{Checkpoint, Inkling2Model};
@@ -357,7 +357,7 @@ pub fn decode_with(
     (n, false)
 }
 
-/// `rustingstrata generate`: raw prompt (no template), prints the continuation with its block tokens.
+/// `ai00-engine generate`: raw prompt (no template), prints the continuation with its block tokens.
 pub fn generate(g: &Gguf, prompt: &str, n: usize) -> anyhow::Result<()> {
     generate_opts(g, prompt, n, Inkling2Opts::default())
 }
@@ -501,7 +501,7 @@ pub fn chat_image_opts(
     Ok(())
 }
 
-/// The chat of `rustingstrata serve` for Inkling 2 (see `serve::Own`): one request at a time, JSON or SSE, with the
+/// The chat of `ai00-engine serve` for Inkling 2 (see `serve::Own`): one request at a time, JSON or SSE, with the
 /// sampler, `reasoning_effort`, `thinking_budget`, `stop` strings, images (with a projector) and the drafts of `opts`.
 /// Thinking is on unless the request turns it off (`chat_template_kwargs.enable_thinking: false`); it arrives as `reasoning_content`.
 /// The state is reused when the new prompt extends the last sequence or the prompt of the last turn (a checkpoint),

@@ -29,7 +29,7 @@ fn fallback_render(msgs: &[Msg]) -> String {
     s
 }
 
-/// The chat of `rustingstrata serve` for RWKV-7 GGUF files: one request at a time, JSON or SSE.
+/// The chat of `ai00-engine serve` for RWKV-7 GGUF files: one request at a time, JSON or SSE.
 /// The prompt comes from the GGUF's `tokenizer.chat_template`; sampling follows the request's
 /// OpenAI fields (greedy when temperature is 0, the default).
 pub fn serve<'a>(

@@ -316,7 +316,7 @@ impl Gguf {
 
     /// A Qwen3.8 Flash-Next file without its n-gram table (`-noPLE`) takes the table from another GGUF: `--ple`
     /// (`STRATA_PLE`), else the one file next to the model whose name has "PLE" in it and that holds the table, as
-    /// llama.cpp's `--ple` and Strata load it (issue #127).
+    /// llama.cpp's `--ple` and Ai00-X Engine loads it (issue #127).
     fn add_ple(&mut self, path: &Path, ple: Option<PathBuf>) -> anyhow::Result<()> {
         let Some(arch) = self.meta.get("general.architecture").and_then(Value::as_str) else { return Ok(()) };
         // Not a file that was already taken as a shard.

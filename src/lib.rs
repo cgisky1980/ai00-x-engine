@@ -1,4 +1,4 @@
-//! Ai00-X standalone GGUF inference engine (a modified derivative of RustingStrata; see `NOTICE.md`).
+//! Ai00-X Engine — 高性能纯 Rust GGUF 推理引擎（RWKV-7 / MoE / ASR / TTS）。
 //!
 //! The crate builds both the `ai00-engine` CLI binary and this reusable Rust library. Public modules cover the GGUF
 //! reader ([`gguf`]), tokenizer ([`tokenizer`]), model forward backends ([`model`], [`rwkv7`], [`gpu_model`]),

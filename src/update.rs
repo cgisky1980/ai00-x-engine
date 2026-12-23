@@ -1,10 +1,9 @@
-//! Ai00-X modification: upstream RustingStrata's self-updater (GitHub release check and binary swap) is disabled.
-//! `ai00-engine` ships and updates together with the Ai00-X desktop client, so it must never replace itself with an
-//! upstream binary or call GitHub at startup.
+//! 自动更新已禁用：`ai00-engine` 随 Ai00-X 桌面客户端一起分发与更新，启动时不访问 GitHub，
+//! 也不会替换自身二进制。
 
 use anyhow::bail;
 
-/// Upstream printed a "newer release is out" line from a background GitHub request; removed for Ai00-X.
+/// 保留接口：启动时不检查新版本。
 pub fn notice() {}
 
 /// Self-update is disabled: the engine is versioned and updated with the Ai00-X client.

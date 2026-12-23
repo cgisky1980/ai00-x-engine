@@ -1,4 +1,4 @@
-//! The small HTTP/1.1 subset `rustingstrata serve` speaks (std::net, one request per connection) and its chat request.
+//! The small HTTP/1.1 subset `ai00-engine serve` speaks (std::net, one request per connection) and its chat request.
 
 use crate::chat::{Json, Msg, tool_def};
 use anyhow::{Context, bail};
@@ -1181,7 +1181,7 @@ pub struct Last {
     pub finish: String,
 }
 
-/// Totals of answered chat requests for one model or one API key, kept across server runs (`rustingstrata stats`).
+/// Totals of answered chat requests for one model or one API key, kept across server runs (`ai00-engine stats`).
 #[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Totals {
@@ -1196,7 +1196,7 @@ pub struct Totals {
     pub last: u64,
 }
 
-/// The file behind `rustingstrata stats`: totals by model and by key name ("open" without `--api-keys`).
+/// The file behind `ai00-engine stats`: totals by model and by key name ("open" without `--api-keys`).
 #[derive(Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Usage {
@@ -1242,7 +1242,7 @@ impl Usage {
         Ok(std::fs::rename(&tmp, path)?)
     }
 
-    /// The table `rustingstrata stats` prints.
+    /// The table `ai00-engine stats` prints.
     pub fn table(&self) -> String {
         let n = |v: u64| match v {
             v if v >= 1_000_000_000 => format!("{:.2}B", v as f64 / 1e9),

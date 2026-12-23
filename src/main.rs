@@ -18,7 +18,7 @@ use std::{collections::BTreeMap, net::{TcpListener, TcpStream}, sync::atomic::Or
 #[derive(Parser)]
 #[command(name = "ai00-engine", version, about = "Ai00-X standalone inference engine for GGUF models (RWKV-7, Qwen, Gemma, DeepSeek, ...)")]
 struct Cli {
-    /// Without a command, strata serves the chat page on 127.0.0.1:8080 on the GPU (else the CPU) and opens it in
+    /// Without a command, ai00-engine serves the chat page on 127.0.0.1:8080 on the GPU (else the CPU) and opens it in
     /// the browser.
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -266,7 +266,7 @@ struct Engine {
     #[arg(long, value_parser = ["f16", "q8", "q5", "q4", "q2", "turbo4", "turbo3", "turbo2"])]
     v: Option<String>,
     /// KV cache in host RAM: `all` for every attention layer, or N for the layers from block N on (counted from 0).
-    /// The VRAM it frees holds expert slots (docs/USAGE.md, "KV cache in host RAM"). Overrides `STRATA_KV_HOST`.
+    /// The VRAM it frees holds expert slots (docs/en/USAGE.md, "KV cache in host RAM"). Overrides `STRATA_KV_HOST`.
     #[arg(long, value_name = "all|N", value_parser = parse_kv_host)]
     kv_host: Option<String>,
     /// GPU backend: cuda, vulkan or hip [default: cuda if it loads, else vulkan].
@@ -280,13 +280,13 @@ struct Engine {
     /// on a slow PCIe link fewer layers) [default: in proportion to free VRAM].
     #[arg(long)]
     split: Option<String>,
-    /// Run the first layers on RustingStrata workers at HOST:PORT (see docs/RPC.md).
+    /// Run the first layers on Ai00-X Engine workers at HOST:PORT (see docs/RPC.md).
     #[arg(long, value_delimiter = ',')]
     rpc: Vec<String>,
-    /// Prompts shorter than this skip the batched prefill [default: from `strata calibrate`, else 32].
+    /// Prompts shorter than this skip the batched prefill [default: from `ai00-engine calibrate`, else 32].
     #[arg(long)]
     short: Option<usize>,
-    /// Run on the CPU when no GPU backend opens (the bare `strata` launch).
+    /// Run on the CPU when no GPU backend opens (the bare `ai00-engine` launch).
     #[arg(skip)]
     cpu_fallback: bool,
     /// Sequences in GPU memory at once (`serve --parallel`).
@@ -995,7 +995,7 @@ impl Engine {
             v = serde_json::Value::Null;
         }
         if !v.is_null() { say!("calibration: {}", path.display()); }
-        else if bk.is_some() { say!("note: not calibrated on this machine, the defaults are used. Run `rustingstrata calibrate --model {}` once to tune them.", model.display()); }
+        else if bk.is_some() { say!("note: not calibrated on this machine, the defaults are used. Run `ai00-engine calibrate --model {}` once to tune them.", model.display()); }
         let get = |k: &str| v[k].as_u64().map(|x| x as usize);
         if let Some(dp) = &self.draft_model {
             anyhow::ensure!(dp.exists(), "draft model path does not exist: {}", dp.display());
@@ -2052,7 +2052,7 @@ impl Stat {
     fn text(&self) -> String { format!("{:.1} ({:.1}-{:.1})", self.mean, self.min, self.max) }
 }
 
-/// The run-wide values of a `strata bench` invocation (`strata.bench.v1`).
+/// The run-wide values of a `ai00-engine bench` invocation (`strata.bench.v1`).
 struct BenchMeta<'a> {
     backend: &'a str,
     backend_arg: Option<&'a str>,
@@ -2302,7 +2302,7 @@ enum Cmd {
         default_model: Option<String>,
         #[arg(long, default_value = "127.0.0.1:8080")]
         addr: String,
-        /// Open the chat page in the browser (if the address is taken, open it and exit: strata already runs there).
+        /// Open the chat page in the browser (if the address is taken, open it and exit: ai00-engine already runs there).
         #[arg(long)]
         open: bool,
         /// Require `Authorization: Bearer <key>` on every request [default: $STRATA_API_KEY, which keeps the key out
@@ -2493,7 +2493,7 @@ enum Cmd {
     },
 }
 
-/// `rustingstrata calibrate spec …`: sweep speculative-decoding settings per task.
+/// `ai00-engine calibrate spec …`: sweep speculative-decoding settings per task.
 #[derive(Subcommand, Clone, Debug)]
 enum CalibrateSub {
     /// Measure every combination of spec type, draft count and n-gram size on each task corpus, and store the best
@@ -2651,7 +2651,7 @@ fn expand_preset(args: Vec<std::ffi::OsString>) -> anyhow::Result<Vec<std::ffi::
     let path = PathBuf::from(match s[i].strip_prefix("--preset=") { Some(p) => p, None => s.get(i + 1).context("--preset needs a file")? });
     let root = <Cli as clap::CommandFactory>::command();
     let sub = s.get(1).and_then(|n| root.find_subcommand(n))
-        .with_context(|| format!("--preset goes after a command, as in `rustingstrata serve --preset {}`", path.display()))?;
+        .with_context(|| format!("--preset goes after a command, as in `ai00-engine serve --preset {}`", path.display()))?;
     let given = given_flags(sub, &s[2..]);
     let text = std::fs::read_to_string(&path).with_context(|| format!("--preset {}", path.display()))?;
     let (mut out, mut set) = (args[..2].to_vec(), vec![]);
@@ -2832,7 +2832,7 @@ fn setting_source(key: &str, given: bool, calibrated: bool) -> &'static str {
 /// The command line, with `--preset` on every command (`expand_preset` has read it).
 fn cli_command() -> clap::Command {
     <Cli as clap::CommandFactory>::command().mut_subcommands(|c| c.arg(clap::Arg::new("preset").long("preset").value_name("FILE")
-        .help("Read flags from FILE (`name = value` lines, see docs/USAGE.md); flags given here win")))
+        .help("Read flags from FILE (`name = value` lines, see docs/en/USAGE.md); flags given here win")))
 }
 
 fn verbose_requested(m: &clap::ArgMatches) -> bool {
@@ -2843,10 +2843,10 @@ fn verbose_requested(m: &clap::ArgMatches) -> bool {
 #[test]
 fn verbose_is_known_before_loading_a_model() {
     for args in [vec!["serve", "--verbose"], vec!["generate", "--model", "unused.gguf", "--prompt", "test", "--verbose"]] {
-        let m = cli_command().try_get_matches_from(std::iter::once("rustingstrata").chain(args)).unwrap();
+        let m = cli_command().try_get_matches_from(std::iter::once("ai00-engine").chain(args)).unwrap();
         assert!(verbose_requested(&m));
     }
-    assert!(!verbose_requested(&cli_command().try_get_matches_from(["rustingstrata", "serve"]).unwrap()));
+    assert!(!verbose_requested(&cli_command().try_get_matches_from(["ai00-engine", "serve"]).unwrap()));
 }
 
 fn start() -> anyhow::Result<()> {
@@ -2872,7 +2872,7 @@ fn start() -> anyhow::Result<()> {
     }
     let Some(cmd) = <Cli as clap::FromArgMatches>::from_arg_matches(&m).unwrap_or_else(|e| e.exit()).cmd else {
         // Started without arguments, as by a double click: keep the window open on an error so it can be read.
-        let Some(Cmd::Serve { model, models_dir, router, default_model, addr, api_key, mcp, open, host, mut engine }) = Cli::parse_from(["rustingstrata", "serve", "--gpu", "--open"]).cmd else { unreachable!() };
+        let Some(Cmd::Serve { model, models_dir, router, default_model, addr, api_key, mcp, open, host, mut engine }) = Cli::parse_from(["ai00-engine", "serve", "--gpu", "--open"]).cmd else { unreachable!() };
         engine.cpu_fallback = true;
         let r = run(Cmd::Serve { model, models_dir, router, default_model, addr, api_key, mcp, open, host, engine });
         if let Err(e) = &r {
@@ -3944,7 +3944,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                     // would otherwise need nothing but a matching Host header. Behind a reverse proxy or a tunnel on
                     // this computer every peer is loopback, so a proxy's header or a Host that is not a loopback
                     // name is refused too. A proxy that sends neither cannot be told apart from a local browser:
-                    // docs/USAGE.md says to set a key there.
+                    // docs/en/USAGE.md says to set a key there.
                     if let Ok(r) = &q && let route = r.path.split('?').next().unwrap_or_default()
                         && (matches!((r.method.as_str(), route), ("GET", "/api/mcp") | ("POST", "/api/mcp/reload" | "/api/mcp/call"))
                             || ai00_engine::sandbox::route(&r.method, route) || ai00_engine::chats::route(&r.method, route)) {
@@ -4037,7 +4037,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                                 (state.model.clone(), state.file.clone(), state.ctx, state.ctx_train, state.efforts.clone())
                             };
                             let mut data: Vec<_> = m.iter().map(|id| json!({
-                                "id": id, "object": "model", "created": created, "owned_by": "strata",
+                                "id": id, "object": "model", "created": created, "owned_by": "ai00-x",
                                 "reasoning_efforts": efforts,
                                 "meta": {"n_ctx": n_ctx, "n_ctx_train": n_ctx_train, "reasoning_effort": efforts}
                             })).collect();
@@ -4052,7 +4052,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                                         if id == file { continue; }
                                         id
                                     };
-                                    if !seen.contains(&id) { data.push(json!({"id": id, "object": "model", "created": created, "owned_by": "strata"})); seen.push(id); }
+                                    if !seen.contains(&id) { data.push(json!({"id": id, "object": "model", "created": created, "owned_by": "ai00-x"})); seen.push(id); }
                                 }
                             }
                             return reply(json!({"object": "list", "data": data}), "200 OK");
@@ -4312,7 +4312,7 @@ fn decode_greedy_big(m: &mut dyn FnMut(u32) -> Vec<f32>, logits: Vec<f32>, eos: 
     n
 }
 
-/// `strata bench` for DeepSeek-V4.1 (token-at-a-time reference forward, GPU matvecs when enabled).
+/// `ai00-engine bench` for DeepSeek-V4.1 (token-at-a-time reference forward, GPU matvecs when enabled).
 fn bench_deepseek(g: &Gguf, model: &Path, pp: &[usize], tg: usize, reps: usize, json_out: Option<PathBuf>, engine: &mut Engine) -> anyhow::Result<()> {
     ai00_engine::deepseek::chat::ds_defaults();
     engine.ds_threads();
@@ -4356,7 +4356,7 @@ fn bench_deepseek(g: &Gguf, model: &Path, pp: &[usize], tg: usize, reps: usize, 
     write_bench_json(json_out, &meta, &results, expert.as_ref())
 }
 
-/// `strata bench` for a token-by-token forward (GPU matvecs when enabled); `$decode` runs the greedy tokens and
+/// `ai00-engine bench` for a token-by-token forward (GPU matvecs when enabled); `$decode` runs the greedy tokens and
 /// returns their count (`step` after step by default).
 macro_rules! bench_tokenwise {
     ($name:ident, $model:ty) => {
@@ -4419,7 +4419,7 @@ bench_tokenwise!(bench_gigachat4, ai00_engine::gigachat4::forward::GigaChat4Mode
 bench_tokenwise!(bench_raon, ai00_engine::raon::forward::RaonModel);
 bench_tokenwise!(bench_muse, ai00_engine::muse_glimmer::forward::MuseModel);
 
-/// `strata bench` for Gemma 4, with the `gpu_defaults` of its generate and chat paths.
+/// `ai00-engine bench` for Gemma 4, with the `gpu_defaults` of its generate and chat paths.
 fn bench_gemma4(g: &Gguf, model: &Path, pp: &[usize], tg: usize, reps: usize, json_out: Option<PathBuf>, engine: &mut Engine) -> anyhow::Result<()> {
     // Use the engine's own defaults so the bench measures the same configuration as chat and generate.
     ai00_engine::gemma4::gpu_defaults();
@@ -4469,7 +4469,7 @@ fn gemma_bench_chunk(v: Option<&str>) -> usize {
     v.and_then(|s| s.parse().ok()).unwrap_or(256)
 }
 
-/// `strata bench` for Inkling 2 (uses GPU argmax decode, plus `--draft-model` DSpark / `--spec-type` context lookup).
+/// `ai00-engine bench` for Inkling 2 (uses GPU argmax decode, plus `--draft-model` DSpark / `--spec-type` context lookup).
 fn bench_inkling2(g: &Gguf, model: &Path, pp: &[usize], tg: usize, reps: usize, json_out: Option<PathBuf>, engine: &mut Engine) -> anyhow::Result<()> {
     // The same defaults `chat`, `generate` and `serve` set: without them the plain weights spread over both cards,
     // `Device::new` refuses the second one and the whole benchmark runs the host path (about a fifth of the speed).
@@ -4546,7 +4546,7 @@ fn bench_inkling2(g: &Gguf, model: &Path, pp: &[usize], tg: usize, reps: usize, 
     write_bench_json(json_out, &meta, &results, expert.as_ref())
 }
 
-/// `strata bench` for GLM-5.3-Flash (chunked reference forward, GPU matvecs when enabled).
+/// `ai00-engine bench` for GLM-5.3-Flash (chunked reference forward, GPU matvecs when enabled).
 fn bench_glm(g: &Gguf, model: &Path, pp: &[usize], tg: usize, reps: usize, json_out: Option<PathBuf>, engine: &mut Engine) -> anyhow::Result<()> {
     ai00_engine::glm::gpu_defaults();
     let tok = Tokenizer::from_gguf(g)?;
@@ -4651,7 +4651,7 @@ static CALIB_SEQ: AtomicUsize = AtomicUsize::new(0);
 /// repeated to length made n-gram and MTP drafts hit almost every time, so speculative decode looked faster than in
 /// real chats. `coding` is real code: it repeats punctuation and identifiers, which changes both n-gram acceptance
 /// and the prefill cost.
-const CALIB_PROSE: &str = include_str!("../docs/USAGE.md");
+const CALIB_PROSE: &str = include_str!("../docs/en/USAGE.md");
 const CALIB_CODE: &str = include_str!("calibrate.rs");
 
 /// Resolve a task label to a prompt file.
@@ -6427,7 +6427,7 @@ fn open_mtp_gguf(path: Option<&Path>) -> anyhow::Result<Option<Gguf>> {
 /// Loads `model`, answers `w` (the /api/load request that asked for it) and serves until another model is asked
 /// for or `--auto-unload` ends it. The model and its GPU memory are freed on return.
 /// A model file's name without `.gguf`: its name in `/v1/models` and in the replies unless `--alias` gives one.
-fn stem(p: &Path) -> String { model_name(p.file_name().and_then(|n| n.to_str()).unwrap_or("strata.gguf")) }
+fn stem(p: &Path) -> String { model_name(p.file_name().and_then(|n| n.to_str()).unwrap_or("model.gguf")) }
 
 /// A model file's name as the server shows it: without `.gguf` and without the `-00001-of-0000N` of a split model's
 /// first shard (issue #210).
@@ -6664,7 +6664,7 @@ fn publish_slots(g: &GpuModel, s: &mut serve::Stats) {
 }
 
 /// Default models folder: `$XDG_DATA_HOME`, `%LOCALAPPDATA%` on Windows, else `~/.local/share`.
-/// The totals behind `rustingstrata stats`, next to the default models folder.
+/// The totals behind `ai00-engine stats`, next to the default models folder.
 fn usage_file() -> PathBuf { models_dir_default().with_file_name("usage.json") }
 
 fn models_dir_default() -> PathBuf {
@@ -6768,7 +6768,7 @@ fn llama_timings(l: &serve::Last, drafts: Option<(usize, usize)>) -> serde_json:
     serve::timings(l.prompt_tokens, l.cached_tokens, l.completion_tokens, l.prefill_ms, l.decode_ms, drafts)
 }
 
-/// The chat page, served by the connection threads of `strata serve`.
+/// The chat page, served by the connection threads of `ai00-engine serve`.
 use ai00_engine::serve::PAGE;
 
 /// The Messages API needs the main engine: for another model the request gets a 400, and true is returned.
@@ -7764,10 +7764,10 @@ mod preset_tests {
         let p = std::env::temp_dir().join(format!("strata-router-{}.toml", std::process::id()));
         std::fs::write(&p, "ctx = 4096\nkv = \"q8\"\naddr = \"127.0.0.1:9000\"\ngpu = true\nvram-margin = 1024\n\n[small]\nmodel = \"s.gguf\"\nctx = 16384\nkv = \"q4\"\ntemp = 0.3\nthink-temp = 0.9\nanswer-temp = 0.6\nple = \"t.gguf\"\n\n[big]\nmodel = \"b.gguf\"\ndevice = [0, 1]\n").unwrap();
         let f = p.to_str().unwrap();
-        let args = |extra: &[&str]| ["rustingstrata", "serve", "--router", f].iter().chain(extra).map(std::ffi::OsString::from).collect::<Vec<_>>();
+        let args = |extra: &[&str]| ["ai00-engine", "serve", "--router", f].iter().chain(extra).map(std::ffi::OsString::from).collect::<Vec<_>>();
         let (out, r) = super::expand_router(args(&["--kv", "f16"])).unwrap();
         let out: Vec<_> = out.iter().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(out, ["rustingstrata", "serve", "--ctx=4096", "--addr=127.0.0.1:9000", "--gpu", "--vram-margin=1024", "--router", f, "--kv", "f16"]);
+        assert_eq!(out, ["ai00-engine", "serve", "--ctx=4096", "--addr=127.0.0.1:9000", "--gpu", "--vram-margin=1024", "--router", f, "--kv", "f16"]);
         let rf = r.unwrap();
         assert_eq!(rf.path, p);
         let e = &rf.entries;
@@ -7784,11 +7784,11 @@ mod preset_tests {
         std::fs::write(&p, "default_model = \"small\"\nctx = 4096\n[small]\nmodel = \"s.gguf\"\n").unwrap();
         let (out, _) = super::expand_router(args(&[])).unwrap();
         let out: Vec<_> = out.iter().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(out, ["rustingstrata", "serve", "--default-model=small", "--ctx=4096", "--router", f], "`default-model` is a flag of serve, forwarded as one");
+        assert_eq!(out, ["ai00-engine", "serve", "--default-model=small", "--ctx=4096", "--router", f], "`default-model` is a flag of serve, forwarded as one");
         let (out, _) = super::expand_router(args(&["--default-model", "other"])).unwrap();
         let out: Vec<_> = out.iter().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(out, ["rustingstrata", "serve", "--ctx=4096", "--router", f, "--default-model", "other"], "the command line's `--default-model` wins");
-        assert!(<super::Cli as clap::Parser>::try_parse_from(["rustingstrata", "serve", "--default-model", "small"]).is_err(), "`--default-model` needs `--router`");
+        assert_eq!(out, ["ai00-engine", "serve", "--ctx=4096", "--router", f, "--default-model", "other"], "the command line's `--default-model` wins");
+        assert!(<super::Cli as clap::Parser>::try_parse_from(["ai00-engine", "serve", "--default-model", "small"]).is_err(), "`--default-model` needs `--router`");
         for (text, msg) in [
             ("[a]\nmodel = \"a.gguf\"\naddr = \"x:1\"\n", "`addr` is a flag of the server"),
             ("[a]\nctx = 1\n", "needs `model"),
@@ -7816,7 +7816,7 @@ mod preset_tests {
             assert!(format!("{err:#}").contains("is a flag of the server: put it above the first [name]"), "{line}: {err:#}");
         }
         assert!(super::expand_router(args(&["--preset", "x.toml"])).is_err());
-        assert!(<super::Cli as clap::Parser>::try_parse_from(["rustingstrata", "serve", "--router", f, "--model", "m.gguf"]).is_err());
+        assert!(<super::Cli as clap::Parser>::try_parse_from(["ai00-engine", "serve", "--router", f, "--model", "m.gguf"]).is_err());
         let _ = std::fs::remove_file(&p);
     }
     #[test]
@@ -7828,7 +7828,7 @@ mod preset_tests {
         assert_eq!(super::resolve_model("owner/repo/x-Q4_K_M.gguf", std::path::Path::new(""), &d).unwrap(), d.join("owner/x-Q4_K_M.gguf"));
         let err = super::resolve_model("missing.gguf", &d, &d).unwrap_err();
         assert!(format!("{err:#}").contains("not a Hugging Face model"), "{err:#}");
-        let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::Parser>::try_parse_from(["rustingstrata", "serve"]).unwrap().cmd else { panic!() };
+        let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::Parser>::try_parse_from(["ai00-engine", "serve"]).unwrap().cmd else { panic!() };
         let routed = [super::Routed { alias: "fast".into(), path: d.join("a.gguf"), engine, ctx_given: false, device_given: false, forced: vec![] }];
         assert_eq!(super::default_target("fast", &routed, &d, &d).unwrap().path, d.join("a.gguf"));
         assert_eq!(super::default_target("b.gguf", &routed, &d, &d).unwrap().path, d.join("b.gguf"));
@@ -7839,7 +7839,7 @@ mod preset_tests {
         // A relative or dot-segment router path to the same file must still deduplicate against `--models-dir`.
         let sub = d.join("cfg");
         std::fs::create_dir_all(&sub).unwrap();
-        let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::Parser>::try_parse_from(["rustingstrata", "serve"]).unwrap().cmd else { panic!() };
+        let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::Parser>::try_parse_from(["ai00-engine", "serve"]).unwrap().cmd else { panic!() };
         let routed_dot = [super::Routed { alias: "fast".into(), path: sub.join("../a.gguf"), engine, ctx_given: false, device_given: false, forced: vec![] }];
         let ids_dot: Vec<_> = super::offered(&d, None, &[], &routed_dot).into_iter().filter(|m| m.1.path.starts_with(&d)).map(|m| m.0).collect();
         assert_eq!(ids_dot, ["fast", "b.gguf", "owner/x-Q4_K_M.gguf"]);
@@ -7850,7 +7850,7 @@ mod preset_tests {
     fn router_switches_presets_on_the_same_file() {
         let p = std::env::temp_dir().join(format!("strata-router-presets-{}.toml", std::process::id()));
         std::fs::write(&p, "[precise]\nmodel = 'a.gguf'\ntemp = 0\n[creative]\nmodel = 'a.gguf'\ntemp = 0.9\ntop-p = 0.8\n").unwrap();
-        let (_, router) = super::expand_router(["rustingstrata", "serve", "--router", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap();
+        let (_, router) = super::expand_router(["ai00-engine", "serve", "--router", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap();
         std::fs::remove_file(&p).unwrap();
         let routed: Vec<_> = router.unwrap().entries.into_iter().map(|r| super::Routed {
             alias: r.alias, path: r.model.into(), engine: r.engine, ctx_given: r.ctx_given, device_given: r.device_given, forced: r.forced,
@@ -7878,7 +7878,7 @@ mod preset_tests {
     }
     #[test]
     fn router_section_name_beats_even_the_loaded_filename() {
-        let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::Parser>::try_parse_from(["rustingstrata", "serve"]).unwrap().cmd else { panic!() };
+        let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::Parser>::try_parse_from(["ai00-engine", "serve"]).unwrap().cmd else { panic!() };
         let route = |alias: &str, file: &str| super::Routed {
             alias: alias.into(), path: file.into(), engine: engine.clone(), ctx_given: false, device_given: false, forced: vec![],
         };
@@ -7908,7 +7908,7 @@ mod preset_tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("cfg")).unwrap();
         std::fs::write(d.join("a.gguf"), b"GGUF").unwrap();
-        let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::Parser>::try_parse_from(["rustingstrata", "serve"]).unwrap().cmd else { panic!() };
+        let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::Parser>::try_parse_from(["ai00-engine", "serve"]).unwrap().cmd else { panic!() };
         let routed = [super::Routed { alias: "fast".into(), path: d.join("cfg/../a.gguf"), engine, ctx_given: false, device_given: false, forced: vec![] }];
         let other = super::ModelTarget::by_path(d.join("a.gguf"), &routed);
         assert!(super::Serving::other_model("fast", Some((&other, "fast".into())), &routed, Vec::new).is_none());
@@ -7918,13 +7918,13 @@ mod preset_tests {
     fn router_device_zero_marks_device_given_and_updates_ds_devices() {
         let p = std::env::temp_dir().join(format!("strata-router-dev0-{}.toml", std::process::id()));
         std::fs::write(&p, "device = [0, 1]\n[small]\nmodel = \"a.gguf\"\ndevice = 0\n[big]\nmodel = \"b.gguf\"\n").unwrap();
-        let (_, r) = super::expand_router(["rustingstrata", "serve", "--router", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap();
+        let (_, r) = super::expand_router(["ai00-engine", "serve", "--router", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap();
         let e = &r.unwrap().entries;
         assert_eq!((&e[0].engine.device[..], e[0].device_given), (&[0][..], true));
         assert_eq!((&e[1].engine.device[..], e[1].device_given), (&[0, 1][..], true));
         // Without top-level `device`, only the section setting `device = 0` marks `device_given`.
         std::fs::write(&p, "[small]\nmodel = \"a.gguf\"\ndevice = 0\n[plain]\nmodel = \"b.gguf\"\n").unwrap();
-        let (_, r) = super::expand_router(["rustingstrata", "serve", "--router", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap();
+        let (_, r) = super::expand_router(["ai00-engine", "serve", "--router", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap();
         let e = &r.unwrap().entries;
         assert_eq!((&e[0].engine.device[..], e[0].device_given), (&[0][..], true));
         assert_eq!((&e[1].engine.device[..], e[1].device_given), (&[0][..], false));
@@ -7946,24 +7946,24 @@ mod preset_tests {
         std::fs::write(&p, "k = \"q8\"\nv = \"q4\"\n[sym]\nmodel = \"a.gguf\"\nkv = \"f16\"\n[mix]\nmodel = \"b.gguf\"\nkv = \"f16\"\nv = \"q2\"\n[inherit]\nmodel = \"c.gguf\"\n").unwrap();
         let f = p.to_str().unwrap();
         let eff = |e: &super::Engine| super::effective_kv(&e.kv, e.k.as_deref(), e.v.as_deref()).unwrap();
-        let (_, r) = super::expand_router(["rustingstrata", "serve", "--router", f].map(std::ffi::OsString::from).to_vec()).unwrap();
+        let (_, r) = super::expand_router(["ai00-engine", "serve", "--router", f].map(std::ffi::OsString::from).to_vec()).unwrap();
         let e = &r.unwrap().entries;
         assert_eq!(eff(&e[0].engine), ("f16".into(), "f16".into()), "section kv must override top-level k/v");
         assert_eq!(eff(&e[1].engine), ("f16".into(), "q2".into()), "section kv+v must override top-level k/v");
         assert_eq!(eff(&e[2].engine), ("q8".into(), "q4".into()), "section without kv keeps top-level k/v");
         // CLI `--kv` wins over both top-level and section `k`/`v`.
-        let (out, r) = super::expand_router(["rustingstrata", "serve", "--router", f, "--kv", "f16"].map(std::ffi::OsString::from).to_vec()).unwrap();
+        let (out, r) = super::expand_router(["ai00-engine", "serve", "--router", f, "--kv", "f16"].map(std::ffi::OsString::from).to_vec()).unwrap();
         let m = super::cli_command().try_get_matches_from(&out).unwrap();
         let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::FromArgMatches>::from_arg_matches(&m).unwrap().cmd else { panic!() };
         assert_eq!(eff(&engine), ("f16".into(), "f16".into()), "CLI --kv must override router top-level k/v");
         assert_eq!(eff(&r.unwrap().entries[2].engine), ("f16".into(), "f16".into()), "CLI --kv must override router section k/v");
         // Top-level `kv` still combines with a section overriding only one half (`k`).
         std::fs::write(&p, "kv = \"q8\"\n[half]\nmodel = \"a.gguf\"\nk = \"f16\"\n").unwrap();
-        let (_, r) = super::expand_router(["rustingstrata", "serve", "--router", f].map(std::ffi::OsString::from).to_vec()).unwrap();
+        let (_, r) = super::expand_router(["ai00-engine", "serve", "--router", f].map(std::ffi::OsString::from).to_vec()).unwrap();
         assert_eq!(eff(&r.unwrap().entries[0].engine), ("f16".into(), "q8".into()));
         // Same for `--preset`: CLI `--kv` replaces preset `k`/`v`.
         std::fs::write(&p, "k = \"q8\"\nv = \"q4\"\n").unwrap();
-        let out = super::expand_preset(["rustingstrata", "serve", "--preset", f, "--kv", "f16"].map(std::ffi::OsString::from).to_vec()).unwrap();
+        let out = super::expand_preset(["ai00-engine", "serve", "--preset", f, "--kv", "f16"].map(std::ffi::OsString::from).to_vec()).unwrap();
         let m = super::cli_command().try_get_matches_from(&out).unwrap();
         let Some(super::Cmd::Serve { engine, .. }) = <super::Cli as clap::FromArgMatches>::from_arg_matches(&m).unwrap().cmd else { panic!() };
         assert_eq!(eff(&engine), ("f16".into(), "f16".into()), "CLI --kv must override preset k/v");
@@ -7982,20 +7982,20 @@ mod preset_tests {
     fn command_line_wins_and_other_commands_keys_are_skipped() {
         let p = std::env::temp_dir().join(format!("strata-preset-{}.toml", std::process::id()));
         std::fs::write(&p, "ctx = 4096\nkv = \"q8\"\nfixed_experts = true\nllama_numerics = false\napi_key = \"x\"\n").unwrap();
-        let args = ["rustingstrata", "chat", "--model", "m.gguf", "--preset", p.to_str().unwrap(), "--ctx", "8192"].map(std::ffi::OsString::from).to_vec();
+        let args = ["ai00-engine", "chat", "--model", "m.gguf", "--preset", p.to_str().unwrap(), "--ctx", "8192"].map(std::ffi::OsString::from).to_vec();
         let out = super::expand_preset(args).unwrap();
         let out: Vec<_> = out.iter().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(out, ["rustingstrata", "chat", "--kv=q8", "--fixed-experts", "--model", "m.gguf", "--preset", p.to_str().unwrap(), "--ctx", "8192"]);
+        assert_eq!(out, ["ai00-engine", "chat", "--kv=q8", "--fixed-experts", "--model", "m.gguf", "--preset", p.to_str().unwrap(), "--ctx", "8192"]);
         let m = super::cli_command().try_get_matches_from(&out).unwrap();
         let Some(super::Cmd::Chat { engine, .. }) = <super::Cli as clap::FromArgMatches>::from_arg_matches(&m).unwrap().cmd else { panic!() };
         assert_eq!((engine.ctx, engine.kv.as_str(), engine.fixed_experts), (8192, "q8", true));
         std::fs::write(&p, "ctxx = 1\n").unwrap();
-        let err = super::expand_preset(["rustingstrata", "chat", "--preset", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap_err();
+        let err = super::expand_preset(["ai00-engine", "chat", "--preset", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap_err();
         assert!(format!("{err:#}").contains("`ctxx` is not a flag"), "{err:#}");
         // A preset does not name a router, for `serve` or for the commands that would skip the key.
         std::fs::write(&p, "router = \"r.toml\"\n").unwrap();
         for cmd in ["serve", "chat"] {
-            let err = super::expand_preset(["rustingstrata", cmd, "--preset", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap_err();
+            let err = super::expand_preset(["ai00-engine", cmd, "--preset", p.to_str().unwrap()].map(std::ffi::OsString::from).to_vec()).unwrap_err();
             assert!(format!("{err:#}").contains("`router` cannot go in a preset"), "{cmd}: {err:#}");
         }
         let _ = std::fs::remove_file(&p);
@@ -8018,8 +8018,8 @@ mod flag_tests {
     fn reasoning_effort_flag_takes_levels_and_inkling_numbers() {
         for ok in ["none", "off", "low", "high", "xhigh", "max", "0", "0.5", "0.99"] { assert_eq!(super::parse_effort(ok).as_deref(), Ok(ok)); }
         for bad in ["hgih", "", "1", "-0.1", "medium-ish"] { assert!(super::parse_effort(bad).is_err(), "{bad}"); }
-        assert!(super::Cli::try_parse_from(["rustingstrata", "serve", "--reasoning-effort", "hgih"]).is_err());
-        assert!(super::Cli::try_parse_from(["rustingstrata", "serve", "--reasoning-effort", "xhigh"]).is_ok());
+        assert!(super::Cli::try_parse_from(["ai00-engine", "serve", "--reasoning-effort", "hgih"]).is_err());
+        assert!(super::Cli::try_parse_from(["ai00-engine", "serve", "--reasoning-effort", "xhigh"]).is_ok());
     }
 
     #[test]
@@ -8057,7 +8057,7 @@ mod flag_tests {
     #[test]
     fn serve_takes_an_mcp_file() {
         use clap::Parser;
-        let Some(super::Cmd::Serve { mcp, .. }) = super::Cli::try_parse_from(["rustingstrata", "serve", "--mcp", "/tmp/m.json"]).unwrap().cmd else { panic!() };
+        let Some(super::Cmd::Serve { mcp, .. }) = super::Cli::try_parse_from(["ai00-engine", "serve", "--mcp", "/tmp/m.json"]).unwrap().cmd else { panic!() };
         assert_eq!(mcp, Some(std::path::PathBuf::from("/tmp/m.json")));
     }
 
@@ -8368,7 +8368,7 @@ mod bench_tests {
         let Some(path) = std::env::var_os("STRATA_CPU_PARITY_MODEL") else { return };
         let g = Gguf::open(Path::new(&path)).unwrap();
         let reference = Model::load(&g).unwrap();
-        let Some(Cmd::Bench { mut engine, .. }) = Cli::parse_from(["rustingstrata", "bench", "--model", "fixture"]).cmd else { unreachable!() };
+        let Some(Cmd::Bench { mut engine, .. }) = Cli::parse_from(["ai00-engine", "bench", "--model", "fixture"]).cmd else { unreachable!() };
         let model = engine.load_inference_model(&g, None).unwrap();
         let mut a = State::new(&reference.cfg);
         let mut b = State::new(&model.cfg);
@@ -8502,9 +8502,9 @@ mod bench_tests {
 
     #[test]
     fn bench_record_rejects_json_out_dash() {
-        let e = Cli::try_parse_from(["rustingstrata", "bench", "--model", "m.gguf", "--json-out", "-"]).err().unwrap();
+        let e = Cli::try_parse_from(["ai00-engine", "bench", "--model", "m.gguf", "--json-out", "-"]).err().unwrap();
         assert!(e.to_string().contains("stdout carries the text block"), "{e}");
-        assert!(Cli::try_parse_from(["rustingstrata", "bench", "--model", "m.gguf", "--json-out", "/tmp/x.json"]).is_ok());
+        assert!(Cli::try_parse_from(["ai00-engine", "bench", "--model", "m.gguf", "--json-out", "/tmp/x.json"]).is_ok());
     }
 }
 
@@ -8625,7 +8625,7 @@ mod calibrate_cli_tests {
     #[test]
     fn cli_parses_the_v2_calibration_flags() {
         let cli = Cli::try_parse_from([
-            "rustingstrata", "calibrate", "--model", "m.gguf", "--samples", "7", "--reps", "2",
+            "ai00-engine", "calibrate", "--model", "m.gguf", "--samples", "7", "--reps", "2",
             "--pp", "128,512", "--tg", "16", "--chunk-values", "1024,2048", "--task", "user:prompts.txt",
             "--seed", "9", "--dry-run",
         ]).unwrap();
@@ -8640,13 +8640,13 @@ mod calibrate_cli_tests {
             }
             _other => panic!("wrong command"),
         }
-        assert!(Cli::try_parse_from(["rustingstrata", "calibrate", "--model", "m.gguf", "--chunk-values", "1024,0"]).is_err(), "chunk 0 is the server's own chunk, not a size");
+        assert!(Cli::try_parse_from(["ai00-engine", "calibrate", "--model", "m.gguf", "--chunk-values", "1024,0"]).is_err(), "chunk 0 is the server's own chunk, not a size");
     }
 
     #[test]
     fn calibrate_takes_the_setup_flags_of_the_runs_and_hands_them_to_bench() {
         let cli = Cli::try_parse_from([
-            "rustingstrata", "calibrate", "--model", "m.gguf", "--kv", "turbo4-3", "--k", "q8", "--v", "f16", "--ple", "t.gguf",
+            "ai00-engine", "calibrate", "--model", "m.gguf", "--kv", "turbo4-3", "--k", "q8", "--v", "f16", "--ple", "t.gguf",
             "--threads", "6", "--cache-ram", "0", "--arena", "--host-share", "4",
         ]).unwrap();
         let Some(Cmd::Calibrate { kv, setup, .. }) = cli.cmd else { panic!("wrong command") };
@@ -8655,9 +8655,9 @@ mod calibrate_cli_tests {
         let args = setup.args();
         assert_eq!(args, ["--k", "q8", "--v", "f16", "--threads", "6", "--cache-ram", "0", "--host-share", "4", "--arena"]);
         // `bench` must take every one of them, with the flags calibrate always passes.
-        let bench = ["rustingstrata", "bench", "--model", "m.gguf", "--kv", "turbo4-3"].into_iter().chain(args.iter().map(String::as_str));
+        let bench = ["ai00-engine", "bench", "--model", "m.gguf", "--kv", "turbo4-3"].into_iter().chain(args.iter().map(String::as_str));
         assert!(matches!(Cli::try_parse_from(bench).unwrap().cmd, Some(Cmd::Bench { .. })));
-        let spec = Cli::try_parse_from(["rustingstrata", "calibrate", "spec", "--model", "m.gguf", "--v", "q4", "--ple", "t.gguf"]).unwrap();
+        let spec = Cli::try_parse_from(["ai00-engine", "calibrate", "spec", "--model", "m.gguf", "--v", "q4", "--ple", "t.gguf"]).unwrap();
         let Some(Cmd::Calibrate { sub: Some(CalibrateSub::Spec { setup, .. }), .. }) = spec.cmd else { panic!("wrong command") };
         assert_eq!(setup.args(), ["--v", "q4"]);
     }
@@ -8665,7 +8665,7 @@ mod calibrate_cli_tests {
     #[test]
     fn serve_calibrate_forwards_kv_setup_and_aux_flag() {
         let cli = Cli::try_parse_from([
-            "rustingstrata", "serve", "--model", "m.gguf", "--gpu",
+            "ai00-engine", "serve", "--model", "m.gguf", "--gpu",
             "--ctx", "32768", "--kv", "turbo4-3", "--k", "q8", "--v", "f16", "--kv-host", "3",
             "--threads", "6", "--cache-ram", "0", "--ram-margin", "1024", "--max-ram", "8192",
             "--cpu-frac", "0.5", "--host-share", "4", "--arena", "--pin", "--prefill-cpu",
@@ -8688,7 +8688,7 @@ mod calibrate_cli_tests {
         ]);
 
         // Every forwarded flag must round-trip cleanly through `bench_sample_args` into `Cmd::Bench`.
-        let mut bench_args = vec![std::ffi::OsString::from("rustingstrata")];
+        let mut bench_args = vec![std::ffi::OsString::from("ai00-engine")];
         bench_args.extend(bench_sample_args(&s, &Knobs::default(), &s.pp, s.reps, Path::new("out.json"), None));
         let Some(Cmd::Bench { engine: bench, .. }) = Cli::try_parse_from(&bench_args).unwrap().cmd else { panic!("wrong command") };
         assert_eq!(bench.ctx, 32768);
@@ -8720,7 +8720,7 @@ mod calibrate_cli_tests {
 
         // `--draft-model` maps to `--draft-model` (and takes precedence over `--mtp-model`), while defaults emit no extra flags.
         let cli_draft = Cli::try_parse_from([
-            "rustingstrata", "serve", "--model", "m.gguf", "--gpu",
+            "ai00-engine", "serve", "--model", "m.gguf", "--gpu",
             "--mtp-model", "head.gguf", "--draft-model", "draft.gguf",
         ]).unwrap();
         let Some(Cmd::Serve { engine: e_draft, .. }) = cli_draft.cmd else { panic!("wrong command") };
@@ -8733,7 +8733,7 @@ mod calibrate_cli_tests {
     #[test]
     fn bench_sample_args_maps_direct_and_indexed_knobs() {
         let parse = |args: Vec<std::ffi::OsString>| {
-            let mut argv = vec![std::ffi::OsString::from("rustingstrata")];
+            let mut argv = vec![std::ffi::OsString::from("ai00-engine")];
             argv.extend(args);
             let Some(Cmd::Bench { engine, .. }) = Cli::try_parse_from(&argv).unwrap().cmd else { panic!("wrong command") };
             engine
@@ -8791,7 +8791,7 @@ mod calibrate_cli_tests {
     #[test]
     fn cli_parses_the_spec_subcommand() {
         let cli = Cli::try_parse_from([
-            "rustingstrata", "calibrate", "spec", "--model", "m.gguf", "--tasks", "prose,coding",
+            "ai00-engine", "calibrate", "spec", "--model", "m.gguf", "--tasks", "prose,coding",
             "--spec-types", "none,ngram-simple,ngram-mod", "--draft-max", "4,8", "--ngram-n", "3,6",
             "--samples", "5", "--dry-run",
         ]).unwrap();
@@ -8873,12 +8873,12 @@ mod calibrate_cli_tests {
     #[test]
     fn a_pinned_threads_flag_is_not_searched_in_either_spelling() {
         for flags in [vec!["--threads", "4"], vec!["--threads=4"]] {
-            let argv = ["rustingstrata", "calibrate", "--model", "m.gguf"].into_iter().chain(flags);
+            let argv = ["ai00-engine", "calibrate", "--model", "m.gguf"].into_iter().chain(flags);
             let Some(Cmd::Calibrate { setup, .. }) = Cli::try_parse_from(argv).unwrap().cmd else { panic!("wrong command") };
             assert_eq!(setup.args(), ["--threads", "4"]);
             assert!(threads_to_search(setup.threads, Some(6)).is_empty());
         }
-        let Some(Cmd::Calibrate { setup, .. }) = Cli::try_parse_from(["rustingstrata", "calibrate", "--model", "m.gguf"]).unwrap().cmd
+        let Some(Cmd::Calibrate { setup, .. }) = Cli::try_parse_from(["ai00-engine", "calibrate", "--model", "m.gguf"]).unwrap().cmd
             else { panic!("wrong command") };
         assert_eq!(threads_to_search(setup.threads, Some(6)), vec![3, 4, 5, 6]);
     }
@@ -9169,39 +9169,39 @@ mod pretty_cli_tests {
 
     #[test]
     fn serve_defaults_to_timestamped_logs_and_pretty_is_opt_in() {
-        let cli = Cli::try_parse_from(["rustingstrata", "serve"]).unwrap();
+        let cli = Cli::try_parse_from(["ai00-engine", "serve"]).unwrap();
         let Some(Cmd::Serve { engine, .. }) = cli.cmd else { panic!("expected serve") };
         assert!(!engine.pretty);
         assert!(!engine.graph);
 
-        assert!(Cli::try_parse_from(["rustingstrata", "serve", "--graph"]).is_err());
-        assert!(Cli::try_parse_from(["rustingstrata", "serve", "--status-graph"]).is_err());
-        assert!(Cli::try_parse_from(["rustingstrata", "serve", "--ugly"]).is_err());
+        assert!(Cli::try_parse_from(["ai00-engine", "serve", "--graph"]).is_err());
+        assert!(Cli::try_parse_from(["ai00-engine", "serve", "--status-graph"]).is_err());
+        assert!(Cli::try_parse_from(["ai00-engine", "serve", "--ugly"]).is_err());
 
-        let cli = Cli::try_parse_from(["rustingstrata", "serve", "--pretty", "--graph"]).unwrap();
+        let cli = Cli::try_parse_from(["ai00-engine", "serve", "--pretty", "--graph"]).unwrap();
         let Some(Cmd::Serve { engine, host, .. }) = cli.cmd else { panic!("expected serve") };
         assert!(engine.pretty);
         assert!(engine.graph);
         assert_eq!(host.max_body, 8);
 
-        let cli = Cli::try_parse_from(["rustingstrata", "serve", "--max-body", "64"]).unwrap();
+        let cli = Cli::try_parse_from(["ai00-engine", "serve", "--max-body", "64"]).unwrap();
         let Some(Cmd::Serve { host, .. }) = cli.cmd else { panic!("expected serve") };
         assert_eq!(host.max_body, 64);
     }
 
     #[test]
     fn calibrate_defaults_to_timestamped_logs_and_pretty_is_opt_in() {
-        let cli = Cli::try_parse_from(["rustingstrata", "calibrate", "--model", "m.gguf"]).unwrap();
+        let cli = Cli::try_parse_from(["ai00-engine", "calibrate", "--model", "m.gguf"]).unwrap();
         let Some(Cmd::Calibrate { pretty, graph, .. }) = cli.cmd else { panic!("expected calibrate") };
         assert!(!pretty);
         assert!(!graph);
 
-        assert!(Cli::try_parse_from(["rustingstrata", "calibrate", "--model", "m.gguf", "--graph"]).is_err());
-        assert!(Cli::try_parse_from(["rustingstrata", "calibrate", "--model", "m.gguf", "--status-graph"]).is_err());
-        assert!(Cli::try_parse_from(["rustingstrata", "calibrate", "--model", "m.gguf", "--ugly"]).is_err());
+        assert!(Cli::try_parse_from(["ai00-engine", "calibrate", "--model", "m.gguf", "--graph"]).is_err());
+        assert!(Cli::try_parse_from(["ai00-engine", "calibrate", "--model", "m.gguf", "--status-graph"]).is_err());
+        assert!(Cli::try_parse_from(["ai00-engine", "calibrate", "--model", "m.gguf", "--ugly"]).is_err());
 
         let cli = Cli::try_parse_from([
-            "rustingstrata", "calibrate", "--model", "m.gguf", "--pretty", "--graph",
+            "ai00-engine", "calibrate", "--model", "m.gguf", "--pretty", "--graph",
         ]).unwrap();
         let Some(Cmd::Calibrate { pretty, graph, .. }) = cli.cmd else { panic!("expected calibrate") };
         assert!(pretty);
@@ -9346,7 +9346,7 @@ mod prompt_cache_path_tests {
 
     #[test]
     fn serve_cli_accepts_prompt_cache_directory() {
-        let cli = Cli::try_parse_from(["rustingstrata", "serve", "--prompt-cache", "/var/cache/strata/"]).unwrap();
+        let cli = Cli::try_parse_from(["ai00-engine", "serve", "--prompt-cache", "/var/cache/strata/"]).unwrap();
         let Some(Cmd::Serve { engine, .. }) = cli.cmd else { panic!("expected serve") };
         assert_eq!(engine.prompt_cache.as_deref(), Some(Path::new("/var/cache/strata/")));
     }
@@ -9613,7 +9613,7 @@ mod dockerignore_tests {
         assert!(is_dockerignored(&rules, "docs/HOSTING.md"));
         assert!(is_dockerignored(&rules, "docs/BENCHMARKS.md"));
         assert!(is_dockerignored(&rules, "docs/parity/cross-backend.json"));
-        assert!(is_dockerignored(&rules, "target/release/rustingstrata"));
+        assert!(is_dockerignored(&rules, "target/release/ai00-engine"));
         assert!(is_dockerignored(&rules, ".git/HEAD"));
         assert!(is_dockerignored(&rules, ".github/workflows/ci.yml"));
         assert!(is_dockerignored(&rules, "examples/ds_run.rs"));
