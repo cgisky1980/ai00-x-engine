@@ -53,7 +53,7 @@ Dedicated VRAM and scheduling optimizations for Mixture-of-Experts models (exper
 - **Gemma 4 26B-A4B IT** (`unsloth/gemma-4-26B-A4B-it-GGUF`)
 - **MiniCPM5 15B-A2.5B** (`openbmb/MiniCPM5-15B-A2.5B-GGUF`)
 
-It also supports newer models from Qwen3.8-Flash-Next onward (e.g. Qwen3.8-Flash-Next, Qwen3.8-27B) and the RWKV-7 family. The built-in library only lists repositories the engine primarily supports and that have been verified.
+It also supports newer models from Qwen3.8-Flash-Next onward (e.g. Qwen3.8-Flash-Next, Qwen3.8-27B) and the RWKV-7 family (full G1 lineup 0.1B–13.3B). The built-in library only lists repositories the engine primarily supports and that have been verified.
 
 ### 4. ASR / TTS speech support
 
@@ -67,7 +67,7 @@ It also supports newer models from Qwen3.8-Flash-Next onward (e.g. Qwen3.8-Flash
 - **Web Console** (`/`): modern dark/light console with **Chinese / English i18n switching** — Overview (model/resources/recent throughput), Models (**Library**, **Voice Models**, **Downloaded**, load by path, recommended VRAM / RAM on every model), **ASR demo page** (upload or record audio → transcript), **TTS demo page** (official preset voices, style instruction, playback and WAV export), Playground (real `/v1/chat/completions` calls), RWKV Lab, **Docs page** (bundled zh/en README / USAGE / MODELS / API), and System & Connection.
 - **Ai00-X official voice library (ASR / TTS)**: one-click install and management of our own speech models under Models → Voice Models ([`library/audio.json`](../../library/audio.json), hosted at the official repository `cgisky/ai00-x-gguf`): Qwen3-ASR 0.6B Q8_0 (~1.02 GB) and Qwen3-TTS 1.7B Q4_K_M (~1.76 GB with talker / predictor / assets, shared mtmd decoder, tokenizer and **952 curated preset voices** packed as `preset_speakers.zip`). The demo pages start/stop local voice services, transcribe/synthesize, play audio and export WAV.
 - **GGUF library and downloads**:
-  - Built-in [library/gguf.json](../../library/gguf.json) catalog, grouped by category: **Official first** (RWKV-7 and Qwen3.8 27B from our own repository) → **MoE models** → other LLMs; supports search, All / Official / MoE / provider filters, and recommended-quant ordering (`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`).
+  - Built-in [library/gguf.json](../../library/gguf.json) catalog, grouped by category: **RWKV-7 G1 series first** (0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B, each in `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0`) → **Official** (Qwen3.8 27B from our own repository) → **MoE models** → other LLMs; supports search, All / Official / MoE / provider filters, and recommended-quant ordering (`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`).
   - Enter a Hugging Face `owner/name` or URL to list `.gguf` files and download with progress / size / speed, cancellation, and automatic whole-group download for sharded models; supports `HF_ENDPOINT` mirrors (e.g. `https://hf-mirror.com`).
   - **Downloaded management**: search, total size, load/unload, and one-click deletion of GGUF files inside the models folder (`POST /api/models/delete`; unload a running model first; empty repo subfolders are cleaned up automatically).
   - "Add to library" saves custom repos in `ai00-library.json` under the models folder (preserved across upgrades).
@@ -152,12 +152,11 @@ See [USAGE.md](USAGE.md) for full options, [MODELS.md](MODELS.md) for supported 
 ### GGUF library and downloads
 
 - The Console's Models page groups models by type into three tabs: **LLM Library**, **Voice Models** and **Downloaded** (ready to extend with image / video types later); the whole UI switches between Chinese and English (i18n).
-- **LLM Library** ([`library/gguf.json`](../../library/gguf.json)): grouped sections, **Official first** (RWKV-7 World v3 2.9B, RWKV-7 0.1B G1, Qwen3.8 27B from our own repository), then **MoE Models** (Qwen4, DeepSeek-V4.1-Flash, GLM-5.3-Flash, Gemma 4, MiniCPM5), then **Other LLMs** (Qwen3.8-Flash-Next); supports search, All / Official / MoE / provider filters, and recommended-quant ordering; every card shows **Official / MoE badges**, **recommended VRAM / RAM** and a hardware note.
-- **Voice Models** ([`library/audio.json`](../../library/audio.json)): official-maintained speech library, rendered in **Speech Recognition (ASR)** / **Text to Speech (TTS)** sections inside the tab.
-- **Voice Models** ([`library/audio.json`](../../library/audio.json)): Ai00-X official voice library (`cgisky/ai00-x-gguf`) managing Qwen3-ASR / Qwen3-TTS and 952 curated voices (packed as a zip), with progress / cancel / reinstall / delete; installed models are ready for the ASR / TTS demo pages.
+- **LLM Library** ([`library/gguf.json`](../../library/gguf.json)): grouped sections, **RWKV-7 G1 series first** (0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B from the G1d repositories, each with `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0`), then **Official** (Qwen3.8 27B from our own repository), **MoE Models** (Qwen4, DeepSeek-V4.1-Flash, GLM-5.3-Flash, Gemma 4, MiniCPM5) and **Other LLMs** (Qwen3.8-Flash-Next); supports search, All / Official / MoE / provider filters, and recommended-quant ordering; every card shows **Official / MoE badges**, all available quants, **recommended VRAM / RAM** and a hardware note.
+- **Voice Models** ([`library/audio.json`](../../library/audio.json)): official-maintained speech library, rendered in **Speech Recognition (ASR)** / **Text to Speech (TTS)** sections inside the tab; Ai00-X's official voice library (`cgisky/ai00-x-gguf`) manages Qwen3-ASR / Qwen3-TTS and 952 curated voices (packed as a zip), with progress / cancel / reinstall / delete, and installed models are ready for the ASR / TTS demo pages.
 - **Download**: enter a Hugging Face `owner/name` or URL to query and download; sharded models are downloaded as a group; set `HF_ENDPOINT=https://hf-mirror.com` for mirrors.
 - **Downloaded**: shows the models folder, count and total size; supports search, load/unload, load by path, and deletion (`POST /api/models/delete`).
-- **Maintain your own library**: the built-in catalog lives in `library/gguf.json` (`id / name / repo / provider / family / params / quant / moe / tags / description`); repos added via "Add to library" are saved to `ai00-library.json` in the models folder.
+- **Maintain your own library**: the built-in catalog lives in `library/gguf.json` (`id / name / repo / provider / family / params / quant / quants / moe / tags / description`); repos added via "Add to library" are saved to `ai00-library.json` in the models folder.
 
 ### Main API endpoints
 

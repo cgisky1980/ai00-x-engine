@@ -8,7 +8,7 @@ The engine loads GGUF models natively by architecture (`general.architecture`):
 
 | Category | Family | Notes |
 |---|---|---|
-| **RWKV-7** | `rwkv7` (G1 0.1B, World v3 2.9B, 3B G1M, ...) | CPU/GPU forward, batched decode (Q8_0 / Q4_K / Q5_K / Q6_K on int8 Tensor Core IMMA), hidden/emotion features (`features` / `hidden`), `bench-rwkv` benchmarks |
+| **RWKV-7** | `rwkv7` (full G1 lineup 0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B, 3B G1M, ...) | CPU/GPU forward, batched decode (Q8_0 / Q4_K / Q5_K / Q6_K on int8 Tensor Core IMMA), hidden/emotion features (`features` / `hidden`), `bench-rwkv` benchmarks |
 | **MoE experts** | **Qwen4 35B-A3B**, **DeepSeek-V4.1-Flash-1214**, **GLM-5.3-Flash**, **Gemma 4 26B-A4B IT**, **MiniCPM5 15B-A2.5B** | Expert cache, CPU/GPU hybrid expert placement, fixed expert budget, multi-GPU expert cache split |
 | **Qwen3.8 series** | Qwen3.8-Flash-Next, Qwen3.8-27B | Newer models from Qwen3.8-Flash-Next onward; hybrid / dense |
 | **Other supported architectures** | Qwen3 / Qwen3-MoE / Qwen3-VL, Gemma 4, GLM-5-next, DeepSeek-V4.1, GigaChat 4, Hy4-flash, Inkling 2, Kolibri 1.1, NemoChonk Nano, Raon-1 mini, Muse Glimmer, Kazet, ... | See `OWN_ARCHS` in `src/config.rs` and each model module |
@@ -26,7 +26,8 @@ Requirements:
 | Use case | Recommended | Notes |
 |---|---|---|
 | MoE (Qwen4 / DeepSeek-V4.1 / GLM-5.3 / Gemma 4 / MiniCPM5) | `UD-Q4_K_M` or `UD-Q4_K_XL` | Unsloth dynamic quants; multi-shard files download as a group |
-| RWKV-7 0.1B (router / JEV emotion head) | `Q5_K_M` or `Q6_K` | Q4_K_M is smallest/fastest but dropped to 7/8 emotion top-1 in tests; Q5/Q6 scored 8/8 |
+| RWKV-7 G1 0.1B (router / JEV emotion head) | `Q5_K_M` or `Q6_K` | Q4_K_M is smallest/fastest but dropped to 7/8 emotion top-1 in tests; Q5/Q6 scored 8/8 |
+| RWKV-7 G1 full lineup (0.4B–13.3B) | `Q4_K_M` (default pick) / `Q8_0` (accuracy) | Every size ships `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0`; after K-IMMA, Q4_K_M reaches ~97% of Q8_0 at B=256 while using ~42% less weight memory |
 | RWKV-7 3B (2.9B G1M) | `Q4_K_M` (fastest single stream) / `Q8_0` (accuracy) | After K-IMMA, Q4_K_M reaches ~97% of Q8_0 at B=256 while using ~42% less weight memory |
 | Dense Qwen3.8-27B | `UD-Q4_K_M` | Balanced size and quality |
 
@@ -34,23 +35,29 @@ Requirements:
 
 ## 3. Built-in GGUF library (LLM Library)
 
-The catalog lives in [library/gguf.json](../../library/gguf.json) in this repository (embedded at compile time as `serve::LIBRARY`). It lists only verified repositories primarily supported by this engine and drops everything older than Qwen3.8-Flash-Next. Current entries (9), grouped by `sections`: **Official first** (RWKV-7 and Qwen3.8 27B from our own repository) → **MoE Models** → **Other LLMs**:
+The catalog lives in [library/gguf.json](../../library/gguf.json) in this repository (embedded at compile time as `serve::LIBRARY`). It lists only verified repositories primarily supported by this engine and drops everything older than Qwen3.8-Flash-Next. Current entries (13), grouped by `sections`: **RWKV-7 G1 series first** (full 0.1B–13.3B lineup, 4 quants each) → **Official** (Qwen3.8 27B from our own repository) → **MoE Models** → **Other LLMs**:
 
-| # | Section | Model | Repository | Recommended quant | Recommended VRAM / RAM | Tags |
-|---:|---|---|---|---:|---|---|
-| 1 | Official | **RWKV-7 World v3 2.9B** | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | 4 GB / 8 GB (CPU OK) | Official,RWKV-7,角色扮演,中文 |
-| 2 | Official | **RWKV-7 0.1B G1** | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | 1 GB / 2 GB | Official,RWKV-7,超轻量,路由/情绪 |
-| 3 | Official | **Qwen3.8 27B** | `cgisky/ai00-x-gguf` (`llm/Qwen3.8-27B/`) | `UD-Q4_K_M` | 24 GB / 32 GB | Official,Qwen3.8,自有量化库,通用 |
-| 4 | MoE | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | 24 GB / 64 GB (40–48 GB VRAM for full GPU) | MoE,首选,旗舰,高吞吐 |
-| 5 | MoE | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | 80 GB / 512 GB (server-class, multi-GPU) | MoE,长上下文,Agent,服务器级 |
-| 6 | MoE | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | 48 GB / 256 GB (24 GB + expert offload) | MoE,中文,Agent |
-| 7 | MoE | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | 24 GB / 32 GB (16 GB works) | MoE,Gemma 4,通用 |
-| 8 | MoE | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | 12 GB / 16 GB | MoE,官方,轻量高吞吐 |
-| 9 | Other LLMs | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | 48 GB / 128 GB (24 GB + expert offload) | 旗舰,Agent,长上下文 |
+| # | Section | Model | Repository | Recommended quant | Available quants | Recommended VRAM / RAM | Tags |
+|---:|---|---|---|---:|---|---|---|
+| 1 | RWKV-7 G1 Series | **RWKV-7 G1 0.1B** | `shoumenchougou/RWKV7-G1d-0.1B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 1 GB / 2 GB | Official,RWKV-7,G1,Ultra Light,Router / Emotion |
+| 2 | RWKV-7 G1 Series | **RWKV-7 G1 0.4B** | `shoumenchougou/RWKV7-G1d-0.4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 2 GB / 4 GB | Official,RWKV-7,G1,Lightweight,Edge |
+| 3 | RWKV-7 G1 Series | **RWKV-7 G1 1.5B** | `shoumenchougou/RWKV7-G1d-1.5B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 4 GB / 8 GB | Official,RWKV-7,G1,Lightweight,General |
+| 4 | RWKV-7 G1 Series | **RWKV-7 G1 2.9B** | `shoumenchougou/RWKV7-G1d-2.9B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 4 GB / 8 GB | Official,RWKV-7,G1,Balanced,General |
+| 5 | RWKV-7 G1 Series | **RWKV-7 G1 7.2B** | `shoumenchougou/RWKV7-G1d-7.2B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 8 GB / 16 GB | Official,RWKV-7,G1,High Quality,Long Context |
+| 6 | RWKV-7 G1 Series | **RWKV-7 G1 13.3B** | `shoumenchougou/RWKV7-G1d-13.3B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 16 GB / 32 GB | Official,RWKV-7,G1,Flagship,Workstation / Server |
+| 7 | Official | **Qwen3.8 27B** | `cgisky/ai00-x-gguf` (`llm/Qwen3.8-27B/`) | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB | Official,Qwen3.8,Ai00-X Quant,General |
+| 8 | MoE | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 64 GB (40–48 GB VRAM for full GPU) | MoE,首选,旗舰,高吞吐 |
+| 9 | MoE | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 80 GB / 512 GB (server-class, multi-GPU) | MoE,长上下文,Agent,服务器级 |
+| 10 | MoE | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 256 GB (24 GB + expert offload) | MoE,中文,Agent |
+| 11 | MoE | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB (16 GB works) | MoE,Gemma 4,通用 |
+| 12 | MoE | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | `Q4_K_M` | 12 GB / 16 GB | MoE,官方,轻量高吞吐 |
+| 13 | Other LLMs | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB (24 GB + expert offload) | 旗舰,Agent,长上下文 |
 
+> All six RWKV-7 G1 sizes come from the G1d community quant repositories `shoumenchougou/RWKV7-G1d-*`; every repository ships `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0`. Library cards list every available quant and "View GGUF files" orders the repository files with the recommended quant first.
+>
 > Official self-hosted model repository **`cgisky/ai00-x-gguf`** (quant mark **Ai00-X**): one folder per model, quants side by side distinguished by file name, shared assets under the model's `shared/`; hosts Qwen3.8 27B, Qwen3-ASR 0.6B, Qwen3-TTS 1.7B and the 952-voice library.
 >
-> Recommendations cover model weights plus a typical KV cache; MoE models can run with less VRAM via CPU/GPU expert offload (the table's VRAM assumes that, with full-GPU suggestions in parentheses). Console library cards show each entry's recommended VRAM / RAM. Sizes are based on the actual shards of the recommended quant in each HF repo (Qwen4 UD-Q4_K_M ≈ 32.8 GiB, Gemma 4 UD-Q4_K_M ≈ 16 GiB, MiniCPM5 Q4_K_M ≈ 8.7 GiB, Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB, GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB, Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB, DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB, RWKV 2.9B ≈ 1.8 GiB / 0.1B ≈ 126 MiB).
+> Recommendations cover model weights plus a typical KV cache; MoE models can run with less VRAM via CPU/GPU expert offload (the table's VRAM assumes that, with full-GPU suggestions in parentheses). Console library cards show each entry's recommended VRAM / RAM. Sizes are based on the actual shards of the recommended quant in each HF repo (Qwen4 UD-Q4_K_M ≈ 32.8 GiB, Gemma 4 UD-Q4_K_M ≈ 16 GiB, MiniCPM5 Q4_K_M ≈ 8.7 GiB, Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB, GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB, Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB, DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB, RWKV-7 G1 Q4_K_M: 0.1B ≈ 146 MB / 0.4B ≈ 318 MB / 1.5B ≈ 0.99 GB / 2.9B ≈ 1.88 GB / 7.2B ≈ 4.51 GB / 13.3B ≈ 8.39 GB).
 
 Top-level category metadata and entry schema:
 
@@ -60,23 +67,24 @@ Top-level category metadata and entry schema:
   "kind_name": "大模型库",
   "kind_name_en": "LLM Library",
   "sections": [
+    { "id": "rwkv", "name": "RWKV-7 G1 系列", "name_en": "RWKV-7 G1 Series" },
     { "id": "official", "name": "官方维护", "name_en": "Official" },
     { "id": "moe", "name": "MoE 专家模型", "name_en": "MoE Models" },
     { "id": "llm", "name": "其他大模型", "name_en": "Other LLMs" }
   ],
   "entries": [
     {
-      "id": "unsloth-qwen4-35b-a3b",
-      "name": "Qwen4 35B-A3B",
-      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-      "provider": "Unsloth",
-      "family": "Qwen4",
-      "params": "35B-A3B",
-      "quant": "UD-Q4_K_M",
-      "moe": true,
-      "official": false,
-      "section": "moe",
-      "tags": ["MoE", "首选", "旗舰", "高吞吐"],
+      "id": "rwkv7-g1d-2.9b",
+      "name": "RWKV-7 G1 2.9B",
+      "repo": "shoumenchougou/RWKV7-G1d-2.9B-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "2.9B",
+      "quant": "Q4_K_M",
+      "quants": ["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"],
+      "official": true,
+      "section": "rwkv",
+      "tags": ["Official", "RWKV-7", "G1", "Balanced", "General"],
       "description": "..."
     }
   ]
@@ -89,9 +97,9 @@ Top-level category metadata and entry schema:
 
 ### LLM Library tab
 
-- Rendered in `sections` groups (**Official / MoE Models / Other LLMs**; custom favorites go into the "Custom" group), each with a section header, count and description.
-- Cards show name, repo, provider, **Official / MoE badges**, parameter size, recommended quant and tags.
-- Filter chips: **All / Official / MoE / each provider**; search matches name, repo, family, params, quant, section, tags and description (searching `moe` or `official` works).
+- Rendered in `sections` groups (**RWKV-7 G1 Series / Official / MoE Models / Other LLMs**; custom favorites go into the "Custom" group), each with a section header, count and description.
+- Cards show name, repo, provider, **Official / MoE badges**, parameter size, recommended quant (`quant`, highlighted), all available quants (`quants`, e.g. `Q5_K_M` / `Q6_K` / `Q8_0`) and tags.
+- Filter chips: **All / Official / MoE / each provider**; search matches name, repo, family, params, quant (including every available quant), section, tags and description (searching `moe`, `official`, `G1` or `Q8_0` works).
 - "View GGUF files" calls `POST /api/hf/files`, sorts files by recommended quant, and lets you download directly.
 - "Add to library" saves any `owner/name` repo as a custom entry (marked "custom", can be removed with "Remove from custom library").
 
@@ -118,7 +126,7 @@ Top-level category metadata and entry schema:
 - Default models folder: `%LOCALAPPDATA%\ai00_engine\models` on Windows, `~/.local/share/ai00_engine/models` elsewhere; override with `--models-dir`.
 - Discovery also includes Hugging Face hub cache (`~/.cache/huggingface/hub`, `HF_HUB_CACHE`, `HF_HOME`) and llama.cpp cache (`~/.cache/llama.cpp`, `LLAMA_CACHE`).
 - Custom library: `ai00-library.json` in the models folder stores repos added via the Console / `POST /api/library`, survives engine upgrades, and can be edited or removed at any time.
-- Downloaded layout: `models/{repo}/{file}`, e.g. `models/mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`, exposed by `/api/models` as `mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`.
+- Downloaded layout: `models/{repo}/{file}`, e.g. `models/shoumenchougou/RWKV7-G1d-2.9B-GGUF/rwkv7-g1d-2.9b-Q4_K_M.gguf`, exposed by `/api/models` as `shoumenchougou/RWKV7-G1d-2.9B-GGUF/rwkv7-g1d-2.9b-Q4_K_M.gguf`.
 - Library API: `GET /api/library`; add/remove in [API.md](API.md).
 
 ## 6. Voice model library (ASR / TTS, Ai00-X official voice library)

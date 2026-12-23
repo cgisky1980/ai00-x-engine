@@ -2,66 +2,230 @@
   "updated": "2026-12-23",
   "title": "Ai00-X GGUF 模型库",
   "title_en": "Ai00-X GGUF Model Library",
-  "description": "Ai00-X 维护的推荐 GGUF 目录，按类别分组：官方维护（RWKV-7 与自有仓库 Qwen3.8 27B）优先，其后为引擎重点支持的 MoE 模型与其他新款大模型；Qwen3.8-Flash-Next 之前的旧款不再列出。每个模型附带推荐显存 / 内存配置。",
-  "description_en": "The curated GGUF catalog maintained by Ai00-X, grouped by category: official models (RWKV-7 and Qwen3.8 27B from our own repository) first, followed by MoE models primarily supported by the engine and other recent LLMs. Models older than Qwen3.8-Flash-Next are omitted. Each entry lists recommended VRAM / RAM.",
+  "description": "Ai00-X 维护的推荐 GGUF 目录，按类别分组：RWKV-7 G1 全系列（0.1B–13.3B，各含多种量化）优先，其后为 Ai00-X 自有仓库模型、引擎重点支持的 MoE 模型与其他新款大模型；Qwen3.8-Flash-Next 之前的旧款不再列出。每个模型附带推荐显存 / 内存配置。",
+  "description_en": "The curated GGUF catalog maintained by Ai00-X, grouped by category: the full RWKV-7 G1 lineup (0.1B–13.3B, each with several quants) first, followed by models from our own repository, MoE models primarily supported by the engine and other recent LLMs. Models older than Qwen3.8-Flash-Next are omitted. Each entry lists recommended VRAM / RAM.",
   "entries": [
     {
-      "id": "rwkv7-world-v3-2.9b",
-      "name": "RWKV-7 World v3 2.9B",
-      "repo": "mollysama/RWKV-7-World-v3-2.9B-GGUF",
-      "provider": "RWKV",
-      "family": "RWKV-7",
-      "params": "2.9B",
-      "quant": "Q4_K_M",
-      "vram_gb": 4,
-      "ram_gb": 8,
-      "hardware_note": "Q4_K_M 约 1.8 GB：推荐 4 GB 显存 + 8 GB 内存，CPU 也可流畅运行。",
-      "hardware_note_en": "Q4_K_M is ~1.8 GB: 4 GB VRAM + 8 GB RAM recommended; also runs smoothly on CPU.",
-      "tags": [
-        "官方",
-        "RWKV-7",
-        "角色扮演",
-        "中文"
-      ],
-      "tags_en": [
-        "Official",
-        "RWKV-7",
-        "Roleplay",
-        "Chinese"
-      ],
-      "description": "RWKV-7 World v3 2.9B 单文件 Q4_K_M GGUF，适合叙事与角色扮演场景。",
-      "description_en": "RWKV-7 World v3 2.9B single-file Q4_K_M GGUF, suited to storytelling and roleplay.",
-      "official": true,
-      "section": "official"
-    },
-    {
-      "id": "rwkv7-0.1b-g1",
-      "name": "RWKV-7 0.1B G1",
-      "repo": "mradermacher/rwkv7-0.1B-g1-GGUF",
+      "id": "rwkv7-g1d-0.1b",
+      "name": "RWKV-7 G1 0.1B",
+      "repo": "shoumenchougou/RWKV7-G1d-0.1B-GGUF",
       "provider": "RWKV",
       "family": "RWKV-7",
       "params": "0.1B",
       "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
       "vram_gb": 1,
       "ram_gb": 2,
-      "hardware_note": "Q4_K_M 约 126 MB：1 GB 显存 + 2 GB 内存即可，多槽并发吞吐极高。",
-      "hardware_note_en": "Q4_K_M is ~126 MB: 1 GB VRAM + 2 GB RAM is enough, with very high concurrent throughput.",
+      "hardware_note": "Q4_K_M 约 146 MB：1 GB 显存 + 2 GB 内存即可，CPU 也可流畅运行；Q8_0 约 212 MB。",
+      "hardware_note_en": "Q4_K_M is ~146 MB: 1 GB VRAM + 2 GB RAM is enough and it also runs smoothly on CPU; Q8_0 is ~212 MB.",
       "tags": [
         "官方",
         "RWKV-7",
+        "G1",
         "超轻量",
         "路由/情绪"
       ],
       "tags_en": [
         "Official",
         "RWKV-7",
+        "G1",
         "Ultra Light",
         "Router / Emotion"
       ],
-      "description": "RWKV-7 G1 0.1B 的社区量化，适合路由、JEV 情绪特征与极低资源测试。",
-      "description_en": "Community quant of RWKV-7 G1 0.1B, suited to routing, JEV emotion features and very low-resource tests.",
+      "description": "RWKV-7 G1 0.1B（G1d）的超轻量量化，适合路由、JEV 情绪特征与极低资源测试；提供 Q4_K_M / Q5_K_M / Q6_K / Q8_0 四种量化。",
+      "description_en": "Ultra-light quant of RWKV-7 G1 0.1B (G1d), suited to routing, JEV emotion features and very low-resource tests; available in Q4_K_M / Q5_K_M / Q6_K / Q8_0.",
       "official": true,
-      "section": "official"
+      "section": "rwkv"
+    },
+    {
+      "id": "rwkv7-g1d-0.4b",
+      "name": "RWKV-7 G1 0.4B",
+      "repo": "shoumenchougou/RWKV7-G1d-0.4B-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "0.4B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "vram_gb": 2,
+      "ram_gb": 4,
+      "hardware_note": "Q4_K_M 约 318 MB：2 GB 显存 + 4 GB 内存即可，CPU 也可运行；Q8_0 约 502 MB。",
+      "hardware_note_en": "Q4_K_M is ~318 MB: 2 GB VRAM + 4 GB RAM is enough and it also runs on CPU; Q8_0 is ~502 MB.",
+      "tags": [
+        "官方",
+        "RWKV-7",
+        "G1",
+        "轻量",
+        "端侧"
+      ],
+      "tags_en": [
+        "Official",
+        "RWKV-7",
+        "G1",
+        "Lightweight",
+        "Edge"
+      ],
+      "description": "RWKV-7 G1 0.4B（G1d）轻量量化，适合端侧与低资源推理；提供 Q4_K_M / Q5_K_M / Q6_K / Q8_0 四种量化。",
+      "description_en": "Lightweight quant of RWKV-7 G1 0.4B (G1d), suited to edge and low-resource inference; available in Q4_K_M / Q5_K_M / Q6_K / Q8_0.",
+      "official": true,
+      "section": "rwkv"
+    },
+    {
+      "id": "rwkv7-g1d-1.5b",
+      "name": "RWKV-7 G1 1.5B",
+      "repo": "shoumenchougou/RWKV7-G1d-1.5B-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "1.5B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "vram_gb": 4,
+      "ram_gb": 8,
+      "hardware_note": "Q4_K_M 约 0.99 GB：推荐 4 GB 显存 + 8 GB 内存；Q8_0 约 1.69 GB。",
+      "hardware_note_en": "Q4_K_M is ~0.99 GB: 4 GB VRAM + 8 GB RAM recommended; Q8_0 is ~1.69 GB.",
+      "tags": [
+        "官方",
+        "RWKV-7",
+        "G1",
+        "轻量",
+        "通用"
+      ],
+      "tags_en": [
+        "Official",
+        "RWKV-7",
+        "G1",
+        "Lightweight",
+        "General"
+      ],
+      "description": "RWKV-7 G1 1.5B（G1d）轻量量化，适合本地对话与通用任务；提供 Q4_K_M / Q5_K_M / Q6_K / Q8_0 四种量化。",
+      "description_en": "Lightweight quant of RWKV-7 G1 1.5B (G1d), suited to local chat and general tasks; available in Q4_K_M / Q5_K_M / Q6_K / Q8_0.",
+      "official": true,
+      "section": "rwkv"
+    },
+    {
+      "id": "rwkv7-g1d-2.9b",
+      "name": "RWKV-7 G1 2.9B",
+      "repo": "shoumenchougou/RWKV7-G1d-2.9B-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "2.9B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "vram_gb": 4,
+      "ram_gb": 8,
+      "hardware_note": "Q4_K_M 约 1.88 GB：推荐 4 GB 显存 + 8 GB 内存，CPU 也可流畅运行；Q8_0 约 3.26 GB。",
+      "hardware_note_en": "Q4_K_M is ~1.88 GB: 4 GB VRAM + 8 GB RAM recommended and it also runs smoothly on CPU; Q8_0 is ~3.26 GB.",
+      "tags": [
+        "官方",
+        "RWKV-7",
+        "G1",
+        "均衡",
+        "通用"
+      ],
+      "tags_en": [
+        "Official",
+        "RWKV-7",
+        "G1",
+        "Balanced",
+        "General"
+      ],
+      "description": "RWKV-7 G1 2.9B（G1d）主力尺寸，兼顾质量与速度，适合本地对话、写作与角色扮演；提供 Q4_K_M / Q5_K_M / Q6_K / Q8_0 四种量化。",
+      "description_en": "Mainstream size of RWKV-7 G1 2.9B (G1d), balancing quality and speed for local chat, writing and roleplay; available in Q4_K_M / Q5_K_M / Q6_K / Q8_0.",
+      "official": true,
+      "section": "rwkv"
+    },
+    {
+      "id": "rwkv7-g1d-7.2b",
+      "name": "RWKV-7 G1 7.2B",
+      "repo": "shoumenchougou/RWKV7-G1d-7.2B-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "7.2B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "vram_gb": 8,
+      "ram_gb": 16,
+      "hardware_note": "Q4_K_M 约 4.51 GB：推荐 8 GB 显存 + 16 GB 内存；Q8_0 约 7.93 GB（建议 12 GB 显存）。",
+      "hardware_note_en": "Q4_K_M is ~4.51 GB: 8 GB VRAM + 16 GB RAM recommended; Q8_0 is ~7.93 GB (12 GB VRAM suggested).",
+      "tags": [
+        "官方",
+        "RWKV-7",
+        "G1",
+        "高质量",
+        "长上下文"
+      ],
+      "tags_en": [
+        "Official",
+        "RWKV-7",
+        "G1",
+        "High Quality",
+        "Long Context"
+      ],
+      "description": "RWKV-7 G1 7.2B（G1d）高质量量化，适合对回复质量要求更高的本地部署；提供 Q4_K_M / Q5_K_M / Q6_K / Q8_0 四种量化。",
+      "description_en": "High-quality quant of RWKV-7 G1 7.2B (G1d), for local deployments that demand better replies; available in Q4_K_M / Q5_K_M / Q6_K / Q8_0.",
+      "official": true,
+      "section": "rwkv"
+    },
+    {
+      "id": "rwkv7-g1d-13.3b",
+      "name": "RWKV-7 G1 13.3B",
+      "repo": "shoumenchougou/RWKV7-G1d-13.3B-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "13.3B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "vram_gb": 16,
+      "ram_gb": 32,
+      "hardware_note": "Q4_K_M 约 8.39 GB：推荐 16 GB 显存 + 32 GB 内存；Q8_0 约 14.73 GB（建议 24 GB 显存）。",
+      "hardware_note_en": "Q4_K_M is ~8.39 GB: 16 GB VRAM + 32 GB RAM recommended; Q8_0 is ~14.73 GB (24 GB VRAM suggested).",
+      "tags": [
+        "官方",
+        "RWKV-7",
+        "G1",
+        "旗舰",
+        "工作站/服务器"
+      ],
+      "tags_en": [
+        "Official",
+        "RWKV-7",
+        "G1",
+        "Flagship",
+        "Workstation / Server"
+      ],
+      "description": "RWKV-7 G1 13.3B（G1d）旗舰尺寸，面向工作站 / 服务器的高质量推理；提供 Q4_K_M / Q5_K_M / Q6_K / Q8_0 四种量化。",
+      "description_en": "Flagship size of RWKV-7 G1 13.3B (G1d), for high-quality workstation / server inference; available in Q4_K_M / Q5_K_M / Q6_K / Q8_0.",
+      "official": true,
+      "section": "rwkv"
     },
     {
       "id": "ai00x-qwen3.8-27b",
@@ -270,11 +434,18 @@
   "kind_name_en": "LLM Library",
   "sections": [
     {
+      "id": "rwkv",
+      "name": "RWKV-7 G1 系列",
+      "name_en": "RWKV-7 G1 Series",
+      "description": "RWKV-7 G1 全系列 0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B，每个尺寸均提供 Q4_K_M / Q5_K_M / Q6_K / Q8_0 量化",
+      "description_en": "Full RWKV-7 G1 lineup 0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B, each available in Q4_K_M / Q5_K_M / Q6_K / Q8_0"
+    },
+    {
       "id": "official",
       "name": "官方维护",
       "name_en": "Official",
-      "description": "Ai00-X 官方维护与自有仓库模型：RWKV-7 系列、Qwen3.8 27B（cgisky/ai00-x-gguf）",
-      "description_en": "Maintained by Ai00-X or hosted in our own repository: RWKV-7 series and Qwen3.8 27B (cgisky/ai00-x-gguf)"
+      "description": "Ai00-X 自有仓库模型：Qwen3.8 27B（cgisky/ai00-x-gguf）",
+      "description_en": "Hosted in our own repository: Qwen3.8 27B (cgisky/ai00-x-gguf)"
     },
     {
       "id": "moe",

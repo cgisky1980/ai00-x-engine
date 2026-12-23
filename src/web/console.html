@@ -348,6 +348,7 @@ a { color: inherit; text-decoration: none; }
 .dl-progress .dl-stats { font: 11.5px/1.5 var(--mono); color: var(--muted); margin-top: 7px; }
 .dl-progress .bar { margin-top: 9px; height: 8px; }
 .quant-pill { font: 600 10px/1 var(--mono); padding: 4px 6px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-line); }
+.quant-pill.more { background: var(--surface); color: var(--muted); border-color: var(--line); }
 .seg-tabs { display: inline-flex; align-self: flex-start; padding: 4px; gap: 4px; border: 1px solid var(--line); background: var(--surface); border-radius: 14px; }
 .seg-tab { display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 550; transition: background .16s ease, color .16s ease, border-color .16s ease; }
 .seg-tab:hover { color: var(--ink); }
@@ -604,7 +605,7 @@ a { color: inherit; text-decoration: none; }
                 <button class="btn small" id="libRefresh" type="button">刷新模型库</button>
               </div>
             </div>
-            <p class="hint" id="libDesc">Ai00-X 维护的推荐 GGUF 目录：官方维护（RWKV-7、Qwen3.8 27B）优先，其后 MoE 模型与其他大模型。</p>
+            <p class="hint" id="libDesc">Ai00-X 维护的推荐 GGUF 目录：RWKV-7 G1 全系列（0.1B–13.3B，多种量化）优先，其后官方维护、MoE 模型与其他大模型。</p>
             <div class="chip-row" id="libChips" style="margin-top:12px"></div>
             <div class="lib-grid" id="libGrid" style="margin-top:14px"></div>
             <p class="hint" id="libFoot" style="margin-top:12px"></p>
@@ -920,7 +921,7 @@ let lang = localStorage.getItem(LANG_STORE) === 'en' ? 'en' : 'zh';
 const T = (zh, en) => (lang === 'en' ? en : zh);
 const PAGE_META = {
   overview: { eyebrow: 'OVERVIEW', zh: '概览', en: 'Overview', subZh: '本地推理引擎的运行状态、资源与快捷操作', subEn: 'Runtime status, resources and quick actions of the local inference engine' },
-  models: { eyebrow: 'MODELS', zh: '模型管理', en: 'Models', subZh: '按类型管理：大模型库（官方维护 / MoE / 其他）、官方语音模型与已下载模型', subEn: 'Manage by type: LLM library (Official / MoE / Other), official voice models and installed models' },
+  models: { eyebrow: 'MODELS', zh: '模型管理', en: 'Models', subZh: '按类型管理：大模型库（RWKV-7 G1 系列 / 官方维护 / MoE / 其他）、官方语音模型与已下载模型', subEn: 'Manage by type: LLM library (RWKV-7 G1 / Official / MoE / Other), official voice models and installed models' },
   playground: { eyebrow: 'PLAYGROUND', zh: '对话测试', en: 'Playground', subZh: '直接调用 /v1/chat/completions 验证模型回复与吞吐', subEn: 'Call /v1/chat/completions directly to verify replies and throughput' },
   asr: { eyebrow: 'SPEECH · ASR', zh: '语音识别 ASR', en: 'Speech Recognition (ASR)', subZh: 'Qwen3-ASR 演示：上传或录制音频，实时转写为文本', subEn: 'Qwen3-ASR demo: upload or record audio and transcribe it to text' },
   tts: { eyebrow: 'SPEECH · TTS', zh: '语音合成 TTS', en: 'Text to Speech (TTS)', subZh: 'Qwen3-TTS 演示：官方预置音色合成、试听与导出 WAV', subEn: 'Qwen3-TTS demo: synthesize with official preset voices, play and export WAV' },
@@ -949,9 +950,8 @@ const EN = {
   '首 token': 'First token', '最近 tokens': 'Last tokens',
   '发起一次对话测试后，这里会显示最近的 decode / prefill 速度。': 'Run a chat test to see recent decode / prefill speeds here.',
   '模型库': 'Library', '大模型库': 'LLM Library', '语音模型': 'Voice Models', '已下载管理': 'Downloaded', '刷新模型库': 'Refresh library',
-  '官方': 'Official', '官方维护': 'Official', 'MoE 专家模型': 'MoE Models', '其他大模型': 'Other LLMs', '自定义': 'Custom',
-  'Ai00-X 维护的推荐 GGUF 模型目录，优先收录本引擎支持的 MoE 模型。': 'Curated GGUF catalog grouped by category: Official models first, then MoE and other LLMs.',
-  'Ai00-X 维护的推荐 GGUF 目录：官方维护（RWKV-7、Qwen3.8 27B）优先，其后 MoE 模型与其他大模型。': 'Curated GGUF catalog grouped by category: Official models (RWKV-7, Qwen3.8 27B) first, then MoE and other LLMs.',
+  '官方': 'Official', '官方维护': 'Official', 'RWKV-7 G1 系列': 'RWKV-7 G1 Series', 'MoE 专家模型': 'MoE Models', '其他大模型': 'Other LLMs', '自定义': 'Custom',
+  'Ai00-X 维护的推荐 GGUF 目录：RWKV-7 G1 全系列（0.1B–13.3B，多种量化）优先，其后官方维护、MoE 模型与其他大模型。': 'Curated GGUF catalog: the full RWKV-7 G1 lineup (0.1B–13.3B, several quants) first, then Official, MoE and other LLMs.',
   '下载模型 / 加入自己的库': 'Download models / add your own repo',
   'Hugging Face 仓库（owner/name 或链接）': 'Hugging Face repo (owner/name or URL)',
   '查询 GGUF 文件': 'List GGUF files', '收藏到模型库': 'Add to library',
@@ -1297,6 +1297,7 @@ function renderLibrary() {
   }
   const entries = Array.isArray(lib.entries) ? lib.entries : [];
   const sections = Array.isArray(lib.sections) && lib.sections.length ? lib.sections : [
+    { id: 'rwkv', name: 'RWKV-7 G1 系列', name_en: 'RWKV-7 G1 Series' },
     { id: 'official', name: '官方维护', name_en: 'Official' },
     { id: 'moe', name: 'MoE 专家模型', name_en: 'MoE Models' },
     { id: 'llm', name: '其他大模型', name_en: 'Other LLMs' },
@@ -1308,7 +1309,7 @@ function renderLibrary() {
   const sectionDesc = s => lang === 'en' ? (s.description_en || s.description || '') : (s.description || '');
   $('#libCount').textContent = entries.length;
   const libTab = $('#tabLibCount'); if (libTab) libTab.textContent = entries.length;
-  $('#libDesc').textContent = (lang === 'en' && lib.description_en) ? lib.description_en : (lib.description || T('Ai00-X 维护的推荐 GGUF 目录：官方维护优先，其后 MoE 模型与其他大模型。', 'Curated GGUF catalog: Official models first, then MoE and other LLMs.'));
+  $('#libDesc').textContent = (lang === 'en' && lib.description_en) ? lib.description_en : (lib.description || T('Ai00-X 维护的推荐 GGUF 目录：RWKV-7 G1 全系列（0.1B–13.3B，多种量化）优先，其后官方维护、MoE 模型与其他大模型。', 'Curated GGUF catalog: the full RWKV-7 G1 lineup (0.1B–13.3B, several quants) first, then Official, MoE and other LLMs.'));
   const allLabel = T('全部', 'All'), officialLabel = T('官方', 'Official'), moeLabel = 'MoE';
   const providers = [allLabel];
   if (entries.some(e => e.official || sectionOf(e) === 'official')) providers.push(officialLabel);
@@ -1325,7 +1326,7 @@ function renderLibrary() {
     const chipOk = state.libProvider === allLabel
       || (state.libProvider === officialLabel ? (e.official === true || sectionOf(e) === 'official')
         : (state.libProvider === moeLabel ? e.moe === true : (e.provider || T('其他', 'Other')) === state.libProvider));
-    const qOk = !q || [e.name, e.repo, e.description, e.description_en, e.family, e.params, e.quant, e.moe ? 'moe' : '', e.official ? '官方 official' : '', sec.name, sec.name_en, ...(e.tags || []), ...(e.tags_en || [])].join(' ').toLowerCase().includes(q);
+    const qOk = !q || [e.name, e.repo, e.description, e.description_en, e.family, e.params, e.quant, ...(Array.isArray(e.quants) ? e.quants : []), e.moe ? 'moe' : '', e.official ? '官方 official' : '', sec.name, sec.name_en, ...(e.tags || []), ...(e.tags_en || [])].join(' ').toLowerCase().includes(q);
     return chipOk && qOk;
   });
   const cardHtml = e => {
@@ -1337,8 +1338,10 @@ function renderLibrary() {
       <span class="hw-badge">${T('推荐内存', 'RAM')} <b>${esc(e.ram_gb ?? '–')} GB</b></span>
       ${hwNote ? `<span class="hint">${esc(hwNote)}</span>` : ''}
     </div>` : '';
+    const quants = Array.isArray(e.quants) && e.quants.length ? e.quants : (e.quant ? [e.quant] : []);
+    const quantPills = quants.map(q => `<span class="quant-pill${q === (e.quant || quants[0]) ? '' : ' more'}">${esc(q)}</span>`).join('');
     return `<div class="lib-card ${e.custom ? 'custom' : ''}">
-      <div class="lib-card-top"><div class="left"><span class="badge ${String(e.repo || '').startsWith('cgisky/') ? 'accent' : ''}">${esc(e.provider || 'GGUF')}</span>${e.official ? `<span class="badge accent">${T('官方', 'Official')}</span>` : ''}${e.moe ? '<span class="badge accent">MoE</span>' : ''}${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || 'Q4_K_M')}</span></div>${e.custom ? `<span class="badge">${T('自定义', 'Custom')}</span>` : ''}</div>
+      <div class="lib-card-top"><div class="left"><span class="badge ${String(e.repo || '').startsWith('cgisky/') ? 'accent' : ''}">${esc(e.provider || 'GGUF')}</span>${e.official ? `<span class="badge accent">${T('官方', 'Official')}</span>` : ''}${e.moe ? '<span class="badge accent">MoE</span>' : ''}${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}${quantPills}</div>${e.custom ? `<span class="badge">${T('自定义', 'Custom')}</span>` : ''}</div>
       <h3>${esc(e.name || e.repo)}</h3>
       <div class="lib-repo">${esc(e.repo)}</div>
       <p class="lib-desc">${esc(desc)}</p>

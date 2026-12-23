@@ -135,7 +135,7 @@ OpenAI 形状的向量接口。`input` 可以是：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/library` | 返回 `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`；内置条目按 `section`（`official` / `moe` / `llm`）分组并保持官方优先顺序，自定义条目在后并带 `"custom": true` |
+| GET | `/api/library` | 返回 `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,quants?,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`；内置条目按 `section`（`rwkv` / `official` / `moe` / `llm`）分组并保持 RWKV-7 G1 全系列优先顺序，`quants` 列出一个仓库可用的全部量化（推荐量化在 `quant`），自定义条目在后并带 `"custom": true` |
 | POST | `/api/library` | 收藏 Hugging Face 仓库：`{"repo": "owner/name", "name"?: "...", "provider"?: "...", "family"?: "...", "params"?: "...", "quant"?: "Q4_K_M", "tags"?: [...], "description"?: "..."}`；保存到模型目录 `ai00-library.json`（已存在则更新） |
 | POST | `/api/library/remove` | 移除自定义仓库：`{"repo": "owner/name"}` → `{"ok": true, "removed": 1, "entries": [...]}` |
 

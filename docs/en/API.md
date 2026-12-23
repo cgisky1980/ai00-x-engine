@@ -136,7 +136,7 @@ The media marker is configurable with `--marker` or `LLAMA_MEDIA_MARKER` (defaul
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/library` | `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`; built-in entries keep official-first order within their `section` (`official` / `moe` / `llm`), custom entries come after with `"custom": true` |
+| GET | `/api/library` | `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,quants?,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`; built-in entries are grouped by `section` (`rwkv` / `official` / `moe` / `llm`) with the full RWKV-7 G1 series first; `quants` lists every quant available in the repository (the recommended one is `quant`), custom entries come after with `"custom": true` |
 | POST | `/api/library` | Favorite a Hugging Face repo: `{"repo": "owner/name", "name"?: "...", "provider"?: "...", "family"?: "...", "params"?: "...", "quant"?: "Q4_K_M", "tags"?: [...], "description"?: "..."}`; saved to `ai00-library.json` in the models folder (updated if it exists) |
 | POST | `/api/library/remove` | Remove a custom repo: `{"repo": "owner/name"}` → `{"ok": true, "removed": 1, "entries": [...]}` |
 

@@ -8,7 +8,7 @@
 
 | 类别 | 模型族 | 说明 |
 |---|---|---|
-| **RWKV-7** | `rwkv7`（G1 0.1B、World v3 2.9B、3B G1M 等） | CPU/GPU 前向、批量解码（Q8_0 / Q4_K / Q5_K / Q6_K 走 int8 Tensor Core IMMA）、隐藏/情绪特征（`features` / `hidden`）、`bench-rwkv` 基准 |
+| **RWKV-7** | `rwkv7`（G1 全系列 0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B、3B G1M 等） | CPU/GPU 前向、批量解码（Q8_0 / Q4_K / Q5_K / Q6_K 走 int8 Tensor Core IMMA）、隐藏/情绪特征（`features` / `hidden`）、`bench-rwkv` 基准 |
 | **MoE 专家模型** | **Qwen4 35B-A3B**、**DeepSeek-V4.1-Flash-1214**、**GLM-5.3-Flash**、**Gemma 4 26B-A4B IT**、**MiniCPM5 15B-A2.5B** | 专家缓存、CPU/GPU 混合专家放置、固定专家预算、多卡专家缓存切分 |
 | **Qwen3.8 系列** | Qwen3.8-Flash-Next、Qwen3.8-27B | Qwen3.8-Flash-Next 之后的新款；混合/稠密架构 |
 | **其它支持的架构** | Qwen3 / Qwen3-MoE / Qwen3-VL、Gemma 4、GLM-5-next、DeepSeek-V4.1、GigaChat 4、Hy4-flash、Inkling 2、Kolibri 1.1、NemoChonk Nano、Raon-1 mini、Muse Glimmer、Kazet 等 | 具体见 `src/config.rs` 的 `OWN_ARCHS` 与各模型模块 |
@@ -26,7 +26,8 @@
 | 场景 | 推荐量化 | 说明 |
 |---|---|---|
 | MoE（Qwen4 / DeepSeek-V4.1 / GLM-5.3 / Gemma 4 / MiniCPM5） | `UD-Q4_K_M` 或 `UD-Q4_K_XL` | Unsloth 动态量化；多分片文件会自动整组下载 |
-| RWKV-7 0.1B（router / JEV 情绪头） | `Q5_K_M` 或 `Q6_K` | 实测 Q4_K_M 虽最省，但 8 条情绪测试中 top-1 掉到 7/8；Q5/Q6 为 8/8 |
+| RWKV-7 G1 0.1B（router / JEV 情绪头） | `Q5_K_M` 或 `Q6_K` | 实测 Q4_K_M 虽最省，但 8 条情绪测试中 top-1 掉到 7/8；Q5/Q6 为 8/8 |
+| RWKV-7 G1 全系列（0.4B–13.3B） | `Q4_K_M`（默认推荐）/ `Q8_0`（精度优先） | 每个尺寸均提供 `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` 四种量化；K-IMMA 优化后 Q4_K_M B=256 达到 Q8_0 的 ~97%，权重省 ~42% |
 | RWKV-7 3B（2.9B G1M） | `Q4_K_M`（单流最快）/ `Q8_0`（精度优先） | K-IMMA 优化后 Q4_K_M B=256 达到 Q8_0 的 ~97%，权重省 ~42% |
 | 稠密 Qwen3.8-27B | `UD-Q4_K_M` | 质量与体积均衡 |
 
@@ -34,23 +35,29 @@
 
 ## 3. 内置 GGUF 模型库（大模型库）
 
-内置目录由仓库内 [library/gguf.json](../../library/gguf.json) 维护（`serve::LIBRARY` 编译期内嵌），仅收录经过验证、本引擎主要支持的仓库；Qwen3.8-Flash-Next 之前的旧款不再列出。当前共 9 条，按 `sections` 分组：**官方维护优先**（RWKV-7、Qwen3.8 27B 自有仓库）→ **MoE 专家模型** → **其他大模型**：
+内置目录由仓库内 [library/gguf.json](../../library/gguf.json) 维护（`serve::LIBRARY` 编译期内嵌），仅收录经过验证、本引擎主要支持的仓库；Qwen3.8-Flash-Next 之前的旧款不再列出。当前共 13 条，按 `sections` 分组：**RWKV-7 G1 系列优先**（0.1B–13.3B 全尺寸，各含 4 种量化）→ **官方维护**（Qwen3.8 27B 自有仓库）→ **MoE 专家模型** → **其他大模型**：
 
-| # | 分类 | 模型 | 仓库 | 推荐量化 | 推荐显存 / 内存 | 标签 |
-|---:|---|---|---|---:|---|---|
-| 1 | 官方维护 | **RWKV-7 World v3 2.9B** | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | 4 GB / 8 GB（CPU 也可） | 官方、RWKV-7、角色扮演、中文 |
-| 2 | 官方维护 | **RWKV-7 0.1B G1** | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | 1 GB / 2 GB | 官方、RWKV-7、超轻量、路由/情绪 |
-| 3 | 官方维护 | **Qwen3.8 27B** | `cgisky/ai00-x-gguf`（`llm/Qwen3.8-27B/`） | `UD-Q4_K_M` | 24 GB / 32 GB | 官方、Qwen3.8、自有量化库、通用 |
-| 4 | MoE | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | 24 GB / 64 GB（全量 GPU 建议 40–48 GB 显存） | MoE、首选、旗舰、高吞吐 |
-| 5 | MoE | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | 80 GB / 512 GB（服务器级，多卡） | MoE、长上下文、Agent、服务器级 |
-| 6 | MoE | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | 48 GB / 256 GB（24 GB + 专家卸载） | MoE、中文、Agent |
-| 7 | MoE | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | 24 GB / 32 GB（16 GB 可运行） | MoE、Gemma 4、通用 |
-| 8 | MoE | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | 12 GB / 16 GB | MoE、官方、轻量高吞吐 |
-| 9 | 其他大模型 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | 48 GB / 128 GB（24 GB + 专家卸载） | 旗舰、Agent、长上下文 |
+| # | 分类 | 模型 | 仓库 | 推荐量化 | 可用量化 | 推荐显存 / 内存 | 标签 |
+|---:|---|---|---|---:|---|---|---|
+| 1 | RWKV-7 G1 系列 | **RWKV-7 G1 0.1B** | `shoumenchougou/RWKV7-G1d-0.1B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 1 GB / 2 GB | 官方、RWKV-7、G1、超轻量、路由/情绪 |
+| 2 | RWKV-7 G1 系列 | **RWKV-7 G1 0.4B** | `shoumenchougou/RWKV7-G1d-0.4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 2 GB / 4 GB | 官方、RWKV-7、G1、轻量、端侧 |
+| 3 | RWKV-7 G1 系列 | **RWKV-7 G1 1.5B** | `shoumenchougou/RWKV7-G1d-1.5B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 4 GB / 8 GB | 官方、RWKV-7、G1、轻量、通用 |
+| 4 | RWKV-7 G1 系列 | **RWKV-7 G1 2.9B** | `shoumenchougou/RWKV7-G1d-2.9B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 4 GB / 8 GB | 官方、RWKV-7、G1、均衡、通用 |
+| 5 | RWKV-7 G1 系列 | **RWKV-7 G1 7.2B** | `shoumenchougou/RWKV7-G1d-7.2B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 8 GB / 16 GB | 官方、RWKV-7、G1、高质量、长上下文 |
+| 6 | RWKV-7 G1 系列 | **RWKV-7 G1 13.3B** | `shoumenchougou/RWKV7-G1d-13.3B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 16 GB / 32 GB | 官方、RWKV-7、G1、旗舰、工作站/服务器 |
+| 7 | 官方维护 | **Qwen3.8 27B** | `cgisky/ai00-x-gguf`（`llm/Qwen3.8-27B/`） | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB | 官方、Qwen3.8、自有量化库、通用 |
+| 8 | MoE | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 64 GB（全量 GPU 建议 40–48 GB 显存） | MoE、首选、旗舰、高吞吐 |
+| 9 | MoE | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 80 GB / 512 GB（服务器级，多卡） | MoE、长上下文、Agent、服务器级 |
+| 10 | MoE | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 256 GB（24 GB + 专家卸载） | MoE、中文、Agent |
+| 11 | MoE | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB（16 GB 可运行） | MoE、Gemma 4、通用 |
+| 12 | MoE | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | `Q4_K_M` | 12 GB / 16 GB | MoE、官方、轻量高吞吐 |
+| 13 | 其他大模型 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB（24 GB + 专家卸载） | 旗舰、Agent、长上下文 |
 
+> RWKV-7 G1 六个尺寸均取自 G1d 系列社区量化仓库 `shoumenchougou/RWKV7-G1d-*`，每个仓库同时提供 `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` 四种量化；模型库卡片展示全部可用量化，点击「查看 GGUF 文件」可按推荐量化优先选择具体文件下载。
+>
 > 官方自有模型仓库 **`cgisky/ai00-x-gguf`**（量化标记 **Ai00-X**）：按模型分目录、量化文件同目录以文件名区分、共用资源集中在模型目录的 `shared/`，收录 Qwen3.8 27B、Qwen3-ASR 0.6B、Qwen3-TTS 1.7B 与 952 音色库。
 >
-> 推荐配置为包含模型权重 + 常规 KV 缓存的推荐值；MoE 模型可配合 CPU/GPU 专家卸载在更小显存运行，表中显存已考虑该场景，备注给出全量 GPU 建议。Console 模型库卡片会直接显示每项的推荐显存/内存。文件大小据对应 Hugging Face 仓库推荐量化实际分片统计（Qwen4 UD-Q4_K_M ≈ 32.8 GiB、Gemma 4 UD-Q4_K_M ≈ 16 GiB、MiniCPM5 Q4_K_M ≈ 8.7 GiB、Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB、GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB、Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB、DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB、RWKV 2.9B ≈ 1.8 GiB / 0.1B ≈ 126 MiB）。
+> 推荐配置为包含模型权重 + 常规 KV 缓存的推荐值；MoE 模型可配合 CPU/GPU 专家卸载在更小显存运行，表中显存已考虑该场景，备注给出全量 GPU 建议。Console 模型库卡片会直接显示每项的推荐显存/内存。文件大小据对应 Hugging Face 仓库推荐量化实际分片统计（Qwen4 UD-Q4_K_M ≈ 32.8 GiB、Gemma 4 UD-Q4_K_M ≈ 16 GiB、MiniCPM5 Q4_K_M ≈ 8.7 GiB、Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB、GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB、Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB、DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB、RWKV-7 G1 Q4_K_M：0.1B ≈ 146 MB / 0.4B ≈ 318 MB / 1.5B ≈ 0.99 GB / 2.9B ≈ 1.88 GB / 7.2B ≈ 4.51 GB / 13.3B ≈ 8.39 GB）。
 
 顶层分类元数据与条目字段：
 
@@ -60,23 +67,24 @@
   "kind_name": "大模型库",
   "kind_name_en": "LLM Library",
   "sections": [
+    { "id": "rwkv", "name": "RWKV-7 G1 系列", "name_en": "RWKV-7 G1 Series" },
     { "id": "official", "name": "官方维护", "name_en": "Official" },
     { "id": "moe", "name": "MoE 专家模型", "name_en": "MoE Models" },
     { "id": "llm", "name": "其他大模型", "name_en": "Other LLMs" }
   ],
   "entries": [
     {
-      "id": "unsloth-qwen4-35b-a3b",
-      "name": "Qwen4 35B-A3B",
-      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-      "provider": "Unsloth",
-      "family": "Qwen4",
-      "params": "35B-A3B",
-      "quant": "UD-Q4_K_M",
-      "moe": true,
-      "official": false,
-      "section": "moe",
-      "tags": ["MoE", "首选", "旗舰", "高吞吐"],
+      "id": "rwkv7-g1d-2.9b",
+      "name": "RWKV-7 G1 2.9B",
+      "repo": "shoumenchougou/RWKV7-G1d-2.9B-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "2.9B",
+      "quant": "Q4_K_M",
+      "quants": ["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"],
+      "official": true,
+      "section": "rwkv",
+      "tags": ["官方", "RWKV-7", "G1", "均衡", "通用"],
       "description": "..."
     }
   ]
@@ -89,9 +97,9 @@
 
 ### 大模型库标签
 
-- 按 `sections` 分组渲染（**官方维护 / MoE 专家模型 / 其他大模型**，自定义收藏归入「自定义」组），每组带分组标题、数量与说明；
-- 卡片展示名称、仓库、来源、**官方 / MoE 徽标**、参数规模、推荐量化与标签；
-- 顶部筛选 chips：**全部 / 官方 / MoE / 各来源**；搜索框匹配名称、仓库、家族、参数、量化、分类、标签与描述（支持搜索 `moe`、`官方`）；
+- 按 `sections` 分组渲染（**RWKV-7 G1 系列 / 官方维护 / MoE 专家模型 / 其他大模型**，自定义收藏归入「自定义」组），每组带分组标题、数量与说明；
+- 卡片展示名称、仓库、来源、**官方 / MoE 徽标**、参数规模、推荐量化（`quant` 高亮）、全部可用量化（`quants`，含 `Q5_K_M` / `Q6_K` / `Q8_0` 等）与标签；
+- 顶部筛选 chips：**全部 / 官方 / MoE / 各来源**；搜索框匹配名称、仓库、家族、参数、量化（含全部可用量化）、分类、标签与描述（支持搜索 `moe`、`官方`、`G1`、`Q8_0` 等）；
 - 「查看 GGUF 文件」调用 `POST /api/hf/files` 查询仓库文件并按推荐量化排序，可直接下载；
 - 「收藏到模型库」把任意 `owner/name` 添加为自定义条目；自定义卡片带「自定义」徽标，可「移出自定义库」。
 
@@ -118,7 +126,7 @@
 - 默认模型目录：Windows `%LOCALAPPDATA%\ai00_engine\models`，其它 `~/.local/share/ai00_engine/models`；可用 `--models-dir` 指定。
 - 自动发现：模型目录（两层子目录）、Hugging Face hub 缓存（`~/.cache/huggingface/hub`、`HF_HUB_CACHE`、`HF_HOME`）、llama.cpp 缓存（`~/.cache/llama.cpp`、`LLAMA_CACHE`）。
 - 自定义模型库：`ai00-library.json` 位于模型目录下，保存通过 Console / `POST /api/library` 收藏的仓库，升级引擎不覆盖，可随时移除。
-- 下载目录结构：`模型目录/{repo}/{file}`，例如 `models/mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`，在 `/api/models` 中 id 为 `mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`。
+- 下载目录结构：`模型目录/{repo}/{file}`，例如 `models/shoumenchougou/RWKV7-G1d-2.9B-GGUF/rwkv7-g1d-2.9b-Q4_K_M.gguf`，在 `/api/models` 中 id 为 `shoumenchougou/RWKV7-G1d-2.9B-GGUF/rwkv7-g1d-2.9b-Q4_K_M.gguf`。
 - 模型库列表接口：`GET /api/library`；收藏/移除见 [API.md](API.md)。
 
 ## 6. 语音模型库（ASR / TTS，Ai00-X 官方语音库）

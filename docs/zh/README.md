@@ -53,7 +53,7 @@
 - **Gemma 4 26B-A4B IT**（`unsloth/gemma-4-26B-A4B-it-GGUF`）
 - **MiniCPM5 15B-A2.5B**（`openbmb/MiniCPM5-15B-A2.5B-GGUF`）
 
-同时支持 Qwen3.8-Flash-Next、Qwen3.8-27B 等 Qwen3.8-Flash-Next 及之后的新款模型与 RWKV-7 系列；内置模型库只收录本引擎主要支持、经过验证的仓库。
+同时支持 Qwen3.8-Flash-Next、Qwen3.8-27B 等 Qwen3.8-Flash-Next 及之后的新款模型与 RWKV-7 系列（G1 全系列 0.1B–13.3B）；内置模型库只收录本引擎主要支持、经过验证的仓库。
 
 ### 4. ASR / TTS 语音支持
 
@@ -64,10 +64,10 @@
 ### 5. OpenAI / Anthropic 兼容服务与 Web Console
 
 - **OpenAI 兼容 API**：`POST /v1/chat/completions`（流式/非流式）、`GET /v1/models`、`POST /v1/messages`（Anthropic 形状），支持 `temperature / top_k / top_p / seed`、API Key、MCP 工具调用、前缀缓存（扩展对话只 prefill 新增部分）、`--parallel` 并发槽位、`--router` 多模型路由。
-- **Web Console**（`/`）：暗/浅主题、**中 / English 双语切换（i18n）**的现代化控制台 —— 概览（模型/资源/最近吞吐）、模型管理（**模型库**、**语音模型**、**已下载管理**、按路径加载，每个模型显示推荐显存 / 内存）、**语音识别 ASR 演示页**（上传/录音 → 转写）、**语音合成 TTS 演示页**（官方预置音色、语气指令、试听与导出 WAV）、对话测试（真实调用 `/v1/chat/completions`）、RWKV 实验室、**说明文档页**（内嵌中文/英文 README / USAGE / MODELS / API）、系统与连接。
+- **Web Console**（`/`）：暗/浅主题、**中 / English 双语切换（i18n）**的现代化控制台 —— 概览（模型/资源/最近吞吐）、模型管理（**大模型库**、**语音模型**、**已下载管理**、按路径加载，每个模型显示推荐显存 / 内存）、**语音识别 ASR 演示页**（上传/录音 → 转写）、**语音合成 TTS 演示页**（官方预置音色、语气指令、试听与导出 WAV）、对话测试（真实调用 `/v1/chat/completions`）、RWKV 实验室、**说明文档页**（内嵌中文/英文 README / USAGE / MODELS / API）、系统与连接。
 - **Ai00-X 官方语音库（ASR / TTS）**：Console「模型管理 → 语音模型」一键安装并管理自家语音模型（[`library/audio.json`](../../library/audio.json)，托管于官方仓库 `cgisky/ai00-x-gguf`）：Qwen3-ASR 0.6B Q8_0（约 1.02 GB）与 Qwen3-TTS 1.7B Q4_K_M（约 1.76 GB，含 talker / predictor / assets / shared mtmd 解码器 / tokenizer 与打包为 `preset_speakers.zip` 的 **952 个精选预置音色**）；安装后在演示页一键启动/停止本机语音服务、生成字幕/音频并导出 WAV。
 - **GGUF 模型库与下载**：
-  - 内置 [library/gguf.json](../../library/gguf.json) 精选目录，按分类分组：**官方维护优先**（RWKV-7、Qwen3.8 27B 自有仓库）→ **MoE 专家模型** → 其他大模型；支持搜索、按「全部 / 官方 / MoE / 来源」筛选、推荐量化（`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`）优先排序。
+  - 内置 [library/gguf.json](../../library/gguf.json) 精选目录，按分类分组：**RWKV-7 G1 全系列优先**（0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B，各含 `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` 四种量化）→ **官方维护**（Qwen3.8 27B 自有仓库）→ **MoE 专家模型** → 其他大模型；支持搜索、按「全部 / 官方 / MoE / 来源」筛选、推荐量化（`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`）优先排序。
   - 输入 Hugging Face `owner/name` 或链接即可查询 `.gguf` 文件并下载，显示进度 / 大小 / 速度，可取消，分片模型自动整组下载；支持 `HF_ENDPOINT` 镜像（例如 `https://hf-mirror.com`）。
   - **已下载管理**：搜索、容量统计、加载/卸载模型，对模型目录内已下载的 GGUF 一键删除（`POST /api/models/delete`，运行中的模型需先卸载，删除后自动清理空仓库子目录）。
   - 可“收藏到模型库”维护自己的仓库（保存于模型目录 `ai00-library.json`，升级不覆盖）。
@@ -152,12 +152,11 @@ ai00-engine --help
 ### GGUF 模型库与下载
 
 - Console「模型管理」按类型分为 **大模型库**、**语音模型** 与 **已下载管理** 三个标签（后续可扩展图像 / 视频等类型）；中文 / English 界面可随时切换（i18n）。
-- **大模型库**（[`library/gguf.json`](../../library/gguf.json)）：按分类分组展示，**官方维护优先**（RWKV-7 World v3 2.9B、RWKV-7 0.1B G1、Qwen3.8 27B 自有仓库），其后 **MoE 专家模型**（Qwen4、DeepSeek-V4.1-Flash、GLM-5.3-Flash、Gemma 4、MiniCPM5），再后其他大模型（Qwen3.8-Flash-Next）；支持搜索、按「全部 / 官方 / MoE / 来源」筛选与推荐量化优先排序；每张卡片显示 **官方 / MoE 徽标**、**推荐显存 / 内存** 与硬件备注。
-- **语音模型**（[`library/audio.json`](../../library/audio.json)）：官方维护的语音模型库，标签内按 **语音识别 ASR** / **语音合成 TTS** 分区展示。
-- **语音模型**（[`library/audio.json`](../../library/audio.json)）：Ai00-X 官方语音库（`cgisky/ai00-x-gguf`），管理 Qwen3-ASR / Qwen3-TTS 与 952 个精选音色（zip 打包），支持下载进度/取消、重新安装与删除；安装后可在 ASR / TTS 演示页直接使用。
+- **大模型库**（[`library/gguf.json`](../../library/gguf.json)）：按分类分组展示，**RWKV-7 G1 全系列优先**（0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B，G1d 仓库每个尺寸均提供 `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` 四种量化），其后 **官方维护**（Qwen3.8 27B 自有仓库）、**MoE 专家模型**（Qwen4、DeepSeek-V4.1-Flash、GLM-5.3-Flash、Gemma 4、MiniCPM5）与其他大模型（Qwen3.8-Flash-Next）；支持搜索、按「全部 / 官方 / MoE / 来源」筛选与推荐量化优先排序；每张卡片显示 **官方 / MoE 徽标**、全部可用量化、**推荐显存 / 内存** 与硬件备注。
+- **语音模型**（[`library/audio.json`](../../library/audio.json)）：官方维护的语音模型库，标签内按 **语音识别 ASR** / **语音合成 TTS** 分区展示；Ai00-X 官方语音库（`cgisky/ai00-x-gguf`）管理 Qwen3-ASR / Qwen3-TTS 与 952 个精选音色（zip 打包），支持下载进度/取消、重新安装与删除，安装后可在 ASR / TTS 演示页直接使用。
 - **下载模型**：输入 Hugging Face `owner/name` 或链接查询并下载；分片模型自动整组下载；国内网络可启动前设置 `HF_ENDPOINT=https://hf-mirror.com`。
 - **已下载管理**：展示模型目录、数量与总大小，支持搜索、加载/卸载、按路径加载与删除（`POST /api/models/delete`）。
-- **维护自己的 GGUF 库**：内置目录在 `library/gguf.json`（`id / name / repo / provider / family / params / quant / moe / tags / description`）；“收藏到模型库”的自定义仓库保存在模型目录 `ai00-library.json`。
+- **维护自己的 GGUF 库**：内置目录在 `library/gguf.json`（`id / name / repo / provider / family / params / quant / quants / moe / tags / description`）；“收藏到模型库”的自定义仓库保存在模型目录 `ai00-library.json`。
 
 ### 主要 API 端点
 
