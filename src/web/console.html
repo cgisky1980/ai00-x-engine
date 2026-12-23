@@ -319,6 +319,10 @@ a { color: inherit; text-decoration: none; }
 .empty-line { color: var(--muted); font-size: 12px; padding: 10px 2px; }
 .section-stack { display: flex; flex-direction: column; gap: 14px; }
 .lib-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.lib-group-head { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 2px 0; margin-top: 4px; border-top: 1px solid var(--line); }
+.lib-group-head:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+.lib-group-head h4 { margin: 0; font-size: 13px; font-weight: 630; letter-spacing: -.01em; display: inline-flex; align-items: center; gap: 8px; }
+.lib-group-head .hint { margin: 0; font-size: 11.5px; }
 .lib-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .lib-search { width: 220px; height: 32px; font-size: 12px; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 7px; }
@@ -587,20 +591,20 @@ a { color: inherit; text-decoration: none; }
 
       <section class="page" data-page="models" hidden>
         <div class="seg-tabs" role="tablist" aria-label="模型管理视图">
-          <button class="seg-tab active" data-mtab="library" type="button" data-en-html='Library <span class="badge" id="tabLibCount">–</span>'>模型库 <span class="badge" id="tabLibCount">–</span></button>
+          <button class="seg-tab active" data-mtab="library" type="button" data-en-html='LLM Library <span class="badge" id="tabLibCount">–</span>'>大模型库 <span class="badge" id="tabLibCount">–</span></button>
           <button class="seg-tab" data-mtab="audio" type="button" data-en-html='Voice Models <span class="badge" id="tabAudioCount">–</span>'>语音模型 <span class="badge" id="tabAudioCount">–</span></button>
           <button class="seg-tab" data-mtab="downloaded" type="button" data-en-html='Downloaded <span class="badge" id="tabDlCount">–</span>'>已下载管理 <span class="badge" id="tabDlCount">–</span></button>
         </div>
         <div class="mtab" data-mtab="library">
           <article class="card">
             <div class="card-head">
-              <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>模型库 <span class="badge accent" id="libCount">–</span></div>
+              <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>大模型库 <span class="badge accent" id="libCount">–</span></div>
               <div class="lib-toolbar">
                 <input class="input lib-search" id="libSearch" placeholder="搜索模型 / 仓库 / 标签" autocomplete="off" spellcheck="false">
                 <button class="btn small" id="libRefresh" type="button">刷新模型库</button>
               </div>
             </div>
-            <p class="hint" id="libDesc">Ai00-X 维护的推荐 GGUF 模型目录，优先收录本引擎支持的 MoE 模型。</p>
+            <p class="hint" id="libDesc">Ai00-X 维护的推荐 GGUF 目录：官方维护（RWKV-7、Qwen3.8 27B）优先，其后 MoE 模型与其他大模型。</p>
             <div class="chip-row" id="libChips" style="margin-top:12px"></div>
             <div class="lib-grid" id="libGrid" style="margin-top:14px"></div>
             <p class="hint" id="libFoot" style="margin-top:12px"></p>
@@ -916,7 +920,7 @@ let lang = localStorage.getItem(LANG_STORE) === 'en' ? 'en' : 'zh';
 const T = (zh, en) => (lang === 'en' ? en : zh);
 const PAGE_META = {
   overview: { eyebrow: 'OVERVIEW', zh: '概览', en: 'Overview', subZh: '本地推理引擎的运行状态、资源与快捷操作', subEn: 'Runtime status, resources and quick actions of the local inference engine' },
-  models: { eyebrow: 'MODELS', zh: '模型管理', en: 'Models', subZh: '模型库、语音模型、下载与已下载管理', subEn: 'Model library, voice models, downloads and installed models' },
+  models: { eyebrow: 'MODELS', zh: '模型管理', en: 'Models', subZh: '按类型管理：大模型库（官方维护 / MoE / 其他）、官方语音模型与已下载模型', subEn: 'Manage by type: LLM library (Official / MoE / Other), official voice models and installed models' },
   playground: { eyebrow: 'PLAYGROUND', zh: '对话测试', en: 'Playground', subZh: '直接调用 /v1/chat/completions 验证模型回复与吞吐', subEn: 'Call /v1/chat/completions directly to verify replies and throughput' },
   asr: { eyebrow: 'SPEECH · ASR', zh: '语音识别 ASR', en: 'Speech Recognition (ASR)', subZh: 'Qwen3-ASR 演示：上传或录制音频，实时转写为文本', subEn: 'Qwen3-ASR demo: upload or record audio and transcribe it to text' },
   tts: { eyebrow: 'SPEECH · TTS', zh: '语音合成 TTS', en: 'Text to Speech (TTS)', subZh: 'Qwen3-TTS 演示：官方预置音色合成、试听与导出 WAV', subEn: 'Qwen3-TTS demo: synthesize with official preset voices, play and export WAV' },
@@ -944,8 +948,10 @@ const EN = {
   '后端设备': 'Backend', 'backend / device': 'backend / device', '运行状态': 'Runtime status', '最近吞吐': 'Recent throughput',
   '首 token': 'First token', '最近 tokens': 'Last tokens',
   '发起一次对话测试后，这里会显示最近的 decode / prefill 速度。': 'Run a chat test to see recent decode / prefill speeds here.',
-  '模型库': 'Library', '语音模型': 'Voice Models', '已下载管理': 'Downloaded', '刷新模型库': 'Refresh library',
-  'Ai00-X 维护的推荐 GGUF 模型目录，优先收录本引擎支持的 MoE 模型。': 'Curated GGUF catalog maintained by Ai00-X, MoE models first.',
+  '模型库': 'Library', '大模型库': 'LLM Library', '语音模型': 'Voice Models', '已下载管理': 'Downloaded', '刷新模型库': 'Refresh library',
+  '官方': 'Official', '官方维护': 'Official', 'MoE 专家模型': 'MoE Models', '其他大模型': 'Other LLMs', '自定义': 'Custom',
+  'Ai00-X 维护的推荐 GGUF 模型目录，优先收录本引擎支持的 MoE 模型。': 'Curated GGUF catalog grouped by category: Official models first, then MoE and other LLMs.',
+  'Ai00-X 维护的推荐 GGUF 目录：官方维护（RWKV-7、Qwen3.8 27B）优先，其后 MoE 模型与其他大模型。': 'Curated GGUF catalog grouped by category: Official models (RWKV-7, Qwen3.8 27B) first, then MoE and other LLMs.',
   '下载模型 / 加入自己的库': 'Download models / add your own repo',
   'Hugging Face 仓库（owner/name 或链接）': 'Hugging Face repo (owner/name or URL)',
   '查询 GGUF 文件': 'List GGUF files', '收藏到模型库': 'Add to library',
@@ -1290,17 +1296,39 @@ function renderLibrary() {
     return;
   }
   const entries = Array.isArray(lib.entries) ? lib.entries : [];
+  const sections = Array.isArray(lib.sections) && lib.sections.length ? lib.sections : [
+    { id: 'official', name: '官方维护', name_en: 'Official' },
+    { id: 'moe', name: 'MoE 专家模型', name_en: 'MoE Models' },
+    { id: 'llm', name: '其他大模型', name_en: 'Other LLMs' },
+  ];
+  const allSections = [...sections, { id: 'custom', name: '自定义', name_en: 'Custom' }];
+  const sectionOf = e => (e.custom && !e.section) ? 'custom' : (e.section || (e.official ? 'official' : (e.moe ? 'moe' : 'llm')));
+  const sectionMeta = id => allSections.find(s => s.id === id) || { id, name: id, name_en: id };
+  const sectionName = s => lang === 'en' ? (s.name_en || s.name || s.id) : (s.name || s.id);
+  const sectionDesc = s => lang === 'en' ? (s.description_en || s.description || '') : (s.description || '');
   $('#libCount').textContent = entries.length;
   const libTab = $('#tabLibCount'); if (libTab) libTab.textContent = entries.length;
-  $('#libDesc').textContent = (lang === 'en' && lib.description_en) ? lib.description_en : (lib.description || T('Ai00-X 维护的推荐 GGUF 模型目录。', 'Curated GGUF catalog maintained by Ai00-X.'));
-  const allLabel = T('全部', 'All');
-  const providers = [allLabel, ...(entries.some(e => e.moe) ? ['MoE'] : []), ...new Set(entries.map(e => e.provider || T('其他', 'Other')))];
+  $('#libDesc').textContent = (lang === 'en' && lib.description_en) ? lib.description_en : (lib.description || T('Ai00-X 维护的推荐 GGUF 目录：官方维护优先，其后 MoE 模型与其他大模型。', 'Curated GGUF catalog: Official models first, then MoE and other LLMs.'));
+  const allLabel = T('全部', 'All'), officialLabel = T('官方', 'Official'), moeLabel = 'MoE';
+  const providers = [allLabel];
+  if (entries.some(e => e.official || sectionOf(e) === 'official')) providers.push(officialLabel);
+  if (entries.some(e => e.moe)) providers.push(moeLabel);
+  for (const e of entries) {
+    const p = e.provider || T('其他', 'Other');
+    if (!providers.includes(p)) providers.push(p);
+  }
   if (!providers.includes(state.libProvider)) state.libProvider = allLabel;
   $('#libChips').innerHTML = providers.map(p => `<button class="chip ${state.libProvider === p ? 'active' : ''}" type="button" data-provider="${esc(p)}">${esc(p)}</button>`).join('');
   const q = state.libQuery.trim().toLowerCase();
-  const list = entries.filter(e => (state.libProvider === allLabel || (state.libProvider === 'MoE' ? e.moe === true : (e.provider || 'Other') === state.libProvider))
-    && (!q || [e.name, e.repo, e.description, e.description_en, e.family, e.params, e.quant, e.moe ? 'moe' : '', ...(e.tags || []), ...(e.tags_en || [])].join(' ').toLowerCase().includes(q)));
-  grid.innerHTML = list.length ? list.map(e => {
+  const list = entries.filter(e => {
+    const sec = sectionMeta(sectionOf(e));
+    const chipOk = state.libProvider === allLabel
+      || (state.libProvider === officialLabel ? (e.official === true || sectionOf(e) === 'official')
+        : (state.libProvider === moeLabel ? e.moe === true : (e.provider || T('其他', 'Other')) === state.libProvider));
+    const qOk = !q || [e.name, e.repo, e.description, e.description_en, e.family, e.params, e.quant, e.moe ? 'moe' : '', e.official ? '官方 official' : '', sec.name, sec.name_en, ...(e.tags || []), ...(e.tags_en || [])].join(' ').toLowerCase().includes(q);
+    return chipOk && qOk;
+  });
+  const cardHtml = e => {
     const tags = (lang === 'en' && Array.isArray(e.tags_en) ? e.tags_en : (e.tags || [])).map(t => `<span class="lib-tag">${esc(t)}</span>`).join('');
     const desc = lang === 'en' && e.description_en ? e.description_en : (e.description || '');
     const hwNote = lang === 'en' && e.hardware_note_en ? e.hardware_note_en : (e.hardware_note || '');
@@ -1310,7 +1338,7 @@ function renderLibrary() {
       ${hwNote ? `<span class="hint">${esc(hwNote)}</span>` : ''}
     </div>` : '';
     return `<div class="lib-card ${e.custom ? 'custom' : ''}">
-      <div class="lib-card-top"><div class="left"><span class="badge ${String(e.repo || '').startsWith('cgisky/') ? 'accent' : ''}">${esc(e.provider || 'GGUF')}</span>${e.moe ? '<span class="badge accent">MoE</span>' : ''}${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || 'Q4_K_M')}</span></div>${e.custom ? `<span class="badge">${T('自定义', 'Custom')}</span>` : ''}</div>
+      <div class="lib-card-top"><div class="left"><span class="badge ${String(e.repo || '').startsWith('cgisky/') ? 'accent' : ''}">${esc(e.provider || 'GGUF')}</span>${e.official ? `<span class="badge accent">${T('官方', 'Official')}</span>` : ''}${e.moe ? '<span class="badge accent">MoE</span>' : ''}${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || 'Q4_K_M')}</span></div>${e.custom ? `<span class="badge">${T('自定义', 'Custom')}</span>` : ''}</div>
       <h3>${esc(e.name || e.repo)}</h3>
       <div class="lib-repo">${esc(e.repo)}</div>
       <p class="lib-desc">${esc(desc)}</p>
@@ -1322,10 +1350,23 @@ function renderLibrary() {
         ${e.custom ? `<button class="btn small danger" type="button" data-lib-remove="${esc(e.repo)}">${T('移出自定义库', 'Remove from library')}</button>` : ''}
       </div>
     </div>`;
-  }).join('') : `<div class="lib-empty">${T('没有匹配的模型，试试其他关键词。', 'No matching models; try another keyword.')}</div>`;
+  };
+  const order = allSections.map(s => s.id);
+  for (const e of list) { const sid = sectionOf(e); if (!order.includes(sid)) order.push(sid); }
+  const blocks = [];
+  for (const sid of order) {
+    const arr = list.filter(e => sectionOf(e) === sid);
+    if (!arr.length) continue;
+    const meta = sectionMeta(sid);
+    const desc = sectionDesc(meta);
+    blocks.push(`<div class="lib-group-head"><h4>${esc(sectionName(meta))} <span class="badge">${arr.length}</span></h4>${desc ? `<span class="hint">${esc(desc)}</span>` : ''}</div>` + arr.map(cardHtml).join(''));
+  }
+  grid.innerHTML = blocks.length ? blocks.join('') : `<div class="lib-empty">${T('没有匹配的模型，试试其他关键词。', 'No matching models; try another keyword.')}</div>`;
+  const officialCount = entries.filter(e => e.official || sectionOf(e) === 'official').length;
+  const moeCount = entries.filter(e => e.moe).length;
   $('#libFoot').textContent = T(
-    `目录更新 ${lib.updated || '—'} · 内置 ${entries.filter(e => !e.custom).length} 个 · 自定义 ${entries.filter(e => e.custom).length} 个 · 模型目录 ${lib.dir || ''}`,
-    `Catalog updated ${lib.updated || '—'} · ${entries.filter(e => !e.custom).length} built-in · ${entries.filter(e => e.custom).length} custom · models folder ${lib.dir || ''}`);
+    `目录更新 ${lib.updated || '—'} · 内置 ${entries.filter(e => !e.custom).length} 个（官方 ${officialCount} · MoE ${moeCount}） · 自定义 ${entries.filter(e => e.custom).length} 个 · 模型目录 ${lib.dir || ''}`,
+    `Catalog updated ${lib.updated || '—'} · ${entries.filter(e => !e.custom).length} built-in (Official ${officialCount} · MoE ${moeCount}) · ${entries.filter(e => e.custom).length} custom · models folder ${lib.dir || ''}`);
   $('#dlEndpointHint').textContent = lib.hf_endpoint ? 'HF endpoint: ' + lib.hf_endpoint : '';
 }
 let dlTimer = 0, dlPrev = null, audioDlTimer = 0, audioDlPrev = null, audioDlLast = null;
@@ -1450,12 +1491,20 @@ function renderAudio() {
     return;
   }
   const entries = Array.isArray(lib.entries) ? lib.entries : [];
+  const sections = Array.isArray(lib.sections) && lib.sections.length ? lib.sections : [
+    { id: 'asr', name: '语音识别 ASR', name_en: 'Speech Recognition (ASR)' },
+    { id: 'tts', name: '语音合成 TTS', name_en: 'Text to Speech (TTS)' },
+  ];
+  const allSections = [...sections, { id: 'other', name: '其他语音模型', name_en: 'Other Voice Models' }];
+  const sectionOf = e => e.section || (e.kind === 'tts' ? 'tts' : 'asr');
+  const sectionMeta = id => allSections.find(s => s.id === id) || { id, name: id, name_en: id };
+  const sectionName = s => lang === 'en' ? (s.name_en || s.name || s.id) : (s.name || s.id);
   $('#audioCount').textContent = entries.length;
   const tabA = $('#tabAudioCount'); if (tabA) tabA.textContent = entries.length;
   const title = $('#audioLibTitle'); if (title) title.textContent = T('语音模型', 'Voice Models');
   $('#audioDesc').textContent = (lang === 'en' && lib.description_en) ? lib.description_en : (lib.description || '');
   const repoHint = $('#audioRepoHint'); if (repoHint) repoHint.textContent = lib.repo ? `${T('官方仓库', 'Official repo')}: ${lib.repo}` : '';
-  grid.innerHTML = entries.length ? entries.map(e => {
+  const cardHtml = e => {
     const installed = !!e.installed;
     const kind = e.kind === 'tts' ? 'TTS' : 'ASR';
     const tags = (lang === 'en' && Array.isArray(e.tags_en) ? e.tags_en : (e.tags || [])).map(t => `<span class="lib-tag">${esc(t)}</span>`).join('');
@@ -1467,7 +1516,7 @@ function renderAudio() {
          <button class="btn small danger" type="button" data-audio-delete="${esc(e.id)}">${T('删除', 'Delete')}</button>`
       : `<button class="btn primary small" type="button" data-audio-install="${esc(e.id)}">${T('安装语音模型', 'Install voice model')}</button>`;
     return `<div class="lib-card audio-card">
-      <div class="lib-card-top"><div class="left"><span class="kind-pill">${kind}</span><span class="badge accent">${esc(lang === 'en' && e.provider_en ? e.provider_en : (e.provider || 'Ai00-X'))}</span>${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || '')}</span></div><span class="badge ${installed ? 'accent' : ''}">${installed ? T('已安装', 'Installed') : T('未安装', 'Not installed')}</span></div>
+      <div class="lib-card-top"><div class="left"><span class="kind-pill">${kind}</span><span class="badge accent">${esc(lang === 'en' && e.provider_en ? e.provider_en : (e.provider || 'Ai00-X'))}</span>${e.official ? `<span class="badge accent">${T('官方', 'Official')}</span>` : ''}${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || '')}</span></div><span class="badge ${installed ? 'accent' : ''}">${installed ? T('已安装', 'Installed') : T('未安装', 'Not installed')}</span></div>
       <h3>${esc(e.name || e.id)}</h3>
       <div class="lib-repo">${esc(e.repo)}${e.install_dir ? ' · ' + esc(e.install_dir) : ''}</div>
       <p class="lib-desc">${esc(desc)}</p>
@@ -1476,10 +1525,19 @@ function renderAudio() {
       <details><summary>${T(`包含 ${(e.files || []).length} 个文件`, `${(e.files || []).length} files`)}</summary><ul class="file-list">${files}</ul></details>
       <div class="actions">${actions}</div>
     </div>`;
-  }).join('') : `<div class="lib-empty">${T('暂无语音模型。', 'No voice models yet.')}</div>`;
+  };
+  const order = allSections.map(s => s.id);
+  for (const e of entries) { const sid = sectionOf(e); if (!order.includes(sid)) order.push(sid); }
+  const blocks = [];
+  for (const sid of order) {
+    const arr = entries.filter(e => sectionOf(e) === sid);
+    if (!arr.length) continue;
+    blocks.push(`<div class="lib-group-head"><h4>${esc(sectionName(sectionMeta(sid)))} <span class="badge">${arr.length}</span></h4></div>` + arr.map(cardHtml).join(''));
+  }
+  grid.innerHTML = blocks.length ? blocks.join('') : `<div class="lib-empty">${T('暂无语音模型。', 'No voice models yet.')}</div>`;
   $('#audioFoot').textContent = T(
-    `语音模型安装到模型目录下的 audio/ 目录，并会被自动识别用于 ASR / TTS 演示页；官方仓库 ${lib.repo || 'cgisky/ai00-x-gguf'}（Hugging Face，模型/量化分目录，952 个音色以 preset_speakers.zip 打包）。`,
-    `Voice models install under audio/ in the models folder and are picked up by the ASR / TTS demos; official repo ${lib.repo || 'cgisky/ai00-x-gguf'} (Hugging Face, per-model/quant folders, 952 voices packed as preset_speakers.zip).`);
+    `官方语音模型安装到模型目录下的 audio/ 目录，并会被自动识别用于 ASR / TTS 演示页；官方仓库 ${lib.repo || 'cgisky/ai00-x-gguf'}（Hugging Face，模型/量化分目录，952 个音色以 preset_speakers.zip 打包）。`,
+    `Official voice models install under audio/ in the models folder and are picked up by the ASR / TTS demos; official repo ${lib.repo || 'cgisky/ai00-x-gguf'} (Hugging Face, per-model/quant folders, 952 voices packed as preset_speakers.zip).`);
   const list = $('#audioInstalledList'), sum = $('#audioInstalledSummary');
   if (list) {
     const ins = entries.filter(e => e.installed);

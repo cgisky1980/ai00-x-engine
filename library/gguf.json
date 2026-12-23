@@ -2,167 +2,66 @@
   "updated": "2026-12-23",
   "title": "Ai00-X GGUF 模型库",
   "title_en": "Ai00-X GGUF Model Library",
-  "description": "Ai00-X 维护的推荐 GGUF 目录：优先收录本引擎主要支持的 MoE 模型，以及 Qwen3.8-Flash-Next 之后的新款与 RWKV-7；Qwen3.8-Flash-Next 之前的旧款不再列出。每个模型附带推荐显存 / 内存配置。",
-  "description_en": "The curated GGUF catalog maintained by Ai00-X: MoE models primarily supported by the engine come first, followed by models from Qwen3.8-Flash-Next onward and RWKV-7. Models older than Qwen3.8-Flash-Next are omitted. Each entry lists recommended VRAM / RAM.",
+  "description": "Ai00-X 维护的推荐 GGUF 目录，按类别分组：官方维护（RWKV-7 与自有仓库 Qwen3.8 27B）优先，其后为引擎重点支持的 MoE 模型与其他新款大模型；Qwen3.8-Flash-Next 之前的旧款不再列出。每个模型附带推荐显存 / 内存配置。",
+  "description_en": "The curated GGUF catalog maintained by Ai00-X, grouped by category: official models (RWKV-7 and Qwen3.8 27B from our own repository) first, followed by MoE models primarily supported by the engine and other recent LLMs. Models older than Qwen3.8-Flash-Next are omitted. Each entry lists recommended VRAM / RAM.",
   "entries": [
     {
-      "id": "unsloth-qwen4-35b-a3b",
-      "name": "Qwen4 35B-A3B",
-      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-      "provider": "Unsloth",
-      "family": "Qwen4",
-      "params": "35B-A3B",
-      "quant": "UD-Q4_K_M",
-      "moe": true,
-      "vram_gb": 24,
-      "ram_gb": 64,
-      "hardware_note": "24 GB 显存可配合专家卸载运行；全量 GPU 建议 40–48 GB 显存。",
-      "hardware_note_en": "Runs on 24 GB VRAM with expert offload; 40–48 GB VRAM recommended for a fully GPU-resident setup.",
-      "tags": [
-        "MoE",
-        "首选",
-        "旗舰",
-        "高吞吐"
-      ],
-      "tags_en": [
-        "MoE",
-        "Top Pick",
-        "Flagship",
-        "High Throughput"
-      ],
-      "description": "Qwen4 MoE 旗舰（35B 总参数 / 3B 激活），本引擎支持专家缓存与 CPU/GPU 混合放置，MoE 场景优先推荐。UD-Q4_K_M 约 33 GB，分两片自动下载。",
-      "description_en": "Qwen4 MoE flagship (35B total / 3B active). The engine supports expert caching and CPU/GPU hybrid placement, making this the top MoE pick. UD-Q4_K_M is ~33 GB across two shards, downloaded together."
-    },
-    {
-      "id": "unsloth-deepseek-v4.1-flash-1214",
-      "name": "DeepSeek-V4.1-Flash-1214",
-      "repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
-      "provider": "Unsloth",
-      "family": "DeepSeek",
-      "params": "V4.1-Flash",
-      "quant": "UD-Q4_K_XL",
-      "moe": true,
-      "vram_gb": 80,
-      "ram_gb": 512,
-      "hardware_note": "超大 MoE（UD-Q4_K_XL 约 472 GB）：需要多卡 80 GB 级显存与 512 GB 内存，适合服务器部署。",
-      "hardware_note_en": "Very large MoE (UD-Q4_K_XL, ~472 GB): needs multi-GPU 80 GB-class VRAM and 512 GB RAM; intended for servers.",
-      "tags": [
-        "MoE",
-        "长上下文",
-        "Agent",
-        "服务器级"
-      ],
-      "tags_en": [
-        "MoE",
-        "Long Context",
-        "Agent",
-        "Server-Class"
-      ],
-      "description": "DeepSeek-V4.1-Flash 1214 的 Unsloth GGUF 量化；UD-Q4_K_XL 为多分片文件（9 片），下载会自动拉取全部分片。",
-      "description_en": "Unsloth GGUF quant of DeepSeek-V4.1-Flash 1214. UD-Q4_K_XL is split into 9 shards, all downloaded automatically."
-    },
-    {
-      "id": "unsloth-glm-5.3-flash",
-      "name": "GLM-5.3-Flash",
-      "repo": "unsloth/GLM-5.3-Flash-GGUF",
-      "provider": "Unsloth",
-      "family": "GLM",
-      "params": "5.3-Flash",
-      "quant": "UD-Q4_K_XL",
-      "moe": true,
-      "vram_gb": 48,
-      "ram_gb": 256,
-      "hardware_note": "UD-Q4_K_XL 约 186 GB：推荐 48 GB 显存 + 256 GB 内存，或 24 GB 显存配合专家卸载。",
-      "hardware_note_en": "UD-Q4_K_XL is ~186 GB: 48 GB VRAM + 256 GB RAM recommended, or 24 GB VRAM with expert offload.",
-      "tags": [
-        "MoE",
-        "中文",
-        "Agent"
-      ],
-      "tags_en": [
-        "MoE",
-        "Chinese",
-        "Agent"
-      ],
-      "description": "GLM-5.3-Flash 的 Unsloth GGUF 量化库，多分片自动整组下载，适合中文 Agent 与工具调用场景。",
-      "description_en": "Unsloth GGUF library for GLM-5.3-Flash; shards download as a group, suited to Chinese agents and tool calling."
-    },
-    {
-      "id": "unsloth-gemma-4-26b-a4b-it",
-      "name": "Gemma 4 26B-A4B IT",
-      "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
-      "provider": "Unsloth",
-      "family": "Gemma 4",
-      "params": "26B-A4B",
-      "quant": "UD-Q4_K_M",
-      "moe": true,
-      "vram_gb": 24,
-      "ram_gb": 32,
-      "hardware_note": "UD-Q4_K_M 约 16 GB：16 GB 显存可运行，推荐 24 GB 显存。",
-      "hardware_note_en": "UD-Q4_K_M is ~16 GB: runs on 16 GB VRAM, 24 GB recommended.",
-      "tags": [
-        "MoE",
-        "Gemma 4",
-        "通用"
-      ],
-      "tags_en": [
-        "MoE",
-        "Gemma 4",
-        "General"
-      ],
-      "description": "Gemma 4 架构 MoE 指令模型（26B 总参数 / 4B 激活），本引擎原生支持 Gemma 4 对话与采样。",
-      "description_en": "Gemma 4 MoE instruction model (26B total / 4B active); the engine natively supports Gemma 4 chat and sampling."
-    },
-    {
-      "id": "openbmb-minicpm5-15b-a2.5b",
-      "name": "MiniCPM5 15B-A2.5B",
-      "repo": "openbmb/MiniCPM5-15B-A2.5B-GGUF",
-      "provider": "openbmb",
-      "family": "MiniCPM5",
-      "params": "15B-A2.5B",
+      "id": "rwkv7-world-v3-2.9b",
+      "name": "RWKV-7 World v3 2.9B",
+      "repo": "mollysama/RWKV-7-World-v3-2.9B-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "2.9B",
       "quant": "Q4_K_M",
-      "moe": true,
-      "vram_gb": 12,
-      "ram_gb": 16,
-      "hardware_note": "Q4_K_M 约 8.7 GB：推荐 12 GB 显存 + 16 GB 内存。",
-      "hardware_note_en": "Q4_K_M is ~8.7 GB: 12 GB VRAM + 16 GB RAM recommended.",
+      "vram_gb": 4,
+      "ram_gb": 8,
+      "hardware_note": "Q4_K_M 约 1.8 GB：推荐 4 GB 显存 + 8 GB 内存，CPU 也可流畅运行。",
+      "hardware_note_en": "Q4_K_M is ~1.8 GB: 4 GB VRAM + 8 GB RAM recommended; also runs smoothly on CPU.",
       "tags": [
-        "MoE",
         "官方",
-        "轻量高吞吐"
+        "RWKV-7",
+        "角色扮演",
+        "中文"
       ],
       "tags_en": [
-        "MoE",
         "Official",
-        "Lightweight High Throughput"
+        "RWKV-7",
+        "Roleplay",
+        "Chinese"
       ],
-      "description": "MiniCPM5 官方 MoE GGUF（15B 总参 / 2.5B 激活），本引擎支持 MiniCPM5 推理与 DFlash 草稿模型。",
-      "description_en": "Official MiniCPM5 MoE GGUF (15B total / 2.5B active); the engine supports MiniCPM5 inference and DFlash draft models."
+      "description": "RWKV-7 World v3 2.9B 单文件 Q4_K_M GGUF，适合叙事与角色扮演场景。",
+      "description_en": "RWKV-7 World v3 2.9B single-file Q4_K_M GGUF, suited to storytelling and roleplay.",
+      "official": true,
+      "section": "official"
     },
     {
-      "id": "unsloth-qwen3.8-flash-next",
-      "name": "Qwen3.8-Flash-Next",
-      "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
-      "provider": "Unsloth",
-      "family": "Qwen3.8",
-      "params": "Flash-Next",
-      "quant": "UD-Q4_K_XL",
-      "vram_gb": 48,
-      "ram_gb": 128,
-      "hardware_note": "UD-Q4_K_XL 约 104 GB：推荐 48 GB 显存 + 128 GB 内存，或 24 GB 显存配合专家卸载。",
-      "hardware_note_en": "UD-Q4_K_XL is ~104 GB: 48 GB VRAM + 128 GB RAM recommended, or 24 GB VRAM with expert offload.",
+      "id": "rwkv7-0.1b-g1",
+      "name": "RWKV-7 0.1B G1",
+      "repo": "mradermacher/rwkv7-0.1B-g1-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "0.1B",
+      "quant": "Q4_K_M",
+      "vram_gb": 1,
+      "ram_gb": 2,
+      "hardware_note": "Q4_K_M 约 126 MB：1 GB 显存 + 2 GB 内存即可，多槽并发吞吐极高。",
+      "hardware_note_en": "Q4_K_M is ~126 MB: 1 GB VRAM + 2 GB RAM is enough, with very high concurrent throughput.",
       "tags": [
-        "旗舰",
-        "Agent",
-        "长上下文"
+        "官方",
+        "RWKV-7",
+        "超轻量",
+        "路由/情绪"
       ],
       "tags_en": [
-        "Flagship",
-        "Agent",
-        "Long Context"
+        "Official",
+        "RWKV-7",
+        "Ultra Light",
+        "Router / Emotion"
       ],
-      "description": "Qwen3.8-Flash-Next 的 Unsloth GGUF 库；UD-Q4_K_XL 为多分片文件，下载会自动拉取全部分片。",
-      "description_en": "Unsloth GGUF library for Qwen3.8-Flash-Next; UD-Q4_K_XL is multi-shard and downloads as a group."
+      "description": "RWKV-7 G1 0.1B 的社区量化，适合路由、JEV 情绪特征与极低资源测试。",
+      "description_en": "Community quant of RWKV-7 G1 0.1B, suited to routing, JEV emotion features and very low-resource tests.",
+      "official": true,
+      "section": "official"
     },
     {
       "id": "ai00x-qwen3.8-27b",
@@ -190,57 +89,206 @@
       ],
       "description": "Qwen3.8 27B 稠密模型，托管于 Ai00-X 官方模型库（cgisky/ai00-x-gguf，量化标记 Ai00-X），适合追求回复质量与长文能力的本地部署。",
       "description_en": "Qwen3.8 27B dense model hosted in the official Ai00-X model repository (cgisky/ai00-x-gguf, quant mark Ai00-X), for local deployments that prioritize reply quality and long-form ability.",
-      "path_prefix": "llm/Qwen3.8-27B/"
+      "path_prefix": "llm/Qwen3.8-27B/",
+      "official": true,
+      "section": "official"
     },
     {
-      "id": "rwkv7-world-v3-2.9b",
-      "name": "RWKV-7 World v3 2.9B",
-      "repo": "mollysama/RWKV-7-World-v3-2.9B-GGUF",
-      "provider": "RWKV",
-      "family": "RWKV-7",
-      "params": "2.9B",
-      "quant": "Q4_K_M",
-      "vram_gb": 4,
-      "ram_gb": 8,
-      "hardware_note": "Q4_K_M 约 1.8 GB：推荐 4 GB 显存 + 8 GB 内存，CPU 也可流畅运行。",
-      "hardware_note_en": "Q4_K_M is ~1.8 GB: 4 GB VRAM + 8 GB RAM recommended; also runs smoothly on CPU.",
+      "id": "unsloth-qwen4-35b-a3b",
+      "name": "Qwen4 35B-A3B",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen4",
+      "params": "35B-A3B",
+      "quant": "UD-Q4_K_M",
+      "moe": true,
+      "vram_gb": 24,
+      "ram_gb": 64,
+      "hardware_note": "24 GB 显存可配合专家卸载运行；全量 GPU 建议 40–48 GB 显存。",
+      "hardware_note_en": "Runs on 24 GB VRAM with expert offload; 40–48 GB VRAM recommended for a fully GPU-resident setup.",
       "tags": [
-        "RWKV-7",
-        "角色扮演",
-        "中文"
+        "MoE",
+        "首选",
+        "旗舰",
+        "高吞吐"
       ],
       "tags_en": [
-        "RWKV-7",
-        "Roleplay",
-        "Chinese"
+        "MoE",
+        "Top Pick",
+        "Flagship",
+        "High Throughput"
       ],
-      "description": "RWKV-7 World v3 2.9B 单文件 Q4_K_M GGUF，适合叙事与角色扮演场景。",
-      "description_en": "RWKV-7 World v3 2.9B single-file Q4_K_M GGUF, suited to storytelling and roleplay."
+      "description": "Qwen4 MoE 旗舰（35B 总参数 / 3B 激活），本引擎支持专家缓存与 CPU/GPU 混合放置，MoE 场景优先推荐。UD-Q4_K_M 约 33 GB，分两片自动下载。",
+      "description_en": "Qwen4 MoE flagship (35B total / 3B active). The engine supports expert caching and CPU/GPU hybrid placement, making this the top MoE pick. UD-Q4_K_M is ~33 GB across two shards, downloaded together.",
+      "section": "moe",
+      "official": false
     },
     {
-      "id": "rwkv7-0.1b-g1",
-      "name": "RWKV-7 0.1B G1",
-      "repo": "mradermacher/rwkv7-0.1B-g1-GGUF",
-      "provider": "RWKV",
-      "family": "RWKV-7",
-      "params": "0.1B",
-      "quant": "Q4_K_M",
-      "vram_gb": 1,
-      "ram_gb": 2,
-      "hardware_note": "Q4_K_M 约 126 MB：1 GB 显存 + 2 GB 内存即可，多槽并发吞吐极高。",
-      "hardware_note_en": "Q4_K_M is ~126 MB: 1 GB VRAM + 2 GB RAM is enough, with very high concurrent throughput.",
+      "id": "unsloth-deepseek-v4.1-flash-1214",
+      "name": "DeepSeek-V4.1-Flash-1214",
+      "repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+      "provider": "Unsloth",
+      "family": "DeepSeek",
+      "params": "V4.1-Flash",
+      "quant": "UD-Q4_K_XL",
+      "moe": true,
+      "vram_gb": 80,
+      "ram_gb": 512,
+      "hardware_note": "超大 MoE（UD-Q4_K_XL 约 472 GB）：需要多卡 80 GB 级显存与 512 GB 内存，适合服务器部署。",
+      "hardware_note_en": "Very large MoE (UD-Q4_K_XL, ~472 GB): needs multi-GPU 80 GB-class VRAM and 512 GB RAM; intended for servers.",
       "tags": [
-        "RWKV-7",
-        "超轻量",
-        "路由/情绪"
+        "MoE",
+        "长上下文",
+        "Agent",
+        "服务器级"
       ],
       "tags_en": [
-        "RWKV-7",
-        "Ultra Light",
-        "Router / Emotion"
+        "MoE",
+        "Long Context",
+        "Agent",
+        "Server-Class"
       ],
-      "description": "RWKV-7 G1 0.1B 的社区量化，适合路由、JEV 情绪特征与极低资源测试。",
-      "description_en": "Community quant of RWKV-7 G1 0.1B, suited to routing, JEV emotion features and very low-resource tests."
+      "description": "DeepSeek-V4.1-Flash 1214 的 Unsloth GGUF 量化；UD-Q4_K_XL 为多分片文件（9 片），下载会自动拉取全部分片。",
+      "description_en": "Unsloth GGUF quant of DeepSeek-V4.1-Flash 1214. UD-Q4_K_XL is split into 9 shards, all downloaded automatically.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "unsloth-glm-5.3-flash",
+      "name": "GLM-5.3-Flash",
+      "repo": "unsloth/GLM-5.3-Flash-GGUF",
+      "provider": "Unsloth",
+      "family": "GLM",
+      "params": "5.3-Flash",
+      "quant": "UD-Q4_K_XL",
+      "moe": true,
+      "vram_gb": 48,
+      "ram_gb": 256,
+      "hardware_note": "UD-Q4_K_XL 约 186 GB：推荐 48 GB 显存 + 256 GB 内存，或 24 GB 显存配合专家卸载。",
+      "hardware_note_en": "UD-Q4_K_XL is ~186 GB: 48 GB VRAM + 256 GB RAM recommended, or 24 GB VRAM with expert offload.",
+      "tags": [
+        "MoE",
+        "中文",
+        "Agent"
+      ],
+      "tags_en": [
+        "MoE",
+        "Chinese",
+        "Agent"
+      ],
+      "description": "GLM-5.3-Flash 的 Unsloth GGUF 量化库，多分片自动整组下载，适合中文 Agent 与工具调用场景。",
+      "description_en": "Unsloth GGUF library for GLM-5.3-Flash; shards download as a group, suited to Chinese agents and tool calling.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "unsloth-gemma-4-26b-a4b-it",
+      "name": "Gemma 4 26B-A4B IT",
+      "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+      "provider": "Unsloth",
+      "family": "Gemma 4",
+      "params": "26B-A4B",
+      "quant": "UD-Q4_K_M",
+      "moe": true,
+      "vram_gb": 24,
+      "ram_gb": 32,
+      "hardware_note": "UD-Q4_K_M 约 16 GB：16 GB 显存可运行，推荐 24 GB 显存。",
+      "hardware_note_en": "UD-Q4_K_M is ~16 GB: runs on 16 GB VRAM, 24 GB recommended.",
+      "tags": [
+        "MoE",
+        "Gemma 4",
+        "通用"
+      ],
+      "tags_en": [
+        "MoE",
+        "Gemma 4",
+        "General"
+      ],
+      "description": "Gemma 4 架构 MoE 指令模型（26B 总参数 / 4B 激活），本引擎原生支持 Gemma 4 对话与采样。",
+      "description_en": "Gemma 4 MoE instruction model (26B total / 4B active); the engine natively supports Gemma 4 chat and sampling.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "openbmb-minicpm5-15b-a2.5b",
+      "name": "MiniCPM5 15B-A2.5B",
+      "repo": "openbmb/MiniCPM5-15B-A2.5B-GGUF",
+      "provider": "openbmb",
+      "family": "MiniCPM5",
+      "params": "15B-A2.5B",
+      "quant": "Q4_K_M",
+      "moe": true,
+      "vram_gb": 12,
+      "ram_gb": 16,
+      "hardware_note": "Q4_K_M 约 8.7 GB：推荐 12 GB 显存 + 16 GB 内存。",
+      "hardware_note_en": "Q4_K_M is ~8.7 GB: 12 GB VRAM + 16 GB RAM recommended.",
+      "tags": [
+        "MoE",
+        "官方",
+        "轻量高吞吐"
+      ],
+      "tags_en": [
+        "MoE",
+        "Official",
+        "Lightweight High Throughput"
+      ],
+      "description": "MiniCPM5 官方 MoE GGUF（15B 总参 / 2.5B 激活），本引擎支持 MiniCPM5 推理与 DFlash 草稿模型。",
+      "description_en": "Official MiniCPM5 MoE GGUF (15B total / 2.5B active); the engine supports MiniCPM5 inference and DFlash draft models.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "unsloth-qwen3.8-flash-next",
+      "name": "Qwen3.8-Flash-Next",
+      "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen3.8",
+      "params": "Flash-Next",
+      "quant": "UD-Q4_K_XL",
+      "vram_gb": 48,
+      "ram_gb": 128,
+      "hardware_note": "UD-Q4_K_XL 约 104 GB：推荐 48 GB 显存 + 128 GB 内存，或 24 GB 显存配合专家卸载。",
+      "hardware_note_en": "UD-Q4_K_XL is ~104 GB: 48 GB VRAM + 128 GB RAM recommended, or 24 GB VRAM with expert offload.",
+      "tags": [
+        "旗舰",
+        "Agent",
+        "长上下文"
+      ],
+      "tags_en": [
+        "Flagship",
+        "Agent",
+        "Long Context"
+      ],
+      "description": "Qwen3.8-Flash-Next 的 Unsloth GGUF 库；UD-Q4_K_XL 为多分片文件，下载会自动拉取全部分片。",
+      "description_en": "Unsloth GGUF library for Qwen3.8-Flash-Next; UD-Q4_K_XL is multi-shard and downloads as a group.",
+      "section": "llm",
+      "official": false
+    }
+  ],
+  "kind": "llm",
+  "kind_name": "大模型库",
+  "kind_name_en": "LLM Library",
+  "sections": [
+    {
+      "id": "official",
+      "name": "官方维护",
+      "name_en": "Official",
+      "description": "Ai00-X 官方维护与自有仓库模型：RWKV-7 系列、Qwen3.8 27B（cgisky/ai00-x-gguf）",
+      "description_en": "Maintained by Ai00-X or hosted in our own repository: RWKV-7 series and Qwen3.8 27B (cgisky/ai00-x-gguf)"
+    },
+    {
+      "id": "moe",
+      "name": "MoE 专家模型",
+      "name_en": "MoE Models",
+      "description": "本引擎重点支持的 MoE 架构模型（专家缓存 / CPU+GPU 混合放置）",
+      "description_en": "MoE architectures primarily supported by the engine (expert cache / CPU+GPU hybrid placement)"
+    },
+    {
+      "id": "llm",
+      "name": "其他大模型",
+      "name_en": "Other LLMs",
+      "description": "其他新款稠密 / 混合大模型",
+      "description_en": "Other recent dense or hybrid LLMs"
     }
   ]
 }

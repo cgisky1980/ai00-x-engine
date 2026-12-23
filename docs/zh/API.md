@@ -135,7 +135,7 @@ OpenAI 形状的向量接口。`input` 可以是：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/library` | 返回 `{"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,moe?,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`；内置条目在前，自定义条目在后并带 `"custom": true` |
+| GET | `/api/library` | 返回 `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`；内置条目按 `section`（`official` / `moe` / `llm`）分组并保持官方优先顺序，自定义条目在后并带 `"custom": true` |
 | POST | `/api/library` | 收藏 Hugging Face 仓库：`{"repo": "owner/name", "name"?: "...", "provider"?: "...", "family"?: "...", "params"?: "...", "quant"?: "Q4_K_M", "tags"?: [...], "description"?: "..."}`；保存到模型目录 `ai00-library.json`（已存在则更新） |
 | POST | `/api/library/remove` | 移除自定义仓库：`{"repo": "owner/name"}` → `{"ok": true, "removed": 1, "entries": [...]}` |
 
@@ -154,7 +154,7 @@ OpenAI 形状的向量接口。`input` 可以是：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/audio/library` | Ai00-X 官方语音模型库（`library/audio.json`）：返回 `entries[]`（含 `kind=asr|tts`、`quant`、`files[]`、`size`、`vram_gb`、`ram_gb`、`install_dir`、`installed`、`present_bytes`、`model_dir`）与 `repo`、`hf_endpoint` |
+| GET | `/api/audio/library` | Ai00-X 官方语音模型库（`library/audio.json`）：返回 `kind:"voice"`、`kind_name`、`kind_name_en`、`sections`（`asr` / `tts`）与 `entries[]`（含 `kind=asr|tts`、`section`、`official:true`、`quant`、`files[]`、`size`、`vram_gb`、`ram_gb`、`install_dir`、`installed`、`present_bytes`、`model_dir`）及 `repo`、`hf_endpoint` |
 | POST | `/api/audio/install` | 安装语音模型：`{"id":"qwen3-tts-1.7b-q4km"}`。从官方仓库 `cgisky/ai00-x-gguf` 多文件下载到 `模型目录/<install_dir>`（ASR → `audio/asr/Qwen3-ASR-0.6B`，TTS → `audio/tts/Qwen3-TTS-1.7B`；TTS 量化文件平铺，`shared/` 共用资产按 `dest` 映射为 `mtmd/`、`tokenizer/`、`preset_speakers/`）；`archive` 文件（`preset_speakers.zip`，952 音色）下载后自动解压并清理压缩包；返回 202 进度（`kind:"audio"`、`target`、`done`、`total`）；已安装返回 `already_installed:true`；已有下载任务返回 409；取消走 `POST /api/download/cancel`（保留 `.part` 续传） |
 | POST | `/api/audio/delete` | 删除已安装语音模型：`{"id":"..."}`；仅删除模型目录内条目目录（外部环境变量目录、运行中的服务返回 409）；返回 `{"ok":true,"removed","freed_bytes"}`，自动清理空父目录 |
 | GET | `/api/audio/status` | 返回 `{asr:{...}, tts:{...}}`：`url`、`up`（健康探测）、`managed`（console 启动的子进程）、`installed`、`model_dir`、`entry_id`、`name`、`quant` |

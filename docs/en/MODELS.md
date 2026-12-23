@@ -32,49 +32,66 @@ Requirements:
 
 > `UD-` prefixed files are Unsloth Dynamic quants; `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` / `F16` etc. are llama.cpp-compatible K-quants.
 
-## 3. Built-in GGUF library
+## 3. Built-in GGUF library (LLM Library)
 
-The catalog lives in [library/gguf.json](../../library/gguf.json) in this repository (embedded at compile time as `serve::LIBRARY`). It is **MoE-first**, lists only verified repositories primarily supported by this engine, and drops everything older than Qwen3.8-Flash-Next. Current entries (9):
+The catalog lives in [library/gguf.json](../../library/gguf.json) in this repository (embedded at compile time as `serve::LIBRARY`). It lists only verified repositories primarily supported by this engine and drops everything older than Qwen3.8-Flash-Next. Current entries (9), grouped by `sections`: **Official first** (RWKV-7 and Qwen3.8 27B from our own repository) → **MoE Models** → **Other LLMs**:
 
-| # | Model | Repository | Recommended quant | MoE | Recommended VRAM / RAM | Tags |
-|---:|---|---|---|:---:|---|---|
-| 1 | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | ✅ | 24 GB / 64 GB (40–48 GB VRAM for full GPU) | MoE,首选,旗舰,高吞吐 |
-| 2 | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | ✅ | 80 GB / 512 GB (server-class, multi-GPU) | MoE,长上下文,Agent,服务器级 |
-| 3 | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | ✅ | 48 GB / 256 GB (24 GB + expert offload) | MoE,中文,Agent |
-| 4 | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | ✅ | 24 GB / 32 GB (16 GB works) | MoE,Gemma 4,通用 |
-| 5 | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | ✅ | 12 GB / 16 GB | MoE,官方,轻量高吞吐 |
-| 6 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | — | 48 GB / 128 GB (24 GB + expert offload) | 旗舰,Agent,长上下文 |
-| 7 | Qwen3.8 27B | `cgisky/ai00-x-gguf` (`llm/Qwen3.8-27B/`) | `UD-Q4_K_M` | — | 24 GB / 32 GB | Qwen3.8,官方,自有量化库,通用 |
-| 8 | RWKV-7 World v3 2.9B | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | — | 4 GB / 8 GB (CPU OK) | RWKV-7,角色扮演,中文 |
-| 9 | RWKV-7 0.1B G1 | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | — | 1 GB / 2 GB | RWKV-7,超轻量,路由/情绪 |
+| # | Section | Model | Repository | Recommended quant | Recommended VRAM / RAM | Tags |
+|---:|---|---|---|---:|---|---|
+| 1 | Official | **RWKV-7 World v3 2.9B** | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | 4 GB / 8 GB (CPU OK) | Official,RWKV-7,角色扮演,中文 |
+| 2 | Official | **RWKV-7 0.1B G1** | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | 1 GB / 2 GB | Official,RWKV-7,超轻量,路由/情绪 |
+| 3 | Official | **Qwen3.8 27B** | `cgisky/ai00-x-gguf` (`llm/Qwen3.8-27B/`) | `UD-Q4_K_M` | 24 GB / 32 GB | Official,Qwen3.8,自有量化库,通用 |
+| 4 | MoE | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | 24 GB / 64 GB (40–48 GB VRAM for full GPU) | MoE,首选,旗舰,高吞吐 |
+| 5 | MoE | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | 80 GB / 512 GB (server-class, multi-GPU) | MoE,长上下文,Agent,服务器级 |
+| 6 | MoE | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | 48 GB / 256 GB (24 GB + expert offload) | MoE,中文,Agent |
+| 7 | MoE | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | 24 GB / 32 GB (16 GB works) | MoE,Gemma 4,通用 |
+| 8 | MoE | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | 12 GB / 16 GB | MoE,官方,轻量高吞吐 |
+| 9 | Other LLMs | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | 48 GB / 128 GB (24 GB + expert offload) | 旗舰,Agent,长上下文 |
 
 > Official self-hosted model repository **`cgisky/ai00-x-gguf`** (quant mark **Ai00-X**): one folder per model, quants side by side distinguished by file name, shared assets under the model's `shared/`; hosts Qwen3.8 27B, Qwen3-ASR 0.6B, Qwen3-TTS 1.7B and the 952-voice library.
 >
 > Recommendations cover model weights plus a typical KV cache; MoE models can run with less VRAM via CPU/GPU expert offload (the table's VRAM assumes that, with full-GPU suggestions in parentheses). Console library cards show each entry's recommended VRAM / RAM. Sizes are based on the actual shards of the recommended quant in each HF repo (Qwen4 UD-Q4_K_M ≈ 32.8 GiB, Gemma 4 UD-Q4_K_M ≈ 16 GiB, MiniCPM5 Q4_K_M ≈ 8.7 GiB, Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB, GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB, Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB, DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB, RWKV 2.9B ≈ 1.8 GiB / 0.1B ≈ 126 MiB).
 
-Entry schema:
+Top-level category metadata and entry schema:
 
 ```json
 {
-  "id": "unsloth-qwen4-35b-a3b",
-  "name": "Qwen4 35B-A3B",
-  "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-  "provider": "Unsloth",
-  "family": "Qwen4",
-  "params": "35B-A3B",
-  "quant": "UD-Q4_K_M",
-  "moe": true,
-  "tags": ["MoE", "首选", "旗舰", "高吞吐"],
-  "description": "..."
+  "kind": "llm",
+  "kind_name": "大模型库",
+  "kind_name_en": "LLM Library",
+  "sections": [
+    { "id": "official", "name": "官方维护", "name_en": "Official" },
+    { "id": "moe", "name": "MoE 专家模型", "name_en": "MoE Models" },
+    { "id": "llm", "name": "其他大模型", "name_en": "Other LLMs" }
+  ],
+  "entries": [
+    {
+      "id": "unsloth-qwen4-35b-a3b",
+      "name": "Qwen4 35B-A3B",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen4",
+      "params": "35B-A3B",
+      "quant": "UD-Q4_K_M",
+      "moe": true,
+      "official": false,
+      "section": "moe",
+      "tags": ["MoE", "首选", "旗舰", "高吞吐"],
+      "description": "..."
+    }
+  ]
 }
 ```
 
+**Extending with new model types**: for future image / video generation, add `library/image.json` and `library/video.json` with the same `kind / kind_name / sections` schema, embed them in `serve.rs` with `GET /api/{image,video}/library`, and add the matching tab / grouped rendering in the Console (both `renderLibrary` and `renderAudio` already share the generic `sections` grouping pattern).
+
 ## 4. Console model management
 
-### Library tab
+### LLM Library tab
 
-- Cards show name, repo, provider, parameter size, MoE badge, recommended quant and tags.
-- Filter chips: **All / MoE / each provider**; search matches name, repo, family, params, quant, tags and description (searching `moe` works).
+- Rendered in `sections` groups (**Official / MoE Models / Other LLMs**; custom favorites go into the "Custom" group), each with a section header, count and description.
+- Cards show name, repo, provider, **Official / MoE badges**, parameter size, recommended quant and tags.
+- Filter chips: **All / Official / MoE / each provider**; search matches name, repo, family, params, quant, section, tags and description (searching `moe` or `official` works).
 - "View GGUF files" calls `POST /api/hf/files`, sorts files by recommended quant, and lets you download directly.
 - "Add to library" saves any `owner/name` repo as a custom entry (marked "custom", can be removed with "Remove from custom library").
 
@@ -106,7 +123,7 @@ Entry schema:
 
 ## 6. Voice model library (ASR / TTS, Ai00-X official voice library)
 
-Console **Models → Voice Models** manages Ai00-X's official voice library (Hugging Face repository `cgisky/ai00-x-gguf`, quant mark **Ai00-X**, defined in [`library/audio.json`](../../library/audio.json)). It only lists our own verified speech models and curated voices; one-click install makes them available in the ASR / TTS demo pages:
+Console **Models → Voice Models** manages Ai00-X's official voice library (Hugging Face repository `cgisky/ai00-x-gguf`, quant mark **Ai00-X**, defined in [`library/audio.json`](../../library/audio.json); top-level `kind: "voice"`, `sections: asr / tts`). It only lists our own verified speech models and curated voices, rendered in **Speech Recognition (ASR)** / **Text to Speech (TTS)** sections inside the tab; one-click install makes them available in the ASR / TTS demo pages:
 
 | # | Model | Kind | Quant | Recommended VRAM / RAM | Installed files |
 |---:|---|---|---|---|---|

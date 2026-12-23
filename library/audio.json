@@ -44,7 +44,9 @@
           "path": "asr/Qwen3-ASR-0.6B/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
           "size": 214392544
         }
-      ]
+      ],
+      "official": true,
+      "section": "asr"
     },
     {
       "id": "qwen3-tts-1.7b-q4km",
@@ -110,7 +112,24 @@
           "marker": "preset_speakers/index.json"
         }
       ],
-      "voices_count": 952
+      "voices_count": 952,
+      "official": true,
+      "section": "tts"
+    }
+  ],
+  "kind": "voice",
+  "kind_name": "语音模型",
+  "kind_name_en": "Voice Models",
+  "sections": [
+    {
+      "id": "asr",
+      "name": "语音识别 ASR",
+      "name_en": "Speech Recognition (ASR)"
+    },
+    {
+      "id": "tts",
+      "name": "语音合成 TTS",
+      "name_en": "Text to Speech (TTS)"
     }
   ]
 }

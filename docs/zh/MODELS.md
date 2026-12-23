@@ -32,49 +32,66 @@
 
 > 量化文件命名中带 `UD-` 前缀为 Unsloth Dynamic 量化；`Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` / `F16` 等为 llama.cpp 兼容 K-quant。
 
-## 3. 内置 GGUF 模型库
+## 3. 内置 GGUF 模型库（大模型库）
 
-内置目录由仓库内 [library/gguf.json](../../library/gguf.json) 维护（`serve::LIBRARY` 编译期内嵌），**MoE 优先置前**，仅收录经过验证、本引擎主要支持的仓库；Qwen3.8-Flash-Next 之前的旧款不再列出。当前共 9 条：
+内置目录由仓库内 [library/gguf.json](../../library/gguf.json) 维护（`serve::LIBRARY` 编译期内嵌），仅收录经过验证、本引擎主要支持的仓库；Qwen3.8-Flash-Next 之前的旧款不再列出。当前共 9 条，按 `sections` 分组：**官方维护优先**（RWKV-7、Qwen3.8 27B 自有仓库）→ **MoE 专家模型** → **其他大模型**：
 
-| # | 模型 | 仓库 | 推荐量化 | MoE | 推荐显存 / 内存 | 标签 |
-|---:|---|---|---|:---:|---|---|
-| 1 | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | ✅ | 24 GB / 64 GB（全量 GPU 建议 40–48 GB 显存） | MoE、首选、旗舰、高吞吐 |
-| 2 | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | ✅ | 80 GB / 512 GB（服务器级，多卡） | MoE、长上下文、Agent、服务器级 |
-| 3 | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | ✅ | 48 GB / 256 GB（24 GB + 专家卸载） | MoE、中文、Agent |
-| 4 | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | ✅ | 24 GB / 32 GB（16 GB 可运行） | MoE、Gemma 4、通用 |
-| 5 | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | ✅ | 12 GB / 16 GB | MoE、官方、轻量高吞吐 |
-| 6 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | — | 48 GB / 128 GB（24 GB + 专家卸载） | 旗舰、Agent、长上下文 |
-| 7 | Qwen3.8 27B | `cgisky/ai00-x-gguf`（`llm/Qwen3.8-27B/`） | `UD-Q4_K_M` | — | 24 GB / 32 GB | Qwen3.8、官方、自有量化库、通用 |
-| 8 | RWKV-7 World v3 2.9B | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | — | 4 GB / 8 GB（CPU 也可） | RWKV-7、角色扮演、中文 |
-| 9 | RWKV-7 0.1B G1 | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | — | 1 GB / 2 GB | RWKV-7、超轻量、路由/情绪 |
+| # | 分类 | 模型 | 仓库 | 推荐量化 | 推荐显存 / 内存 | 标签 |
+|---:|---|---|---|---:|---|---|
+| 1 | 官方维护 | **RWKV-7 World v3 2.9B** | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | 4 GB / 8 GB（CPU 也可） | 官方、RWKV-7、角色扮演、中文 |
+| 2 | 官方维护 | **RWKV-7 0.1B G1** | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | 1 GB / 2 GB | 官方、RWKV-7、超轻量、路由/情绪 |
+| 3 | 官方维护 | **Qwen3.8 27B** | `cgisky/ai00-x-gguf`（`llm/Qwen3.8-27B/`） | `UD-Q4_K_M` | 24 GB / 32 GB | 官方、Qwen3.8、自有量化库、通用 |
+| 4 | MoE | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | 24 GB / 64 GB（全量 GPU 建议 40–48 GB 显存） | MoE、首选、旗舰、高吞吐 |
+| 5 | MoE | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | 80 GB / 512 GB（服务器级，多卡） | MoE、长上下文、Agent、服务器级 |
+| 6 | MoE | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | 48 GB / 256 GB（24 GB + 专家卸载） | MoE、中文、Agent |
+| 7 | MoE | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | 24 GB / 32 GB（16 GB 可运行） | MoE、Gemma 4、通用 |
+| 8 | MoE | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | 12 GB / 16 GB | MoE、官方、轻量高吞吐 |
+| 9 | 其他大模型 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | 48 GB / 128 GB（24 GB + 专家卸载） | 旗舰、Agent、长上下文 |
 
 > 官方自有模型仓库 **`cgisky/ai00-x-gguf`**（量化标记 **Ai00-X**）：按模型分目录、量化文件同目录以文件名区分、共用资源集中在模型目录的 `shared/`，收录 Qwen3.8 27B、Qwen3-ASR 0.6B、Qwen3-TTS 1.7B 与 952 音色库。
 >
 > 推荐配置为包含模型权重 + 常规 KV 缓存的推荐值；MoE 模型可配合 CPU/GPU 专家卸载在更小显存运行，表中显存已考虑该场景，备注给出全量 GPU 建议。Console 模型库卡片会直接显示每项的推荐显存/内存。文件大小据对应 Hugging Face 仓库推荐量化实际分片统计（Qwen4 UD-Q4_K_M ≈ 32.8 GiB、Gemma 4 UD-Q4_K_M ≈ 16 GiB、MiniCPM5 Q4_K_M ≈ 8.7 GiB、Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB、GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB、Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB、DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB、RWKV 2.9B ≈ 1.8 GiB / 0.1B ≈ 126 MiB）。
 
-条目字段：
+顶层分类元数据与条目字段：
 
 ```json
 {
-  "id": "unsloth-qwen4-35b-a3b",
-  "name": "Qwen4 35B-A3B",
-  "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-  "provider": "Unsloth",
-  "family": "Qwen4",
-  "params": "35B-A3B",
-  "quant": "UD-Q4_K_M",
-  "moe": true,
-  "tags": ["MoE", "首选", "旗舰", "高吞吐"],
-  "description": "..."
+  "kind": "llm",
+  "kind_name": "大模型库",
+  "kind_name_en": "LLM Library",
+  "sections": [
+    { "id": "official", "name": "官方维护", "name_en": "Official" },
+    { "id": "moe", "name": "MoE 专家模型", "name_en": "MoE Models" },
+    { "id": "llm", "name": "其他大模型", "name_en": "Other LLMs" }
+  ],
+  "entries": [
+    {
+      "id": "unsloth-qwen4-35b-a3b",
+      "name": "Qwen4 35B-A3B",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen4",
+      "params": "35B-A3B",
+      "quant": "UD-Q4_K_M",
+      "moe": true,
+      "official": false,
+      "section": "moe",
+      "tags": ["MoE", "首选", "旗舰", "高吞吐"],
+      "description": "..."
+    }
+  ]
 }
 ```
 
+**扩展新的模型类型**：后续接入文生图 / 文生视频时，按同一结构新增 `library/image.json`、`library/video.json`（各自声明 `kind / kind_name / sections`），在 `serve.rs` 增加内嵌常量与 `GET /api/{image,video}/library`，Console 模型管理页加对应标签与分组渲染即可（`renderLibrary` / `renderAudio` 已使用通用的 `sections` 分组模式）。
+
 ## 4. Console 模型管理
 
-### 模型库标签
+### 大模型库标签
 
-- 卡片展示名称、仓库、来源、参数规模、MoE 徽标、推荐量化与标签；
-- 顶部筛选 chips：**全部 / MoE / 各来源**；搜索框匹配名称、仓库、家族、参数、量化、标签与描述（支持搜索 `moe`）；
+- 按 `sections` 分组渲染（**官方维护 / MoE 专家模型 / 其他大模型**，自定义收藏归入「自定义」组），每组带分组标题、数量与说明；
+- 卡片展示名称、仓库、来源、**官方 / MoE 徽标**、参数规模、推荐量化与标签；
+- 顶部筛选 chips：**全部 / 官方 / MoE / 各来源**；搜索框匹配名称、仓库、家族、参数、量化、分类、标签与描述（支持搜索 `moe`、`官方`）；
 - 「查看 GGUF 文件」调用 `POST /api/hf/files` 查询仓库文件并按推荐量化排序，可直接下载；
 - 「收藏到模型库」把任意 `owner/name` 添加为自定义条目；自定义卡片带「自定义」徽标，可「移出自定义库」。
 
@@ -106,7 +123,7 @@
 
 ## 6. 语音模型库（ASR / TTS，Ai00-X 官方语音库）
 
-Console「模型管理 → 语音模型」单独管理 **Ai00-X 官方语音库**（Hugging Face 官方仓库 `cgisky/ai00-x-gguf`，量化标记 **Ai00-X**，目录定义在 [`library/audio.json`](../../library/audio.json)），只收录自家验证过的语音模型与官方预置音色，一键安装后自动出现在 ASR / TTS 演示页：
+Console「模型管理 → 语音模型」单独管理 **Ai00-X 官方语音库**（Hugging Face 官方仓库 `cgisky/ai00-x-gguf`，量化标记 **Ai00-X**，目录定义在 [`library/audio.json`](../../library/audio.json)，顶层 `kind: "voice"`、`sections: asr / tts`），只收录自家验证过的语音模型与官方预置音色；标签内按 **语音识别 ASR** / **语音合成 TTS** 分区展示，一键安装后自动出现在 ASR / TTS 演示页：
 
 | # | 模型 | 类型 | 量化 | 推荐显存 / 内存 | 安装内容 |
 |---:|---|---|---|---|---|

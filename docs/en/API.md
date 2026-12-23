@@ -136,7 +136,7 @@ The media marker is configurable with `--marker` or `LLAMA_MEDIA_MARKER` (defaul
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/library` | `{"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,moe?,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`; built-in entries first, custom ones after with `"custom": true` |
+| GET | `/api/library` | `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`; built-in entries keep official-first order within their `section` (`official` / `moe` / `llm`), custom entries come after with `"custom": true` |
 | POST | `/api/library` | Favorite a Hugging Face repo: `{"repo": "owner/name", "name"?: "...", "provider"?: "...", "family"?: "...", "params"?: "...", "quant"?: "Q4_K_M", "tags"?: [...], "description"?: "..."}`; saved to `ai00-library.json` in the models folder (updated if it exists) |
 | POST | `/api/library/remove` | Remove a custom repo: `{"repo": "owner/name"}` → `{"ok": true, "removed": 1, "entries": [...]}` |
 
@@ -155,7 +155,7 @@ Downloads land at `models/{repo}/{file}` and appear in `/api/models` once comple
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/audio/library` | Ai00-X official voice library (`library/audio.json`): returns `entries[]` (`kind=asr|tts`, `quant`, `files[]`, `size`, `vram_gb`, `ram_gb`, `install_dir`, `installed`, `present_bytes`, `model_dir`) plus `repo`, `hf_endpoint` |
+| GET | `/api/audio/library` | Ai00-X official voice library (`library/audio.json`): returns `kind:"voice"`, `kind_name`, `kind_name_en`, `sections` (`asr` / `tts`) and `entries[]` (`kind=asr|tts`, `section`, `official:true`, `quant`, `files[]`, `size`, `vram_gb`, `ram_gb`, `install_dir`, `installed`, `present_bytes`, `model_dir`) plus `repo`, `hf_endpoint` |
 | POST | `/api/audio/install` | Install a voice model: `{"id":"qwen3-tts-1.7b-q4km"}`. Downloads the entry from the official repo `cgisky/ai00-x-gguf` into `models/<install_dir>` (ASR → `audio/asr/Qwen3-ASR-0.6B`, TTS → `audio/tts/Qwen3-TTS-1.7B`; TTS quants are flat and `shared/` assets are mapped via each file's `dest` to `mtmd/`, `tokenizer/`, `preset_speakers/`); `archive` files (`preset_speakers.zip`, 952 voices) are extracted automatically and the zip is removed after extraction; returns 202 with progress (`kind:"audio"`, `target`, `done`, `total`); returns `already_installed:true` when complete; 409 if another download/install is running; cancel via `POST /api/download/cancel` (keeps `.part` for resume) |
 | POST | `/api/audio/delete` | Delete an installed voice model: `{"id":"..."}`; only removes the entry dir inside the models folder (409 for env-overridden dirs or a running service); returns `{"ok":true,"removed","freed_bytes"}` and cleans up empty parent dirs |
 | GET | `/api/audio/status` | Returns `{asr:{...}, tts:{...}}` with `url`, `up` (health probe), `managed` (child spawned by the console), `installed`, `model_dir`, `entry_id`, `name`, `quant` |
