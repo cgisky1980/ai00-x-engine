@@ -1,0 +1,101 @@
+[简体中文](MODELS.md) · [English](../en/MODELS.md) · [文档索引](../../README.md)
+
+# 模型支持与 GGUF 模型库
+
+## 1. 支持的模型族
+
+引擎按架构原生加载 GGUF（`general.architecture`），主要覆盖：
+
+| 类别 | 模型族 | 说明 |
+|---|---|---|
+| **RWKV-7** | `rwkv7`（G1 0.1B、World v3 2.9B、3B G1M 等） | CPU/GPU 前向、批量解码（Q8_0 / Q4_K / Q5_K / Q6_K 走 int8 Tensor Core IMMA）、隐藏/情绪特征（`features` / `hidden`）、`bench-rwkv` 基准 |
+| **MoE 专家模型** | **Qwen4 35B-A3B**、**DeepSeek-V4.1-Flash-1214**、**GLM-5.3-Flash**、**Gemma 4 26B-A4B IT**、**MiniCPM5 15B-A2.5B** | 专家缓存、CPU/GPU 混合专家放置、固定专家预算、多卡专家缓存切分 |
+| **Qwen3.8 系列** | Qwen3.8-Flash-Next、Qwen3.8-27B | Qwen3.8-Flash-Next 之后的新款；混合/稠密架构 |
+| **其它支持的架构** | Qwen3 / Qwen3-MoE / Qwen3-VL、Gemma 4、GLM-5-next、DeepSeek-V4.1、GigaChat 4、Hy4-flash、Inkling 2、Kolibri 1.1、NemoChonk Nano、Raon-1 mini、Muse Glimmer、Kazet 等 | 具体见 `src/config.rs` 的 `OWN_ARCHS` 与各模型模块 |
+| **语音** | **Qwen3-ASR 0.6B / 1.7B**（Q8_0 / BF16 + mmproj）、**Qwen3-TTS**（`qwen3_tts_talker.gguf` / `qwen3_tts_predictor.gguf` / `qwen3_assets.gguf`，默认 `q4_k_m`） | `asr` / `tts` 子命令 |
+| **嵌入 / 多模态** | EmbeddingGemma 2 + Gemma4V（`embed`），视觉模型 + `--mmproj` | `/v1/embeddings`、视觉对话 |
+
+通用要求：
+
+- 标准 GGUF 文件（含可用的分词器与支持的架构）；分片模型（`-00001-of-0000N.gguf`）可自动识别分片组。
+- 视觉模型可搭配 `--mmproj` 投影器；推测解码可配 `--draft-model` / MTP。
+- 模型可放在模型目录（含两级子目录）、从 Hugging Face / llama.cpp 缓存发现，或通过 `--model` / `POST /api/load {"path": ...}` 指定任意路径。
+
+## 2. 推荐量化怎么选
+
+| 场景 | 推荐量化 | 说明 |
+|---|---|---|
+| MoE（Qwen4 / DeepSeek-V4.1 / GLM-5.3 / Gemma 4 / MiniCPM5） | `UD-Q4_K_M` 或 `UD-Q4_K_XL` | Unsloth 动态量化；多分片文件会自动整组下载 |
+| RWKV-7 0.1B（router / JEV 情绪头） | `Q5_K_M` 或 `Q6_K` | 实测 Q4_K_M 虽最省，但 8 条情绪测试中 top-1 掉到 7/8；Q5/Q6 为 8/8 |
+| RWKV-7 3B（2.9B G1M） | `Q4_K_M`（单流最快）/ `Q8_0`（精度优先） | K-IMMA 优化后 Q4_K_M B=256 达到 Q8_0 的 ~97%，权重省 ~42% |
+| 稠密 Qwen3.8-27B | `UD-Q4_K_M` | 质量与体积均衡 |
+
+> 量化文件命名中带 `UD-` 前缀为 Unsloth Dynamic 量化；`Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` / `F16` 等为 llama.cpp 兼容 K-quant。
+
+## 3. 内置 GGUF 模型库
+
+内置目录由仓库内 [library/gguf.json](../../library/gguf.json) 维护（`serve::LIBRARY` 编译期内嵌），**MoE 优先置前**，仅收录经过验证、本引擎主要支持的仓库；Qwen3.8-Flash-Next 之前的旧款不再列出。当前共 9 条：
+
+| # | 模型 | 仓库 | 推荐量化 | MoE | 标签 |
+|---:|---|---|---|:---:|---|
+| 1 | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | ✅ | MoE、首选、旗舰、高吞吐 |
+| 2 | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | ✅ | MoE、长上下文、Agent |
+| 3 | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | ✅ | MoE、中文、Agent |
+| 4 | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | ✅ | MoE、Gemma 4、通用 |
+| 5 | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | ✅ | MoE、官方、轻量高吞吐 |
+| 6 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | — | 旗舰、Agent、长上下文 |
+| 7 | Qwen3.8 27B | `unsloth/Qwen3.8-27B-GGUF` | `UD-Q4_K_M` | — | Qwen3.8、质量优先、通用 |
+| 8 | RWKV-7 World v3 2.9B | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | — | RWKV-7、角色扮演、中文 |
+| 9 | RWKV-7 0.1B G1 | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | — | RWKV-7、超轻量、路由/情绪 |
+
+条目字段：
+
+```json
+{
+  "id": "unsloth-qwen4-35b-a3b",
+  "name": "Qwen4 35B-A3B",
+  "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+  "provider": "Unsloth",
+  "family": "Qwen4",
+  "params": "35B-A3B",
+  "quant": "UD-Q4_K_M",
+  "moe": true,
+  "tags": ["MoE", "首选", "旗舰", "高吞吐"],
+  "description": "..."
+}
+```
+
+## 4. Console 模型管理
+
+### 模型库标签
+
+- 卡片展示名称、仓库、来源、参数规模、MoE 徽标、推荐量化与标签；
+- 顶部筛选 chips：**全部 / MoE / 各来源**；搜索框匹配名称、仓库、家族、参数、量化、标签与描述（支持搜索 `moe`）；
+- 「查看 GGUF 文件」调用 `POST /api/hf/files` 查询仓库文件并按推荐量化排序，可直接下载；
+- 「收藏到模型库」把任意 `owner/name` 添加为自定义条目；自定义卡片带「自定义」徽标，可「移出自定义库」。
+
+### 下载模型
+
+- 输入仓库 `owner/name` 或完整链接（支持 `huggingface.co` / `hf-mirror.com` 链接自动归一化）；
+- 查询后展示 `.gguf` 文件下拉（推荐量化优先，其次按大小）；
+- 下载中显示进度条、已下载/总大小、实时速度，可取消；分片模型自动下载整组 `-00001-of-0000N` 文件；
+- 取消后保留 `.part` 文件，下次续传；
+- 服务端通过 `HF_ENDPOINT` 选择镜像（如 `https://hf-mirror.com`），`HF_TOKEN` 用于受限/私有仓库。
+
+### 已下载管理标签
+
+- 显示模型目录路径、已下载数量与合计大小；
+- 支持搜索本机模型（按 id / 文件名）、加载/卸载模型、按路径加载；
+- 模型目录内的已下载 GGUF 提供「删除」按钮：
+  - 仅允许模型目录内的相对 `.gguf` 路径（`POST /api/models/delete`）；
+  - 正在运行的模型需先卸载（409），运行中删除按钮禁用；
+  - 外部绝对路径、`hf/...` 与 `llama.cpp/...` 缓存模型不提供删除；
+  - 删除成功后自动清理空的仓库子目录（不删除模型根目录），并返回释放字节数。
+
+## 5. 模型目录与自定义库
+
+- 默认模型目录：Windows `%LOCALAPPDATA%\ai00_engine\models`，其它 `~/.local/share/ai00_engine/models`；可用 `--models-dir` 指定。
+- 自动发现：模型目录（两层子目录）、Hugging Face hub 缓存（`~/.cache/huggingface/hub`、`HF_HUB_CACHE`、`HF_HOME`）、llama.cpp 缓存（`~/.cache/llama.cpp`、`LLAMA_CACHE`）。
+- 自定义模型库：`ai00-library.json` 位于模型目录下，保存通过 Console / `POST /api/library` 收藏的仓库，升级引擎不覆盖，可随时移除。
+- 下载目录结构：`模型目录/{repo}/{file}`，例如 `models/mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`，在 `/api/models` 中 id 为 `mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`。
+- 模型库列表接口：`GET /api/library`；收藏/移除见 [API.md](API.md)。

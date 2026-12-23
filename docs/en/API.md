@@ -1,0 +1,158 @@
+[简体中文](../zh/API.md) · [English](API.md) · [Documentation Index](../../README.md)
+
+# HTTP API Reference
+
+`ai00-engine serve` listens on `127.0.0.1:8080` by default. All `POST` requests need `Content-Type: application/json` (`/api/unload` also accepts an empty body or a form post). If started with `--api-key` (or `STRATA_API_KEY`), requests must carry `Authorization: Bearer <key>`; restricted keys may only use inference routes (`/v1/chat/completions`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`, `/slots`, `/tokenize`, `/detokenize`).
+
+Errors share one shape:
+
+```json
+{"error": {"message": "what went wrong", "type": "invalid_request_error"}}
+```
+
+## 1. Inference and chat (OpenAI / Anthropic compatible)
+
+### GET `/health`
+
+Health probe for load balancers.
+
+### GET `/v1/models`
+
+OpenAI-style model list: `{"object":"list","data":[{"id":"...","object":"model","created":...,"owned_by":"ai00-x"}]}`.
+
+### POST `/v1/chat/completions`
+
+OpenAI-compatible chat completions, streaming (SSE) or non-streaming.
+
+Common request fields:
+
+| Field | Meaning |
+|---|---|
+| `model` | Model id or `--router` section name; optional for single-model servers |
+| `messages` | `[{"role":"system|user|assistant","content":"..."}]` |
+| `max_tokens` | Maximum reply tokens |
+| `temperature` / `top_p` / `top_k` / `min_p` | Sampling (flags / preset / GGUF defaults apply when omitted) |
+| `seed` | Random seed |
+| `stream` | `true` for SSE streaming |
+| `tools` / `tool_choice` | Tool calling (depends on model template and MCP config) |
+
+Non-streaming example:
+
+```bash
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"router-0.1B","messages":[{"role":"user","content":"Introduce the Great Wall in one sentence."}],"max_tokens":64,"temperature":0}'
+```
+
+Responses include `choices[0].message.content`, `usage`, and `timings` (`prompt_n`, `predicted_n`, `prompt_ms`, `decode_ms`, `prompt_per_second`, `predicted_per_second`). Extending a previous conversation only prefills the new part (prefix cache); `usage.prompt_tokens_details.cached_tokens` reports the reuse.
+
+### POST `/v1/messages`
+
+Anthropic-shaped messages API (for Claude-style clients), with streaming events.
+
+### GET `/slots`, POST `/slots/<id>?action=save|restore|erase`
+
+Read-only slot state; save/restore/erase require `--slot-save-path` at startup.
+
+### POST `/v1/vram`
+
+Resize the expert-cache VRAM reserve (`GpuModel::vram_reserve`) and return the reserve state.
+
+### POST `/tokenize`, `/detokenize`
+
+llama.cpp-style tokenize / detokenize (a model must be loaded).
+
+## 2. Speech and embeddings
+
+### POST `/v1/asr` (`ai00-engine asr`, default `127.0.0.1:8091`)
+
+Body: **raw little-endian f32, 16 kHz mono PCM** (`Content-Type: application/octet-stream`).
+
+Optional query parameter: `?language=Chinese` / `English` etc.
+
+Response: `{"text": "..."}`. `GET /health` returns `{"status":"ok","model":"..."}`.
+
+```bash
+curl --data-binary @speech_16k_mono_f32.pcm \
+  "http://127.0.0.1:8091/v1/asr?language=Chinese"
+```
+
+### POST `/v1/tts` (`ai00-engine tts`, default `127.0.0.1:8092`)
+
+Request JSON:
+
+```json
+{
+  "text": "Hello, welcome to Ai00-X Engine.",
+  "instruct": "Read in a warm, clear tone",
+  "voice": {
+    "ref_text": "optional reference transcript",
+    "audio_codes": [],
+    "speaker_embedding": []
+  },
+  "seed": 42,
+  "temperature": 0.7,
+  "top_k": 50,
+  "top_p": 0.95,
+  "repeat_penalty": 1.05,
+  "stream": false
+}
+```
+
+- Required: `text`; optional style/tone instruction: `instruct`; `voice` accepts preset speaker data (`speaker_embedding` needs at least 2048 floats; `audio_codes` enables reference-audio cloning).
+- Optional sampling: `seed`, `sub_seed`, `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `frequency_penalty`, `presence_penalty`, `penalty_last_n`.
+- Response: **raw little-endian f32, 24 kHz mono PCM** (`Content-Type: application/octet-stream`, header `X-Sample-Rate: 24000`).
+- With `stream=true` the response uses `Transfer-Encoding: chunked` and returns audio progressively for low-latency playback.
+
+### POST `/v1/embeddings` (`ai00-engine embed`, default `127.0.0.1:8093`)
+
+OpenAI-shaped embeddings. `input` is either a string (`{"input": "text"}`) or a multimodal object:
+
+```json
+{"input": {"prompt_string": "describe <__media__>", "multimodal_data": ["<base64 or path>"]}}
+```
+
+The media marker is configurable with `--marker` or `LLAMA_MEDIA_MARKER` (default `__media__`). Response: `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[...]}],"model":"..."}`.
+
+## 3. Console management APIs (`serve`, default `127.0.0.1:8080`)
+
+### Engine and status
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/engine` | Engine name/version, models folder, model count, loaded model path, backend/GPU/parallel/ctx/devices, executable path, endpoint list |
+| GET | `/api/stats` | State (`loading` / `unloaded` / `busy` / `model`), VRAM, RAM/CPU, recent request throughput `recent`, cumulative stats |
+
+### Models
+
+| Method | Path | Request / Response |
+|---|---|---|
+| GET | `/api/models` | `{"dir": "...", "models": [{"id","bytes","image","calibrations","loaded","unloaded"}], "options": {...}}`; includes the models folder, Hugging Face / llama.cpp caches and external paths |
+| POST | `/api/load` | Loads and waits for completion. Body: `{"model": "<id>", "options": {...}}` or `{"path": "D:\\models\\x.gguf", "options": {...}}`; `options` may include `ctx`, `kv`, `parallel`, `cache_ram`, `vram_margin`, `mtp`, `chunk`, `mmproj`, `ple`, `threads`, `device`, `auto_unload`; `"calibrate": true` calibrates first. 404 unknown model; 400 bad path/options |
+| POST | `/api/unload` | Unloads the current model (frees VRAM); body `{}` or `{"model": "..."}` (name ignored) |
+| POST | `/api/models/delete` | Body: `{"model": "mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf"}` (relative `.gguf` path inside the models folder only). Success: `{"ok": true, "removed": "...", "freed_bytes": 132550000}`. Errors: 400 (absolute / `..` / not `.gguf` / escapes models folder), 404 (missing), 409 (`该模型正在运行，请先卸载后再删除`). Empty repo subfolders are removed automatically |
+
+### Model library (curated catalog + custom favorites)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/library` | `{"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,moe?,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`; built-in entries first, custom ones after with `"custom": true` |
+| POST | `/api/library` | Favorite a Hugging Face repo: `{"repo": "owner/name", "name"?: "...", "provider"?: "...", "family"?: "...", "params"?: "...", "quant"?: "Q4_K_M", "tags"?: [...], "description"?: "..."}`; saved to `ai00-library.json` in the models folder (updated if it exists) |
+| POST | `/api/library/remove` | Remove a custom repo: `{"repo": "owner/name"}` → `{"ok": true, "removed": 1, "entries": [...]}` |
+
+### Downloads
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/api/hf/files` | List `.gguf` files: `{"repo": "owner/name"}` (full URLs / `hf-mirror.com` accepted). Response lists `files: [{"file": "UD-Q4_K_M/xxx.gguf", "bytes": 123}]` and sets `incomplete` when shards are missing; upstream failures return 502 |
+| POST | `/api/download` | Start download: `{"repo": "owner/name", "file": "file.gguf"}`. Sharded models download as a group; 409 if a download is already running; 202 with the progress object on success |
+| GET | `/api/download` | Current/last download progress: `{"repo","file","done","total","running","cancel","error"}` |
+| POST | `/api/download/cancel` | Request cancellation; `.part` files are kept for resume and `cancel` becomes `true` |
+
+Downloads land at `models/{repo}/{file}` and appear in `/api/models` once complete.
+
+## 4. Configuration and compatibility notes
+
+- `GET /` (Ai00-X Engine Console), `GET /chat` (classic chat workspace) and embedded fonts `/fonts/*` are served with `Cache-Control: no-store`.
+- Downloads, loads and unloads are serialized on the server; `--parallel N` sets the number of inference decode slots.
+- Multi-model routing: with `serve --router models.toml`, pass a section name as `model` in `/v1/chat/completions` to switch/load models on demand.

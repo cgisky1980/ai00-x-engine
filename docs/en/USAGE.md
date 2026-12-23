@@ -1,5 +1,7 @@
 [English](USAGE.md) · [简体中文](../zh/USAGE.md) · [Documentation Index](../../README.md)
 
+[Overview](README.md) · [Models & Library](MODELS.md) · [HTTP API](API.md) · [Thanks](THANKS.md)
+
 # Usage
 
 Every command, flag and environment variable of `ai00-engine`. Install and quick start: [README](README.md).
@@ -154,12 +156,12 @@ settings: ctx 32768, kv q8, chunk 2048 (calibration), mtp 1 (preset), short 32 (
 | Flag | Default | What it does |
 |---|---|---|
 | `--gpu` | off | Runs on the GPU. Experts that do not fit in VRAM run on the CPU. |
-| `--backend NAME` | `cuda` if it loads, else `vulkan` | `cuda`, `vulkan` or `hip` (AMD through ROCm, see [HIP.md](HIP.md)). |
+| `--backend NAME` | `cuda` if it loads, else `vulkan` | `cuda`, `vulkan` or `hip` (AMD through ROCm). |
 | `--device LIST` | `0` | GPU index, or several. See [Several GPUs](#several-gpus). |
 | `--fast-cpu` | off | Without `--gpu`: a faster CPU path, for a machine without a usable GPU. |
 | `--threads N` | calibrated, else the cores | CPU threads for expert work. `--gpu` and `--fast-cpu` runs count physical cores (Linux, Windows and macOS), other runs logical ones. |
-| `--mmproj PATH` | an `mmproj*.gguf` next to the model | Projector for image input. See [VISION.md](VISION.md). |
-| `--lora PATH:SCALE` | none | LoRA adapter at run time. See [LORA.md](LORA.md). |
+| `--mmproj PATH` | an `mmproj*.gguf` next to the model | Projector for image input. |
+| `--lora PATH:SCALE` | none | LoRA adapter at run time. |
 | `--ple FILE` | below | Qwen3.8 Flash-Next: the GGUF with the n-gram table. Or `STRATA_PLE`. |
 | `--preset FILE` | none | Reads flags from a file. See [Presets](#presets). |
 | `--verbose` | off | Prints the developer lines: what the driver offers, memory details, worker counters. Add them to a bug report. |
@@ -181,7 +183,7 @@ settings: ctx 32768, kv q8, chunk 2048 (calibration), mtp 1 (preset), short 32 (
 |---|---|---|
 | `--ctx N` | 4096 | KV cache size in tokens. |
 | `--vram-margin MB` | not set (512 for the expert slots) | VRAM left free. `512,256` is per device in `--device` order, `0:512,1:256` per GPU index. `/api/load`'s `vram_margin` takes the same three forms. |
-| `--ram-margin MB`, `--max-ram MB` | 512, 0 | Host RAM left free, or an absolute cap. See [LORA.md](LORA.md). |
+| `--ram-margin MB`, `--max-ram MB` | 512, 0 | Host RAM left free, or an absolute cap. |
 | `--cache-ram MB` | 4096 | Host memory for parked conversations. See [Prompt caching](#prompt-caching). |
 | `--arena` | off | Reads the model into RAM at load instead of mapping it, if it fits with 6 GB to spare. |
 | `--tail-skip R` | 0 (off) | Skips low-ranked experts outside VRAM. Faster decode, other answers. |
@@ -404,7 +406,7 @@ flags work with the Qwen-family models only.
 | `--allowed-hosts LIST` | `STRATA_ALLOWED_HOSTS` | Allows a LAN name such as `ai-server.lan` when bound to `0.0.0.0`. |
 | `--mcp FILE` | `STRATA_MCP` | See [Tools (MCP)](#tools-mcp). |
 | `--slot-save-path DIR`, `--prompt-cache PATH` | none | See [Prompt caching](#prompt-caching). |
-| `--api-keys FILE`, `--usage-log FILE` | none | Customer keys and the request log. See [HOSTING.md](HOSTING.md). |
+| `--api-keys FILE`, `--usage-log FILE` | none | Customer keys and the request log. |
 
 - `--auto-unload 600` frees the VRAM and the process memory after 600 seconds. The next chat request loads the model
   again and prefills its whole prompt. Meanwhile the model stays in `/v1/models` with its last effective context
@@ -477,7 +479,7 @@ ai00-engine calibrate --model ~/models     # every model in the folder and its s
 ```
 
 `calibrate` measures the best chunk, draft count, short-prompt threshold and CPU thread count. Later runs read them unless flags override.
-The options and the file names are in [CALIBRATION.md](CALIBRATION.md).
+The options are described below.
 
 The result goes to `~/.cache/ai00_engine`, to `$XDG_CACHE_HOME/ai00_engine` when that is set, or to
 `%LOCALAPPDATA%\ai00_engine` on Windows. In a container, set `XDG_CACHE_HOME` to a mounted path: `docker run --rm`
@@ -515,7 +517,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=secret ANTHROPIC_MODE
 | `POST /v1/vram` | See [Lend VRAM](#lend-vram). |
 | `POST /api/load` | See [Chat page](#chat-page). |
 | `POST /api/unload` | Frees the model, as `--auto-unload` does. Also `/models/unload` as llama-server. See below. |
-| `GET /health` | See [HOSTING.md](HOSTING.md). |
+| `GET /health` | Health probe; reports `max_context` and `unloaded` while a model is asleep (`--auto-unload`). |
 
 `POST /api/unload` needs the admin key. The body is empty, `{}`, or llama-server's `{"model": "name"}` (the name
 is not checked: one model is loaded at a time). A server with a key also takes a form post. A server without keys
@@ -586,7 +588,7 @@ reply comes after the model is freed: `{"status":"ok","success":true,"unloaded":
 ### Parallel requests
 
 The server answers one request at a time. `serve --parallel N` (GPU) decodes up to N together. Measured speeds are in
-[HOSTING.md](HOSTING.md).
+[README](README.md).
 
 - MTP drafts are off with `--parallel`. `--parallel` is lowered to the slots that fit in VRAM.
 - For a model without experts each slot's KV cache starts at 512 tokens and doubles when needed, up to `--ctx`. A
@@ -594,7 +596,7 @@ The server answers one request at a time. `serve --parallel N` (GPU) decodes up 
   (see [K/V cache](#kv-cache)).
 - From 4 requests decoding at once (16 for a model with experts), one batched forward runs them. Greedy output under
   load can then differ at near-ties from the same request run alone.
-- An image request (`--mmproj`) takes a slot too. See [VISION.md](VISION.md).
+- An image request (`--mmproj`) takes a slot too.
 
 ### Models outside the main engine
 
@@ -622,7 +624,7 @@ reports it as `usage.prompt_tokens_details.cached_tokens`.
   `<model>-<hash>.stratapc` file per model path so switching models keeps each model's cache. Each file is only read
   by the same model layout, `--kv` and device split; an incompatible or unreadable existing file is left untouched.
   With `--cache-ram 0` it parks up to 2048 MB per model.
-- With customer keys, each key reuses only its own cached conversations. See [HOSTING.md](HOSTING.md).
+- With customer keys, each key reuses only its own cached conversations.
 
 ### Slot save and restore
 
@@ -648,7 +650,7 @@ the model loaded with.
 - Experts that lose their slot run on the CPU, so answers go on, slower.
 - The answer has `status`, `reserve_mib`, `mapped`, `expert_slots`, `expert_slots_full`, `expert_cache_mib`,
   `expert_cache_full_mib`, `vram_free_mib` and a `devices` list, or 400 with the reason.
-- `mapped: true` (`STRATA_MAP_EXPERTS`, see [HIP.md](HIP.md#integrated-gpus)) means the experts are read in place
+- `mapped: true` (`STRATA_MAP_EXPERTS`) means the experts are read in place
   and there are no slots to resize: the call is a no-op and only reports the memory still free.
 - The cache never goes below its floor, so check `vram_free_mib` against the reserve.
 - An error after the old slots are freed leaves the cache unusable. Load the model again.
@@ -670,11 +672,11 @@ cards run one after the other: one request gets more memory, not twice the speed
   prints the card of every index (`cuda device 1: ...` or `vulkan device 1: ...`).
 - The MTP head runs on the last device. EAGLE3 heads decode without drafts on a split.
 - `--backend hip` runs one device and refuses `--device 0,1`.
-- `--rpc HOST:PORT` runs the first layers on a GPU in another machine. See [RPC.md](RPC.md).
+- `--rpc HOST:PORT` runs the first layers on a GPU in another machine (`ai00-engine rpc-worker` on the remote side).
 - `calibrate` ignores `--split` with a note. Each device order has its own file (`strata-<model>-dev0-1.json`,
   `-dev1-0.json`), so calibrate `--device 1,0` too to compare orders.
-- AMD cards clock down while the other card works. The fix is in [AMD.md](AMD.md). It took a two-card split from 44 to
-  57 tok/s in one report.
+- AMD cards clock down while the other card works; calibration accounts for that split (one two-card report went from
+  44 to 57 tok/s after tuning).
 
 ### Inkling 2 on several GPUs
 
@@ -719,8 +721,8 @@ Experts that do not fit in VRAM are read from the GGUF through the page cache.
 | `STRATA_DFLASH_Q8=1` | Writes and reads `model-dflash-q8_0.gguf` for a converted DFlash draft. |
 | `STRATA_DFLASH_RECONVERT=1`, `STRATA_DFLASH_BLOCK=N` | Converts the DFlash checkpoint again. Fixes the DFlash block size. |
 | `STRATA_BATCH_MIN` | Requests decoding at once from which `--parallel` uses the batched forward. |
-| `STRATA_VISION_CPU=1` | Keeps the image encoder on the CPU with `--gpu`. See [VISION.md](VISION.md). |
-| `STRATA_IMAGE_MIN_TOKENS=N`, `STRATA_IMAGE_MAX_TOKENS=N` | Image token budget. A smaller image is scaled up to at least N tokens, a bigger one down to at most N. See [VISION.md](VISION.md). |
+| `STRATA_VISION_CPU=1` | Keeps the image encoder on the CPU with `--gpu`. |
+| `STRATA_IMAGE_MIN_TOKENS=N`, `STRATA_IMAGE_MAX_TOKENS=N` | Image token budget. A smaller image is scaled up to at least N tokens, a bigger one down to at most N. |
 | `STRATA_VERBOSE=1` | Prints the developer lines: what the driver offers, memory details, worker counters. Add them to a bug report. |
 | `STRATA_WARMUP=0` | Skips the warm-up prefill of `serve`. |
 | `STRATA_PRELOAD` | `1` forces the background read of the model files, `0` turns it off. |

@@ -1,5 +1,7 @@
 [简体中文](README.md) · [English](../en/README.md) · [返回文档索引](../../README.md)
 
+[使用文档](USAGE.md) · [模型与模型库](MODELS.md) · [HTTP API](API.md) · [致谢](THANKS.md)
+
 # Ai00-X Engine
 
 **Ai00-X Engine**（仓库 `ai00-x-engine`）是 Ai00-X 自研的纯 Rust GGUF 推理引擎：原生支持 **RWKV-7**、**MoE 专家模型**、**ASR 语音识别 / TTS 语音合成**，以**推理速度**为核心卖点，内置现代化 Web 管理/测试台与 OpenAI 兼容 HTTP 服务，同时作为可复用的 Rust 库提供给桌面客户端与其它工程集成。
@@ -144,7 +146,7 @@ ai00-engine --help
 | `info` / `check` / `perplexity` / `score` | 模型信息与质量评估工具 |
 | `interface` | 交互式向导，生成并执行命令 |
 
-完整参数与说明见 [使用文档 USAGE.md](USAGE.md)；更细的逐项参数可参考 [English USAGE](../en/USAGE.md)；`ai00-engine <命令> --help` 可查看每个命令的选项。
+常用命令与关键参数见 [使用文档 USAGE.md](USAGE.md)；模型支持与量化选择见 [模型与模型库 MODELS.md](MODELS.md)；完整接口格式见 [HTTP API](API.md)；更细的逐项参数可参考 [English USAGE](../en/USAGE.md)；`ai00-engine <命令> --help` 可查看每个命令的选项。
 
 ### GGUF 模型库与下载
 
@@ -197,8 +199,8 @@ src/
   web/index.html       经典聊天工作台（内嵌）
   web/fonts/           Geist / Geist Mono 自托管字体（SIL OFL 1.1）
 library/gguf.json      内置 GGUF 模型库目录
-docs/zh/               中文文档（README / USAGE）
-docs/en/               英文文档（README / USAGE）
+docs/zh/               中文文档（README / USAGE / MODELS / API / THANKS）
+docs/en/               英文文档（README / USAGE / MODELS / API / THANKS）
 ```
 
 ---

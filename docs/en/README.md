@@ -1,5 +1,7 @@
 [简体中文](../zh/README.md) · [English](README.md) · [Documentation Index](../../README.md)
 
+[Usage](USAGE.md) · [Models & Library](MODELS.md) · [HTTP API](API.md) · [Thanks](THANKS.md)
+
 # Ai00-X Engine
 
 **Ai00-X Engine** (repository `ai00-x-engine`) is Ai00-X's self-developed, pure-Rust GGUF inference engine. It natively supports **RWKV-7**, **MoE expert models**, and **ASR / TTS speech**, with **inference speed** as its core selling point. It ships a modern Web management/test console and an OpenAI-compatible HTTP server, and is also reusable as a Rust library for the desktop client and other projects.
@@ -144,7 +146,7 @@ ai00-engine --help
 | `info` / `check` / `perplexity` / `score` | Model info and quality tools |
 | `interface` | Interactive wizard that builds and runs commands |
 
-See [USAGE.md](USAGE.md) for full options; `ai00-engine <command> --help` shows each command's flags.
+See [USAGE.md](USAGE.md) for full options, [MODELS.md](MODELS.md) for supported models and quantization, and [API.md](API.md) for the complete HTTP API; `ai00-engine <command> --help` shows each command's flags.
 
 ### GGUF library and downloads
 
@@ -197,8 +199,8 @@ src/
   web/index.html       Classic chat workspace (embedded)
   web/fonts/           Self-hosted Geist / Geist Mono fonts (SIL OFL 1.1)
 library/gguf.json      Built-in GGUF model library catalog
-docs/zh/               Chinese documentation (README / USAGE)
-docs/en/               English documentation (README / USAGE)
+docs/zh/               Chinese documentation (README / USAGE / MODELS / API / THANKS)
+docs/en/               English documentation (README / USAGE / MODELS / API / THANKS)
 ```
 
 ---

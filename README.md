@@ -8,17 +8,17 @@
 
 ## 文档索引 · Documentation Index
 
-| 语言 / Language | 项目说明 / Overview | 使用文档 / Usage |
-|---|---|---|
-| **简体中文** | [docs/zh/README.md](docs/zh/README.md) | [docs/zh/USAGE.md](docs/zh/USAGE.md) |
-| **English** | [docs/en/README.md](docs/en/README.md) | [docs/en/USAGE.md](docs/en/USAGE.md) |
+| 语言 / Language | 项目说明 Overview | 使用文档 Usage | 模型与模型库 Models | HTTP API | 致谢 Thanks |
+|---|---|---|---|---|---|
+| **简体中文** | [README](docs/zh/README.md) | [USAGE](docs/zh/USAGE.md) | [MODELS](docs/zh/MODELS.md) | [API](docs/zh/API.md) | [THANKS](docs/zh/THANKS.md) |
+| **English** | [README](docs/en/README.md) | [USAGE](docs/en/USAGE.md) | [MODELS](docs/en/MODELS.md) | [API](docs/en/API.md) | [THANKS](docs/en/THANKS.md) |
 
 ## 快速链接 · Quick Links
 
 - 核心特性（RWKV-7 / MoE / ASR·TTS / 推理速度）：[中文](docs/zh/README.md) · [English](docs/en/README.md)
 - 构建与运行：`cargo build --release` → `ai00-engine`（默认 Web Console `http://127.0.0.1:8080/`）
 - 内置 GGUF 模型库：[library/gguf.json](library/gguf.json)（MoE 优先，含 Qwen4 等）
-- 第三方声明与致谢：[NOTICE.md](NOTICE.md) · [THANKS.md](THANKS.md)
+- 第三方声明：[NOTICE.md](NOTICE.md)（Apache-2.0 / MIT 见 [LICENSE-APACHE](LICENSE-APACHE)、[LICENSE-MIT](LICENSE-MIT)）
 
 ---
 

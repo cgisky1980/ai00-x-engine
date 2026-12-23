@@ -1,0 +1,157 @@
+[简体中文](API.md) · [English](../en/API.md) · [文档索引](../../README.md)
+
+# HTTP API 参考
+
+`ai00-engine serve` 默认监听 `127.0.0.1:8080`。所有 `POST` 请求需带 `Content-Type: application/json`（`/api/unload` 额外允许空 body 或表单）。若启动时设置了 `--api-key`（或 `STRATA_API_KEY`），请求需带 `Authorization: Bearer <key>`；受限 key 仅可访问推理接口（`/v1/chat/completions`、`/v1/messages`、`/v1/messages/count_tokens`、`/v1/models`、`/slots`、`/tokenize`、`/detokenize`）。
+
+错误响应统一为：
+
+```json
+{"error": {"message": "错误说明", "type": "invalid_request_error"}}
+```
+
+## 1. 推理与对话（OpenAI / Anthropic 兼容）
+
+### GET `/health`
+
+健康检查，负载均衡探针用。
+
+### GET `/v1/models`
+
+OpenAI 风格模型列表：`{"object":"list","data":[{"id":"...","object":"model","created":...,"owned_by":"ai00-x"}]}`。
+
+### POST `/v1/chat/completions`
+
+OpenAI 兼容聊天补全，支持流式（SSE）与非流式。
+
+请求字段（常用）：
+
+| 字段 | 说明 |
+|---|---|
+| `model` | 模型 id 或 `--router` 的 section 名；单模型服务可省略 |
+| `messages` | `[{"role":"system|user|assistant","content":"..."}]` |
+| `max_tokens` | 最大生成 token 数 |
+| `temperature` / `top_p` / `top_k` / `min_p` | 采样参数（请求未指定时使用命令行/预设/GGUF 默认） |
+| `seed` | 随机种子 |
+| `stream` | `true` 时以 SSE 返回 |
+| `tools` / `tool_choice` | 工具调用（取决于模型模板与 MCP 配置） |
+
+非流式示例：
+
+```bash
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"router-0.1B","messages":[{"role":"user","content":"用一句话介绍长城"}],"max_tokens":64,"temperature":0}'
+```
+
+响应包含 `choices[0].message.content`、`usage`，并附带 `timings`（`prompt_n`、`predicted_n`、`prompt_ms`、`decode_ms`、`prompt_per_second`、`predicted_per_second`）。扩展上一轮对话时只 prefill 新增部分（前缀缓存），`usage.prompt_tokens_details.cached_tokens` 会体现。
+
+### POST `/v1/messages`
+
+Anthropic 形状的消息接口（供 Claude 风格客户端使用），支持流式事件。
+
+### GET `/slots`、POST `/slots/<id>?action=save|restore|erase`
+
+查看槽位状态（只读）；槽位保存/恢复/清空需启动时指定 `--slot-save-path`。
+
+### POST `/v1/vram`
+
+调整专家缓存显存保留量（`GpuModel::vram_reserve`），返回当前预留状态。
+
+### POST `/tokenize`、`/detokenize`
+
+llama.cpp 风格分词 / 反分词接口（需已加载模型）。
+
+## 2. 语音与向量服务
+
+### POST `/v1/asr`（`ai00-engine asr`，默认 `127.0.0.1:8091`）
+
+请求体：**原始 little-endian f32、16 kHz 单声道 PCM**（`Content-Type: application/octet-stream` 即可）。
+
+可选查询参数：`?language=Chinese` / `English` 等，指定识别语言。
+
+响应：`{"text": "识别结果"}`。健康检查 `GET /health` 返回 `{"status":"ok","model":"..."}`。
+
+```bash
+curl --data-binary @speech_16k_mono_f32.pcm \
+  "http://127.0.0.1:8091/v1/asr?language=Chinese"
+```
+
+### POST `/v1/tts`（`ai00-engine tts`，默认 `127.0.0.1:8092`）
+
+请求 JSON：
+
+```json
+{
+  "text": "你好，欢迎使用 Ai00-X Engine。",
+  "instruct": "用温和、清晰的语气朗读",
+  "voice": {
+    "ref_text": "参考音频的文本（可选）",
+    "audio_codes": [],
+    "speaker_embedding": []
+  },
+  "seed": 42,
+  "temperature": 0.7,
+  "top_k": 50,
+  "top_p": 0.95,
+  "repeat_penalty": 1.05,
+  "stream": false
+}
+```
+
+- 必填：`text`；`instruct` 为可选风格/语气指令；`voice` 可传预置说话人数据（`speaker_embedding` 至少 2048 个 float，`audio_codes` 用于参考音频克隆）。
+- 采样可选：`seed`、`sub_seed`、`temperature`、`top_k`、`top_p`、`min_p`、`repeat_penalty`、`frequency_penalty`、`presence_penalty`、`penalty_last_n`。
+- 响应：**原始 little-endian f32、24 kHz 单声道 PCM**（`Content-Type: application/octet-stream`，响应头 `X-Sample-Rate: 24000`）。
+- `stream=true` 时使用 `Transfer-Encoding: chunked` 按句/块边生成边返回，适合低延迟播放。
+
+### POST `/v1/embeddings`（`ai00-engine embed`，默认 `127.0.0.1:8093`）
+
+OpenAI 形状的向量接口。`input` 可以是：
+
+- 字符串：`{"input": "文本"}`；
+- 多模态对象：`{"input": {"prompt_string": "...<__media__>...", "multimodal_data": ["图片base64或路径", "..."]}}`（媒体占位符可由 `--marker` 或 `LLAMA_MEDIA_MARKER` 指定，默认 `__media__`）。
+
+响应：`{"object":"list","data":[{"object":"embedding","index":0,"embedding":[...]}],"model":"..."}`。
+
+## 3. Console 管理接口（`serve`，默认 `127.0.0.1:8080`）
+
+### 引擎与状态
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/engine` | 返回引擎名/版本、模型目录、模型数量、已加载模型路径、后端/GPU/并发/ctx/设备、可执行文件路径、端点列表 |
+| GET | `/api/stats` | 运行态（`loading` / `unloaded` / `busy` / `model`）、显存 VRAM、内存/CPU、最近请求吞吐 `recent`、累计统计 |
+
+### 模型列表与管理
+
+| 方法 | 路径 | 请求 / 响应 |
+|---|---|---|
+| GET | `/api/models` | 返回 `{"dir": "...", "models": [{"id","bytes","image","calibrations","loaded","unloaded"}], "options": {...}}`；列表含模型目录、Hugging Face / llama.cpp 缓存与外部路径 |
+| POST | `/api/load` | 启动加载并等待完成。请求：`{"model": "<id>", "options": {...}}` 或 `{"path": "D:\\models\\x.gguf", "options": {...}}`；`options` 可含 `ctx`、`kv`、`parallel`、`cache_ram`、`vram_margin`、`mtp`、`chunk`、`mmproj`、`ple`、`threads`、`device`、`auto_unload`；`"calibrate": true` 可先校准。404：模型不在目录；400：参数/路径错误 |
+| POST | `/api/unload` | 卸载当前模型（释放显存）；body 可为 `{}` 或 `{"model": "..."}`（忽略模型名） |
+| POST | `/api/models/delete` | 请求：`{"model": "mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf"}`（仅模型目录内相对 `.gguf` 路径）。成功：`{"ok": true, "removed": "...", "freed_bytes": 132550000}`；错误：400（绝对路径 / `..` / 非 `.gguf` / 越出模型目录）、404（不存在）、409（`该模型正在运行，请先卸载后再删除`）。删除成功后自动清理空仓库子目录 |
+
+### 模型库（精选目录 + 自定义收藏）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/library` | 返回 `{"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,moe?,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`；内置条目在前，自定义条目在后并带 `"custom": true` |
+| POST | `/api/library` | 收藏 Hugging Face 仓库：`{"repo": "owner/name", "name"?: "...", "provider"?: "...", "family"?: "...", "params"?: "...", "quant"?: "Q4_K_M", "tags"?: [...], "description"?: "..."}`；保存到模型目录 `ai00-library.json`（已存在则更新） |
+| POST | `/api/library/remove` | 移除自定义仓库：`{"repo": "owner/name"}` → `{"ok": true, "removed": 1, "entries": [...]}` |
+
+### 下载管理
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/hf/files` | 查询仓库 `.gguf` 文件：`{"repo": "owner/name"}`（支持完整链接 / `hf-mirror.com`）。响应含 `files: [{"file": "UD-Q4_K_M/xxx.gguf", "bytes": 123}]`，分片不完整时带 `incomplete` 标记；上游失败返回 502 |
+| POST | `/api/download` | 开始下载：`{"repo": "owner/name", "file": "文件名.gguf"}`。分片模型自动整组下载；已在下载返回 409；成功返回 202 与进度对象 |
+| GET | `/api/download` | 当前/最近一次下载进度：`{"repo","file","done","total","running","cancel","error"}` |
+| POST | `/api/download/cancel` | 请求取消当前下载；保留 `.part` 文件供续传，`cancel: true` |
+
+下载文件落盘到 `模型目录/{repo}/{file}`，完成后自动出现在 `/api/models` 的已下载列表中。
+
+## 4. 配置与兼容说明
+
+- 服务对 `GET /`（Ai00-X Engine Console）、`GET /chat`（经典聊天工作台）、静态字体 `/fonts/*` 提供内嵌资源，均带 `Cache-Control: no-store`。
+- `serve` 的下载、加载、卸载在服务端串行处理；`--parallel N` 控制推理并发槽位数量。
+- 多模型路由：`serve --router models.toml` 时，`/v1/chat/completions` 的 `model` 字段填 section 名即可按需切换加载模型。

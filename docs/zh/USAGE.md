@@ -1,5 +1,7 @@
 [简体中文](USAGE.md) · [English](../en/USAGE.md) · [文档索引](../../README.md)
 
+[总览](README.md) · [模型与模型库](MODELS.md) · [HTTP API](API.md) · [致谢](THANKS.md)
+
 # 使用文档
 
 `ai00-engine` 的命令、常用参数与接口速查。安装与特性介绍见 [README](README.md)；逐项完整参数（含全部环境变量）见 [English USAGE · 完整参数参考](../en/USAGE.md)，也可直接运行 `ai00-engine <命令> --help`。
@@ -49,6 +51,27 @@ ai00-engine hidden --model D:\models\router-0.1B.gguf --addr 127.0.0.1:8094
 ai00-engine calibrate --model D:\models\qwen4-35b-a3b.gguf --gpu
 ai00-engine bench --model D:\models\qwen4-35b-a3b.gguf --gpu --pp 512,4096 --tg 128
 ```
+
+## 其它子命令说明
+
+| 命令 | 说明 |
+|---|---|
+| `chat --model M` | 终端对话；`-n` 限制回复长度（默认 2048），支持系统提示词/模板等由 `--help` 查看 |
+| `generate --model M --prompt TEXT` | 单次生成 `-n` 个 token（默认 32）；`--prompt -` 从 stdin 读取 |
+| `info --model M` | 打印 GGUF 元数据、架构、层数、上下文与分词器信息 |
+| `check --model M` | 校验 GGUF 文件（分片完整性、架构/分词器可加载性） |
+| `perplexity` / `score` | 质量评估（困惑度 / 打分），用于量化档位对比 |
+| `calibrate --model M` | 测量本机最优运行配置并写入校准结果；`calibrate spec` 可做任务化推测解码扫描；多卡可自动测切分比例 |
+| `bench --model M` | 通用速度测试；`--pp 512,4096` 测 prefill，`--tg 128` 测 decode，`--reps 3` 重复次数；`--json-out` 可输出 JSON 报告 |
+| `interface` | 交互式向导：选模型/模式/GPU/上下文，生成并执行命令 |
+| `stats` | 打印 `serve` 跨运行累计的请求/token 统计（`usage.json`） |
+| `update` | 已禁用（引擎随 Ai00-X 客户端分发更新，不访问 GitHub） |
+
+提示：
+
+- `--preset FILE` 可从 TOML 读取一组参数；命令行显式给出的参数优先。
+- `--router FILE` 的多模型配置中，每个 `[name]` section 可单独覆盖模型路径与参数，适合同时部署 MoE 主模型 + RWKV router。
+- 大多数模型相关命令都支持 `--gpu`（CUDA → Vulkan 回退）与 `--ctx N`、`--kv q8|f16` 等上下文选项。
 
 ## 关键参数
 
