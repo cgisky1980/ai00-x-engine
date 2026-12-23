@@ -12,7 +12,7 @@
 | **MoE 专家模型** | **Qwen4 35B-A3B**、**DeepSeek-V4.1-Flash-1214**、**GLM-5.3-Flash**、**Gemma 4 26B-A4B IT**、**MiniCPM5 15B-A2.5B** | 专家缓存、CPU/GPU 混合专家放置、固定专家预算、多卡专家缓存切分 |
 | **Qwen3.8 系列** | Qwen3.8-Flash-Next、Qwen3.8-27B | Qwen3.8-Flash-Next 之后的新款；混合/稠密架构 |
 | **其它支持的架构** | Qwen3 / Qwen3-MoE / Qwen3-VL、Gemma 4、GLM-5-next、DeepSeek-V4.1、GigaChat 4、Hy4-flash、Inkling 2、Kolibri 1.1、NemoChonk Nano、Raon-1 mini、Muse Glimmer、Kazet 等 | 具体见 `src/config.rs` 的 `OWN_ARCHS` 与各模型模块 |
-| **语音** | **Qwen3-ASR 0.6B / 1.7B**（Q8_0 / BF16 + mmproj）、**Qwen3-TTS**（`qwen3_tts_talker.gguf` / `qwen3_tts_predictor.gguf` / `qwen3_assets.gguf`，默认 `q4_k_m`） | `asr` / `tts` 子命令 |
+| **语音** | **Qwen3-ASR 0.6B**（Q8_0 + mmproj）、**Qwen3-TTS 1.7B**（`qwen3_tts_talker.Q4_K_M.gguf` / `qwen3_tts_predictor.Q4_K_M.gguf` / `qwen3_assets.Q4_K_M.gguf` + shared mtmd / tokenizer / 952 音色） | `asr` / `tts` 子命令 |
 | **嵌入 / 多模态** | EmbeddingGemma 2 + Gemma4V（`embed`），视觉模型 + `--mmproj` | `/v1/embeddings`、视觉对话 |
 
 通用要求：
@@ -44,10 +44,12 @@
 | 4 | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | ✅ | 24 GB / 32 GB（16 GB 可运行） | MoE、Gemma 4、通用 |
 | 5 | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | ✅ | 12 GB / 16 GB | MoE、官方、轻量高吞吐 |
 | 6 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | — | 48 GB / 128 GB（24 GB + 专家卸载） | 旗舰、Agent、长上下文 |
-| 7 | Qwen3.8 27B | `unsloth/Qwen3.8-27B-GGUF` | `UD-Q4_K_M` | — | 24 GB / 32 GB | Qwen3.8、质量优先、通用 |
+| 7 | Qwen3.8 27B | `cgisky/ai00-x-gguf`（`llm/Qwen3.8-27B/`） | `UD-Q4_K_M` | — | 24 GB / 32 GB | Qwen3.8、官方、自有量化库、通用 |
 | 8 | RWKV-7 World v3 2.9B | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | — | 4 GB / 8 GB（CPU 也可） | RWKV-7、角色扮演、中文 |
 | 9 | RWKV-7 0.1B G1 | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | — | 1 GB / 2 GB | RWKV-7、超轻量、路由/情绪 |
 
+> 官方自有模型仓库 **`cgisky/ai00-x-gguf`**（量化标记 **Ai00-X**）：按模型分目录、量化文件同目录以文件名区分、共用资源集中在模型目录的 `shared/`，收录 Qwen3.8 27B、Qwen3-ASR 0.6B、Qwen3-TTS 1.7B 与 952 音色库。
+>
 > 推荐配置为包含模型权重 + 常规 KV 缓存的推荐值；MoE 模型可配合 CPU/GPU 专家卸载在更小显存运行，表中显存已考虑该场景，备注给出全量 GPU 建议。Console 模型库卡片会直接显示每项的推荐显存/内存。文件大小据对应 Hugging Face 仓库推荐量化实际分片统计（Qwen4 UD-Q4_K_M ≈ 32.8 GiB、Gemma 4 UD-Q4_K_M ≈ 16 GiB、MiniCPM5 Q4_K_M ≈ 8.7 GiB、Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB、GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB、Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB、DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB、RWKV 2.9B ≈ 1.8 GiB / 0.1B ≈ 126 MiB）。
 
 条目字段：
@@ -104,14 +106,18 @@
 
 ## 6. 语音模型库（ASR / TTS，Ai00-X 官方语音库）
 
-Console「模型管理 → 语音模型」单独管理 **Ai00-X 官方语音库**（Hugging Face `cgisky/ai00-x`，ModelScope `cgisky/Ai00-X` 同步，目录定义在 [`library/audio.json`](../../library/audio.json)），只收录自家验证过的语音模型与官方预置音色，一键安装后自动出现在 ASR / TTS 演示页：
+Console「模型管理 → 语音模型」单独管理 **Ai00-X 官方语音库**（Hugging Face 官方仓库 `cgisky/ai00-x-gguf`，量化标记 **Ai00-X**，目录定义在 [`library/audio.json`](../../library/audio.json)），只收录自家验证过的语音模型与官方预置音色，一键安装后自动出现在 ASR / TTS 演示页：
 
 | # | 模型 | 类型 | 量化 | 推荐显存 / 内存 | 安装内容 |
 |---:|---|---|---|---|---|
-| 1 | **Qwen3-ASR 0.6B** | ASR | `Q8_0` | 2 GB / 4 GB | `Qwen3-ASR-0.6B-Q8_0.gguf` + `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf`（约 1.02 GB） |
-| 2 | **Qwen3-TTS 1.7B** | TTS | `Q4_K_M` | 4 GB / 8 GB | `qwen3_tts_talker.gguf`、`qwen3_tts_predictor.gguf`、`qwen3_assets.gguf`、`mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf`、`tokenizer.json` 与 **9 个官方预置音色**（aiden、ryan、vivian、serena、sohee、ono_anna、eric、dylan、uncle_fu，共约 1.87 GB） |
+| 1 | **Qwen3-ASR 0.6B** | ASR | `Q8_0` | 2 GB / 4 GB | `asr/Qwen3-ASR-0.6B/Qwen3-ASR-0.6B-Q8_0.gguf` + `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf`（约 1.02 GB） |
+| 2 | **Qwen3-TTS 1.7B** | TTS | `Q4_K_M` | 4 GB / 8 GB | `qwen3_tts_talker/predictor/assets.Q4_K_M.gguf` + `shared/mtmd` 解码器 + `shared/tokenizer/tokenizer.json` + `shared/preset_speakers.zip`（**952 个精选音色**，约 15.2 MB 压缩包，解压为 `preset_speakers/<9 类>/`，共约 1.76 GB） |
 
-- 安装位置：`模型目录/audio/asr/qwen3-asr-0.6b-q8/` 与 `模型目录/audio/tts/qwen3-tts-1.7b-q4km/`，布局与 `ai00-engine asr` / `ai00-engine tts --quant q4_k_m` 直接兼容；支持断点续传（`.part`）与取消。
+**官方仓库目录**（`cgisky/ai00-x-gguf`，按模型分目录、量化同目录以文件名区分、共用资源放模型目录的 `shared/`）：
+- `asr/Qwen3-ASR-0.6B/`、`tts/Qwen3-TTS-1.7B/`（量化文件）+ `tts/Qwen3-TTS-1.7B/shared/`（`mtmd/`、`tokenizer/`、`preset_speakers.zip`、`preset_speakers.index.json`）、`llm/Qwen3.8-27B/`。
+- 音色库 952 个（`dialect` 22 / `female_child` 99 / `female_youth` 191 / `female_mid` 68 / `female_old` 12 / `male_child` 8 / `male_youth` 127 / `male_mid` 397 / `male_old` 28），默认音色 `female_youth/0024`；每个音色 JSON 含 `name / gender / age / dialect / description / ref_text / audio_codes / speaker_embedding(2048)`。
+
+- 安装位置：`模型目录/audio/asr/Qwen3-ASR-0.6B/` 与 `模型目录/audio/tts/Qwen3-TTS-1.7B/`；TTS 安装后量化文件平铺（`qwen3_tts_talker.Q4_K_M.gguf` 等），`shared/` 中的 `mtmd/`、`tokenizer/`、`preset_speakers/` 映射到模型目录根下，布局与 `ai00-engine asr` / `ai00-engine tts --quant q4_k_m` 直接兼容；音色 zip 下载后自动解压并清理压缩包；支持断点续传（`.part`）与取消。
 - 语音演示页一键「启动服务 / 停止服务」：console 用当前可执行文件拉起 `ai00-engine asr` / `tts` 子进程（默认端口 8091 / 8092），也可手动启动后用环境变量 `AI00_ASR_URL` / `AI00_TTS_URL` 指向任意地址；`AI00_ASR_MODEL_DIR` / `AI00_TTS_MODEL_DIR` 可覆盖模型目录（使用外部已有模型目录时不会提供在线删除）。
-- TTS 演示页的音色列表直接读取已安装 TTS 模型目录的 `preset_speakers/*.json`（同时兼容官方 `spk_id/spk_emb` 与桌面端 `ref_text/audio_codes/speaker_embedding` 两种格式），官方音色排在前面。
+- TTS 演示页的音色列表直接读取已安装 TTS 模型目录的 `preset_speakers/**.json`（共 952 个，按 9 类分组 + 搜索，支持官方 `spk_id/spk_emb` 与桌面端 `ref_text/audio_codes/speaker_embedding` 两种格式）。
 - 相关接口：`GET /api/audio/library`、`POST /api/audio/install`、`POST /api/audio/delete`、`GET /api/audio/status`、`POST /api/audio/start`、`POST /api/audio/stop`、`GET /api/audio/voices`、`POST /api/audio/asr`、`POST /api/audio/tts`，详见 [API.md](API.md)。

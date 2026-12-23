@@ -805,7 +805,8 @@ a { color: inherit; text-decoration: none; }
             </div>
             <div class="field"><label for="ttsText">合成文本</label><textarea class="textarea" id="ttsText" rows="4">你好，欢迎使用 Ai00-X Engine 语音合成演示。</textarea></div>
             <div class="row">
-              <div class="field grow"><label for="ttsVoice">预置音色（Ai00-X 官方语音库）</label><select class="select" id="ttsVoice"></select></div>
+              <div class="field grow"><label for="ttsVoice">预置音色（Ai00-X 官方语音库 · 952 个精选音色）</label><select class="select" id="ttsVoice"></select></div>
+              <div class="field" style="max-width:170px"><label for="ttsVoiceSearch">搜索音色</label><input class="input" id="ttsVoiceSearch" placeholder="名称 / 描述 / 方言" autocomplete="off" spellcheck="false"></div>
               <div class="field" style="max-width:118px"><label for="ttsTemp">temperature</label><input class="input" id="ttsTemp" type="number" min="0" max="2" step="0.05" value="0.7"></div>
             </div>
             <div class="field"><label for="ttsInstruct">语气 / 风格指令（可选）</label><input class="input" id="ttsInstruct" placeholder="例如：温柔、轻快、新闻播报语气" autocomplete="off"></div>
@@ -925,7 +926,7 @@ const PAGE_META = {
 };
 const state = {
   eng: null, md: null, stats: null, library: null, page: 'overview', mtab: 'library', busy: false, loaded: '', messages: [],
-  libProvider: '全部', libQuery: '', modelQuery: '', audioLib: null, audioStatus: null, voices: null, voicesMeta: null,
+  libProvider: '全部', libQuery: '', modelQuery: '', audioLib: null, audioStatus: null, voices: null, voicesMeta: null, voiceQuery: '',
   doc: 'readme', docCache: {}, asrRecording: false, asrRecorder: null, asrChunks: [],
 };
 
@@ -964,6 +965,8 @@ const EN = {
   '停止录音': 'Stop recording', '正在录音…': 'Recording…', '识别结果将显示在这里…': 'The transcript will appear here…',
   '预置音色': 'Preset voices', '文本转语音': 'Text to speech', '合成文本': 'Text',
   '预置音色（Ai00-X 官方语音库）': 'Preset voice (Ai00-X official library)',
+  '预置音色（Ai00-X 官方语音库 · 952 个精选音色）': 'Preset voice (Ai00-X official library · 952 curated voices)',
+  '搜索音色': 'Search voices', '名称 / 描述 / 方言': 'name / description / dialect',
   '语气 / 风格指令（可选）': 'Style / tone instruction (optional)', '合成并播放': 'Synthesize & play',
   '下载 WAV': 'Download WAV', 'GPU': 'GPU', '说明': 'Notes', '复制命令': 'Copy command',
   '项目总览': 'Overview', '使用文档': 'Usage', '模型与模型库': 'Models & Library', 'HTTP API': 'HTTP API',
@@ -1001,6 +1004,7 @@ const EN_ATTR = {
   '输入测试提示词，Enter 发送，Shift+Enter 换行…': 'Type a test prompt; Enter to send, Shift+Enter for a new line…',
   'C:\\models\\rwkv7.gguf': 'C:\\models\\rwkv7.gguf',
   'unsloth/Qwen4-35B-A3B-GGUF': 'unsloth/Qwen4-35B-A3B-GGUF',
+  '名称 / 描述 / 方言': 'name / description / dialect',
 };
 const textZh = new WeakMap();
 let localizingNow = false;
@@ -1306,14 +1310,14 @@ function renderLibrary() {
       ${hwNote ? `<span class="hint">${esc(hwNote)}</span>` : ''}
     </div>` : '';
     return `<div class="lib-card ${e.custom ? 'custom' : ''}">
-      <div class="lib-card-top"><div class="left"><span class="badge">${esc(e.provider || 'GGUF')}</span>${e.moe ? '<span class="badge accent">MoE</span>' : ''}${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || 'Q4_K_M')}</span></div>${e.custom ? `<span class="badge">${T('自定义', 'Custom')}</span>` : ''}</div>
+      <div class="lib-card-top"><div class="left"><span class="badge ${String(e.repo || '').startsWith('cgisky/') ? 'accent' : ''}">${esc(e.provider || 'GGUF')}</span>${e.moe ? '<span class="badge accent">MoE</span>' : ''}${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || 'Q4_K_M')}</span></div>${e.custom ? `<span class="badge">${T('自定义', 'Custom')}</span>` : ''}</div>
       <h3>${esc(e.name || e.repo)}</h3>
       <div class="lib-repo">${esc(e.repo)}</div>
       <p class="lib-desc">${esc(desc)}</p>
       ${hw}
       <div class="lib-tags">${tags}</div>
       <div class="actions">
-        <button class="btn primary small" type="button" data-lib-lookup="${esc(e.repo)}" data-quant="${esc(e.quant || 'Q4_K_M')}">${T('查看 GGUF 文件', 'View GGUF files')}</button>
+        <button class="btn primary small" type="button" data-lib-lookup="${esc(e.repo)}" data-quant="${esc(e.quant || 'Q4_K_M')}" data-lib-prefix="${esc(e.path_prefix || '')}">${T('查看 GGUF 文件', 'View GGUF files')}</button>
         <button class="btn small ghost" type="button" data-doc-open="models">${T('模型说明', 'Docs')}</button>
         ${e.custom ? `<button class="btn small danger" type="button" data-lib-remove="${esc(e.repo)}">${T('移出自定义库', 'Remove from library')}</button>` : ''}
       </div>
@@ -1325,14 +1329,14 @@ function renderLibrary() {
   $('#dlEndpointHint').textContent = lib.hf_endpoint ? 'HF endpoint: ' + lib.hf_endpoint : '';
 }
 let dlTimer = 0, dlPrev = null, audioDlTimer = 0, audioDlPrev = null, audioDlLast = null;
-async function lookupRepo(repoInput, preferredQuant) {
+async function lookupRepo(repoInput, preferredQuant, prefix) {
   const repo = normalizeRepoInput(repoInput);
   if (!repo || !repo.includes('/')) { toast(T('请输入 Hugging Face 仓库（owner/name）或链接', 'Enter a Hugging Face repo (owner/name) or URL'), true); return; }
   const input = $('#dlRepo'); if (input) input.value = repo;
   const note = $('#dlNote'); note.className = 'hint'; note.textContent = T(`正在查询 ${repo} 的 GGUF 文件…`, `Listing GGUF files of ${repo}…`);
   const btn = $('#dlLookup'); btn.disabled = true;
   try {
-    const j = await api('/api/hf/files', { repo });
+    const j = await api('/api/hf/files', { repo, prefix: prefix || undefined });
     const files = Array.isArray(j.files) ? j.files.slice() : [];
     if (!files.length) {
       $('#dlFilesWrap').hidden = true;
@@ -1474,8 +1478,8 @@ function renderAudio() {
     </div>`;
   }).join('') : `<div class="lib-empty">${T('暂无语音模型。', 'No voice models yet.')}</div>`;
   $('#audioFoot').textContent = T(
-    `语音模型安装到模型目录下的 audio/ 目录，并会被自动识别用于 ASR / TTS 演示页；官方仓库 ${lib.repo || 'cgisky/ai00-x'}（HF / ModelScope 同步）。`,
-    `Voice models install under audio/ in the models folder and are picked up by the ASR / TTS demos; official repo ${lib.repo || 'cgisky/ai00-x'} (mirrored on HF / ModelScope).`);
+    `语音模型安装到模型目录下的 audio/ 目录，并会被自动识别用于 ASR / TTS 演示页；官方仓库 ${lib.repo || 'cgisky/ai00-x-gguf'}（Hugging Face，模型/量化分目录，952 个音色以 preset_speakers.zip 打包）。`,
+    `Voice models install under audio/ in the models folder and are picked up by the ASR / TTS demos; official repo ${lib.repo || 'cgisky/ai00-x-gguf'} (Hugging Face, per-model/quant folders, 952 voices packed as preset_speakers.zip).`);
   const list = $('#audioInstalledList'), sum = $('#audioInstalledSummary');
   if (list) {
     const ins = entries.filter(e => e.installed);
@@ -1592,29 +1596,63 @@ async function audioServiceAction(kind, action) {
 async function refreshAudioStatus() {
   try { state.audioStatus = await api('/api/audio/status'); renderAudioStatus(); await loadVoices(); } catch {}
 }
+const VOICE_GROUPS = [
+  ['dialect', '方言', 'Dialect'],
+  ['female_child', '女声 · 儿童', 'Female · Child'],
+  ['female_youth', '女声 · 青少年', 'Female · Youth'],
+  ['female_mid', '女声 · 中年', 'Female · Middle-aged'],
+  ['female_old', '女声 · 老年', 'Female · Older'],
+  ['male_child', '男声 · 儿童', 'Male · Child'],
+  ['male_youth', '男声 · 青少年', 'Male · Youth'],
+  ['male_mid', '男声 · 中年', 'Male · Middle-aged'],
+  ['male_old', '男声 · 老年', 'Male · Older'],
+];
+function voiceCategory(v) {
+  if (v.category) return v.category;
+  const id = String(v.id || '');
+  return id.includes('/') ? id.split('/')[0] : 'other';
+}
+function voiceGroupLabel(cat) {
+  const g = VOICE_GROUPS.find(x => x[0] === cat);
+  return g ? T(g[1], g[2]) : T('其他', 'Other');
+}
 function renderVoices() {
   const sel = $('#ttsVoice'); if (!sel) return;
-  const voices = state.voices?.voices || [];
+  const all = state.voices?.voices || [];
+  const q = String(state.voiceQuery || '').trim().toLowerCase();
+  const matches = !q ? all : all.filter(v => [v.id, v.name, v.description, v.dialect, v.ref_text, v.gender, v.age, voiceGroupLabel(voiceCategory(v))].join(' ').toLowerCase().includes(q));
   const prev = sel.value;
-  if (!voices.length) {
+  if (!all.length) {
     sel.innerHTML = `<option value="">${T('未找到预置音色（请先安装 TTS 模型）', 'No preset voices (install the TTS model first)')}</option>`;
     sel.disabled = true;
   } else {
     sel.disabled = false;
-    sel.innerHTML = voices.map(v => {
-      const meta = [v.description, v.official ? T('官方', 'Official') : '', v.gender || '', v.age || ''].filter(Boolean).join(' · ');
-      return `<option value="${esc(v.id)}">${esc(v.name)}${meta ? ' · ' + esc(meta) : ''}</option>`;
-    }).join('');
-    if (voices.some(v => v.id === prev)) sel.value = prev;
+    const groups = new Map();
+    for (const v of matches) { const c = voiceCategory(v); if (!groups.has(c)) groups.set(c, []); groups.get(c).push(v); }
+    const order = [...VOICE_GROUPS.map(x => x[0]), ...[...groups.keys()].filter(c => !VOICE_GROUPS.some(x => x[0] === c))];
+    const parts = [];
+    for (const c of order) {
+      const arr = groups.get(c);
+      if (!arr || !arr.length) continue;
+      parts.push(`<optgroup label="${esc(voiceGroupLabel(c))} · ${arr.length}">${arr.map(v => {
+        const meta = [v.description, v.dialect, v.official ? T('官方', 'Official') : ''].filter(Boolean).join(' · ');
+        return `<option value="${esc(v.id)}">${esc(v.name || v.id)}${meta ? ' — ' + esc(meta) : ''}</option>`;
+      }).join('')}</optgroup>`);
+    }
+    sel.innerHTML = parts.length ? parts.join('') : `<option value="">${T('没有匹配的音色', 'No matching voices')}</option>`;
+    if (matches.some(v => v.id === prev)) sel.value = prev;
+    else if (matches.some(v => v.id === 'female_youth/0024')) sel.value = 'female_youth/0024';
   }
   const vc = $('#ttsVoiceCount');
-  if (vc) vc.textContent = voices.length ? T(`${voices.length} 个预置音色`, `${voices.length} preset voices`) : '–';
+  if (vc) vc.textContent = all.length
+    ? T(`${all.length} 个预置音色${q ? `（匹配 ${matches.length}）` : ''}`, `${all.length} preset voices${q ? ` (${matches.length} match)` : ''}`)
+    : '–';
   updateVoiceDesc();
 }
 function updateVoiceDesc() {
   const sel = $('#ttsVoice'); const hint = $('#ttsVoiceDesc'); if (!sel || !hint) return;
   const v = (state.voices?.voices || []).find(x => x.id === sel.value);
-  hint.textContent = v ? [v.name, v.description, v.dialect, v.ref_text ? T('参考音频文本：', 'Reference text: ') + v.ref_text.slice(0, 80) : ''].filter(Boolean).join(' · ') : '';
+  hint.textContent = v ? [voiceGroupLabel(voiceCategory(v)), v.name, v.description, v.dialect, v.ref_text ? T('参考音频文本：', 'Reference text: ') + v.ref_text.slice(0, 80) : ''].filter(Boolean).join(' · ') : '';
 }
 async function loadVoices() {
   try { state.voices = await api('/api/audio/voices'); renderVoices(); renderAudioStatus(); } catch {}
@@ -2085,7 +2123,7 @@ document.addEventListener('click', e => {
   if (prov) { state.libProvider = prov.dataset.provider; renderLibrary(); return; }
   const libLook = e.target.closest('[data-lib-lookup]');
   if (libLook) {
-    lookupRepo(libLook.dataset.libLookup, libLook.dataset.quant || '');
+    lookupRepo(libLook.dataset.libLookup, libLook.dataset.quant || '', libLook.dataset.libPrefix || '');
     const box = $('#dlRepo'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
     return;
   }
@@ -2120,6 +2158,7 @@ $('#ttsRefresh').onclick = refreshAudioStatus;
 $('#ttsGoModels').onclick = () => { setModelTab('audio'); go('models'); };
 $('#ttsSpeak').onclick = runTts;
 $('#ttsVoice').addEventListener('change', updateVoiceDesc);
+$('#ttsVoiceSearch').addEventListener('input', e => { state.voiceQuery = e.target.value; renderVoices(); });
 $('#themeBtn').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 $('#refreshBtn').onclick = refresh;
 $('#ovGoModels').onclick = () => go('models');

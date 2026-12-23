@@ -65,7 +65,7 @@
 
 - **OpenAI 兼容 API**：`POST /v1/chat/completions`（流式/非流式）、`GET /v1/models`、`POST /v1/messages`（Anthropic 形状），支持 `temperature / top_k / top_p / seed`、API Key、MCP 工具调用、前缀缓存（扩展对话只 prefill 新增部分）、`--parallel` 并发槽位、`--router` 多模型路由。
 - **Web Console**（`/`）：暗/浅主题、**中 / English 双语切换（i18n）**的现代化控制台 —— 概览（模型/资源/最近吞吐）、模型管理（**模型库**、**语音模型**、**已下载管理**、按路径加载，每个模型显示推荐显存 / 内存）、**语音识别 ASR 演示页**（上传/录音 → 转写）、**语音合成 TTS 演示页**（官方预置音色、语气指令、试听与导出 WAV）、对话测试（真实调用 `/v1/chat/completions`）、RWKV 实验室、**说明文档页**（内嵌中文/英文 README / USAGE / MODELS / API）、系统与连接。
-- **Ai00-X 官方语音库（ASR / TTS）**：Console「模型管理 → 语音模型」一键安装并管理自家语音模型（[`library/audio.json`](../../library/audio.json)，托管于 `cgisky/ai00-x`，ModelScope `cgisky/Ai00-X` 同步）：Qwen3-ASR 0.6B Q8_0（约 1.02 GB）与 Qwen3-TTS 1.7B Q4_K_M（约 1.87 GB，含 talker / predictor / assets / mtmd 解码器 / tokenizer 与 **9 个官方预置音色**）；安装后在演示页一键启动/停止本机语音服务、生成字幕/音频并导出 WAV。
+- **Ai00-X 官方语音库（ASR / TTS）**：Console「模型管理 → 语音模型」一键安装并管理自家语音模型（[`library/audio.json`](../../library/audio.json)，托管于官方仓库 `cgisky/ai00-x-gguf`）：Qwen3-ASR 0.6B Q8_0（约 1.02 GB）与 Qwen3-TTS 1.7B Q4_K_M（约 1.76 GB，含 talker / predictor / assets / shared mtmd 解码器 / tokenizer 与打包为 `preset_speakers.zip` 的 **952 个精选预置音色**）；安装后在演示页一键启动/停止本机语音服务、生成字幕/音频并导出 WAV。
 - **GGUF 模型库与下载**：
   - 内置 [library/gguf.json](../../library/gguf.json) 精选目录，**MoE 模型优先**；支持搜索、按来源 / MoE 筛选、推荐量化（`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`）优先排序。
   - 输入 Hugging Face `owner/name` 或链接即可查询 `.gguf` 文件并下载，显示进度 / 大小 / 速度，可取消，分片模型自动整组下载；支持 `HF_ENDPOINT` 镜像（例如 `https://hf-mirror.com`）。
@@ -153,7 +153,7 @@ ai00-engine --help
 
 - Console「模型管理」分为 **模型库**、**语音模型** 与 **已下载管理** 三个标签；中文 / English 界面可随时切换（i18n）。
 - **模型库**（[`library/gguf.json`](../../library/gguf.json)）：MoE 模型优先置前，其后为 Qwen3.8-Flash-Next 及之后的新款与 RWKV-7；支持搜索、按来源 / MoE 筛选与推荐量化优先排序；每张卡片显示 **推荐显存 / 内存** 与硬件备注。
-- **语音模型**（[`library/audio.json`](../../library/audio.json)）：Ai00-X 官方语音库（`cgisky/ai00-x`），管理 Qwen3-ASR / Qwen3-TTS 与官方预置音色，支持下载进度/取消、重新安装与删除；安装后可在 ASR / TTS 演示页直接使用。
+- **语音模型**（[`library/audio.json`](../../library/audio.json)）：Ai00-X 官方语音库（`cgisky/ai00-x-gguf`），管理 Qwen3-ASR / Qwen3-TTS 与 952 个精选音色（zip 打包），支持下载进度/取消、重新安装与删除；安装后可在 ASR / TTS 演示页直接使用。
 - **下载模型**：输入 Hugging Face `owner/name` 或链接查询并下载；分片模型自动整组下载；国内网络可启动前设置 `HF_ENDPOINT=https://hf-mirror.com`。
 - **已下载管理**：展示模型目录、数量与总大小，支持搜索、加载/卸载、按路径加载与删除（`POST /api/models/delete`）。
 - **维护自己的 GGUF 库**：内置目录在 `library/gguf.json`（`id / name / repo / provider / family / params / quant / moe / tags / description`）；“收藏到模型库”的自定义仓库保存在模型目录 `ai00-library.json`。

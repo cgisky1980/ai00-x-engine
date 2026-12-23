@@ -6876,11 +6876,18 @@ fn audio_dir_for(base: &Path, entry: &serde_json::Value) -> PathBuf {
     let rel = entry["install_dir"].as_str().unwrap_or("audio/asr");
     safe_rel_join(base, rel).unwrap_or_else(|| base.join("audio").join(kind))
 }
-/// Destination of one repo file in an audio entry: under the entry dir with `source_prefix` stripped.
-fn audio_file_dest(dir: &Path, entry: &serde_json::Value, path: &str) -> Option<PathBuf> {
+/// Destination of one repo file in an audio entry: its explicit `dest` when present (shared assets mapped into the
+/// model folder), else the repo path with `source_prefix` stripped.
+fn audio_file_dest(dir: &Path, entry: &serde_json::Value, file: &serde_json::Value) -> Option<PathBuf> {
+    if let Some(dest) = file["dest"].as_str() { return safe_rel_join(dir, dest); }
+    let path = file["path"].as_str()?;
     let prefix = entry["source_prefix"].as_str().unwrap_or("");
     let rel = path.strip_prefix(prefix).unwrap_or(path);
     safe_rel_join(dir, rel)
+}
+/// A downloaded archive is installed once its marker file exists (the zip itself is removed after extraction).
+fn audio_archive_done(dir: &Path, f: &serde_json::Value) -> bool {
+    f["marker"].as_str().and_then(|m| safe_rel_join(dir, m)).is_some_and(|m| std::fs::metadata(m).is_ok_and(|x| x.is_file() && x.len() > 0))
 }
 /// (all files present with the expected sizes, bytes present) for an audio library entry.
 fn audio_present(dir: &Path, entry: &serde_json::Value) -> (bool, u64) {
@@ -6893,9 +6900,12 @@ fn audio_present(dir: &Path, entry: &serde_json::Value) -> (bool, u64) {
     let mut present = 0u64;
     let mut all = !files.is_empty();
     for f in &files {
-        let path = f["path"].as_str().unwrap_or_default();
         let size = f["size"].as_u64().unwrap_or(0);
-        let Some(dest) = audio_file_dest(dir, entry, path) else { all = false; continue };
+        if f["archive"] == true {
+            if audio_archive_done(dir, f) { present += size; } else { all = false; }
+            continue;
+        }
+        let Some(dest) = audio_file_dest(dir, entry, f) else { all = false; continue };
         match std::fs::metadata(&dest) {
             Ok(m) if size == 0 || m.len() == size => present += m.len(),
             Ok(m) => { present += m.len().min(size); all = false; }
@@ -6936,23 +6946,25 @@ fn proxy_post(url: &str, content_type: &str, body: &[u8]) -> Result<(u16, String
 }
 /// Voice metadata of the preset speaker JSON files under an installed TTS model dir.
 fn audio_voices(dir: &Path) -> Vec<serde_json::Value> {
+    const CURATED: [&str; 9] = ["dialect", "female_child", "female_youth", "female_mid", "female_old", "male_child", "male_youth", "male_mid", "male_old"];
     let base = dir.join("preset_speakers");
     let mut out: Vec<serde_json::Value> = Vec::new();
     fn walk(base: &Path, d: &Path, depth: usize, out: &mut Vec<serde_json::Value>) {
-        if depth > 3 || out.len() >= 400 { return; }
+        if depth > 3 || out.len() >= 1200 { return; }
         let Ok(rd) = std::fs::read_dir(d) else { return };
         for p in rd.flatten().map(|e| e.path()) {
             if p.is_dir() { walk(base, &p, depth + 1, out); continue; }
             if p.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("json")) { continue; }
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if stem == "index" { continue; }
+            if stem == "index" || stem == "voices-index" { continue; }
             let rel = p.strip_prefix(base).unwrap_or(&p).with_extension("");
             let id = rel.to_string_lossy().replace('\\', "/");
+            let category = id.split('/').next().unwrap_or("").to_string();
             let Some(v) = std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else { continue };
             let name = v["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(stem).to_string();
-            let official = !id.contains('/');
+            let official = !id.contains('/') || CURATED.contains(&category.as_str());
             let mut item = json!({
-                "id": id, "name": name,
+                "id": id, "name": name, "category": category,
                 "description": v["description"].as_str().unwrap_or(""),
                 "ref_text": v["ref_text"].as_str().unwrap_or(""),
                 "official": official
@@ -6961,14 +6973,18 @@ fn audio_voices(dir: &Path) -> Vec<serde_json::Value> {
                 if let Some(x) = v.get(k) && !x.is_null() { item[k] = x.clone(); }
             }
             out.push(item);
-            if out.len() >= 400 { return; }
+            if out.len() >= 1200 { return; }
         }
     }
     walk(&base, &base, 0, &mut out);
+    let rank = |v: &serde_json::Value| -> usize {
+        let c = v["category"].as_str().unwrap_or("");
+        CURATED.iter().position(|x| *x == c).unwrap_or(99)
+    };
     out.sort_by(|a, b| {
         let oa = a["official"].as_bool().unwrap_or(false);
         let ob = b["official"].as_bool().unwrap_or(false);
-        ob.cmp(&oa).then_with(|| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")))
+        ob.cmp(&oa).then_with(|| rank(a).cmp(&rank(b))).then_with(|| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")))
     });
     out
 }
@@ -7008,6 +7024,24 @@ fn dir_size(p: &Path) -> u64 {
         }
     }
     total
+}
+/// Safely extracts a zip archive into `dest_dir` (only normal relative entries; existing files are overwritten).
+fn extract_zip(zip_path: &Path, dest_dir: &Path) -> anyhow::Result<()> {
+    let file = std::fs::File::open(zip_path).with_context(|| format!("open {}", zip_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file).with_context(|| format!("read zip {}", zip_path.display()))?;
+    std::fs::create_dir_all(dest_dir)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).with_context(|| format!("zip entry {i}"))?;
+        let name = entry.name().replace('\\', "/");
+        let Some(rel) = safe_rel_join(dest_dir, &name) else {
+            anyhow::bail!("unsafe zip entry path: {name}");
+        };
+        if name.ends_with('/') { std::fs::create_dir_all(&rel)?; continue; }
+        if let Some(parent) = rel.parent() { std::fs::create_dir_all(parent)?; }
+        let mut out = std::fs::File::create(&rel).with_context(|| format!("create {}", rel.display()))?;
+        std::io::copy(&mut entry, &mut out).with_context(|| format!("extract {name}"))?;
+    }
+    Ok(())
 }
 fn audio_status_one(s: &Serving, kind: &str) -> serde_json::Value {
     let url = audio_url(kind);
@@ -7365,7 +7399,7 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
             let Some(entry) = audio_entry(id) else {
                 return send(&mut w, "404 Not Found", json!({"error": {"message": format!("no audio model {id:?}"), "type": "not_found_error"}}));
             };
-            let repo = entry["repo"].as_str().unwrap_or("cgisky/ai00-x").to_string();
+            let repo = entry["repo"].as_str().unwrap_or("cgisky/ai00-x-gguf").to_string();
             let dir = audio_dir_for(&s.dir, &entry);
             let files = entry["files"].as_array().cloned().unwrap_or_default();
             let total = entry["size"].as_u64().unwrap_or_else(|| files.iter().filter_map(|f| f["size"].as_u64()).sum());
@@ -7378,8 +7412,11 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
             }
             let first_missing = files.iter().find_map(|f| {
                 let p = f["path"].as_str()?;
+                if f["archive"] == true {
+                    return (!audio_archive_done(&dir, f)).then(|| p.to_string());
+                }
                 let sz = f["size"].as_u64().unwrap_or(0);
-                let dest = audio_file_dest(&dir, &entry, p)?;
+                let dest = audio_file_dest(&dir, &entry, f)?;
                 let ok = std::fs::metadata(&dest).is_ok_and(|m| sz == 0 || m.len() == sz);
                 (!ok).then(|| p.to_string())
             }).or_else(|| files.first().and_then(|f| f["path"].as_str()).map(String::from)).unwrap_or_default();
@@ -7396,10 +7433,43 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                 for f in files {
                     let Some(p) = f["path"].as_str() else { continue };
                     let size = f["size"].as_u64().unwrap_or(0);
-                    let Some(dest) = audio_file_dest(&dir_cl, &entry_cl, p) else {
+                    let Some(dest) = audio_file_dest(&dir_cl, &entry_cl, &f) else {
                         result = Err(anyhow::anyhow!("unsafe file path {p}"));
                         break;
                     };
+                    if f["archive"] == true {
+                        if audio_archive_done(&dir_cl, &f) {
+                            base += size;
+                            let mut g = dl.lock().unwrap();
+                            g.file = p.to_string();
+                            g.done = base.min(g.total);
+                            continue;
+                        }
+                        if let Err(e) = hf::download_to(&repo_cl, p, &dest, size, &dl, base, total) {
+                            result = Err(e);
+                            break;
+                        }
+                        let extract_to = f["extract_to"].as_str().unwrap_or(".");
+                        let target_dir = if extract_to == "." {
+                            dir_cl.clone()
+                        } else {
+                            match safe_rel_join(&dir_cl, extract_to) {
+                                Some(d) => d,
+                                None => { result = Err(anyhow::anyhow!("unsafe extract_to {extract_to}")); break; }
+                            }
+                        };
+                        if let Err(e) = extract_zip(&dest, &target_dir) {
+                            result = Err(e);
+                            break;
+                        }
+                        // The archive is kept only until extraction succeeds, then removed to save disk space.
+                        let _ = std::fs::remove_file(&dest);
+                        base += size;
+                        let mut g = dl.lock().unwrap();
+                        g.file = p.to_string();
+                        g.done = base.min(g.total);
+                        continue;
+                    }
                     if let Ok(m) = std::fs::metadata(&dest) {
                         if size == 0 || m.len() == size {
                             base += m.len();
@@ -7557,8 +7627,11 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
             }
         }
         ("POST", "/api/hf/files") => {
-            let repo = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["repo"].as_str().map(String::from)).unwrap_or_default();
-            match hf::list_for_web(&repo) {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let repo = v["repo"].as_str().unwrap_or_default();
+            let prefix = v["prefix"].as_str().unwrap_or_default();
+            let listed = if prefix.is_empty() { hf::list_for_web(repo) } else { hf::list_for_web_prefix(repo, prefix) };
+            match listed {
                 Ok(reply) => send(&mut w, "200 OK", reply),
                 Err(err) => send(&mut w, "502 Bad Gateway", json!({"error": {"message": format!("{err:#}"), "type": "server_error"}})),
             }

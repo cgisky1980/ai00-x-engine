@@ -77,6 +77,13 @@ pub fn list(repo: &str) -> anyhow::Result<Vec<(String, u64)>> { Ok(models(&files
 /// The chat page also needs to know why the file picker is empty.
 pub fn list_for_web(repo: &str) -> anyhow::Result<serde_json::Value> { Ok(crate::serve::hf_choices(&files(repo)?)) }
 
+/// [`list_for_web`] restricted to files under `prefix` (e.g. `llm/Qwen3.8-27B/` in the multi-model official repo).
+pub fn list_for_web_prefix(repo: &str, prefix: &str) -> anyhow::Result<serde_json::Value> {
+    let mut all = files(repo)?;
+    if !prefix.is_empty() { all.retain(|(f, _)| f.starts_with(prefix)); }
+    Ok(crate::serve::hf_choices(&all))
+}
+
 /// Downloads `file` of `repo` (with the other shards of a split model) into `dir/<owner>`, without the repo's
 /// folders, so the model list shows where it came from. A file already in `dir` itself (saved there before) stays.
 /// Each file goes through a `.part` file that a later attempt resumes. `p` tracks the bytes; `p.cancel` stops it.

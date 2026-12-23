@@ -169,13 +169,21 @@ fn find_quant_file(dir: &Path, quant: &str, name: &str) -> Result<PathBuf> {
         "q8_0" => "q8_0",
         _ => ql.as_str(),
     };
+    let qu = alias.to_ascii_uppercase();
+    let stem = name.strip_suffix(".gguf").unwrap_or(name);
     let cands = [
+        // Flat layout: all quants of one model share a folder and the quant is part of the file name.
+        dir.join(format!("{stem}.{qu}.gguf")),
+        dir.join(format!("{stem}.{alias}.gguf")),
+        dir.join(format!("{stem}-{alias}.gguf")),
+        dir.join(format!("{stem}-{qu}.gguf")),
+        // Legacy layout: one `gguf_<quant>` folder per quant.
         dir.join(format!("gguf_{alias}")).join(name),
         dir.join(format!("gguf_{}", alias.to_uppercase())).join(name),
         dir.join("gguf").join(name),
         dir.join(name),
     ];
-    cands.iter().find(|p| p.is_file()).cloned().with_context(|| format!("TTS model file {name} not found under {}", dir.display()))
+    cands.iter().find(|p| p.is_file()).cloned().with_context(|| format!("TTS model file {name} (quant {quant}) not found under {}", dir.display()))
 }
 
 fn find_mmproj(dir: &Path) -> Result<PathBuf> {

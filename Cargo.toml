@@ -46,6 +46,8 @@ socket2 = { version = "0.6", features = ["all"] }
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "macros", "loop_controls", "adjacent_loop_items", "preserve_order"] }
 minijinja-contrib = { version = "3.1", default-features = false, features = ["pycompat"] }
 indexmap = "2"
+# Extracts the curated TTS preset voice archive (preset_speakers.zip) downloaded with the voice model.
+zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
 
 [profile.release]
 opt-level = 3

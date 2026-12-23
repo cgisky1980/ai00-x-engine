@@ -1,72 +1,116 @@
 {
   "updated": "2026-12-23",
   "title": "Ai00-X 语音模型库",
-  "description": "Ai00-X 官方语音库（Hugging Face: cgisky/ai00-x · ModelScope: cgisky/Ai00-X）：内置 Qwen3-ASR 语音识别与 Qwen3-TTS 语音合成模型及官方预置音色，一键安装后即可在 Console 语音演示页体验。",
-  "description_en": "Ai00-X official voice library (Hugging Face: cgisky/ai00-x · ModelScope: cgisky/Ai00-X): Qwen3-ASR speech recognition and Qwen3-TTS synthesis models with curated preset voices, one-click install and ready-to-try demos in the console.",
-  "repo": "cgisky/ai00-x",
+  "description": "Ai00-X 官方语音库（Hugging Face: cgisky/ai00-x-gguf）：内置 Qwen3-ASR 语音识别与 Qwen3-TTS 语音合成模型及 952 个精选预置音色，一键安装后即可在 Console 语音演示页体验。",
+  "description_en": "Ai00-X official voice library (Hugging Face: cgisky/ai00-x-gguf): Qwen3-ASR speech recognition and Qwen3-TTS synthesis models with 952 curated preset voices, one-click install and ready-to-try demos in the console.",
+  "repo": "cgisky/ai00-x-gguf",
   "entries": [
     {
       "id": "qwen3-asr-0.6b-q8",
       "kind": "asr",
       "name": "Qwen3-ASR 0.6B",
-      "repo": "cgisky/ai00-x",
+      "repo": "cgisky/ai00-x-gguf",
       "provider": "Ai00-X 官方语音库",
       "provider_en": "Ai00-X Official Voice Library",
       "family": "Qwen3-ASR",
       "params": "0.6B",
       "quant": "Q8_0",
-      "tags": ["ASR", "语音识别", "多语言", "官方"],
-      "tags_en": ["ASR", "Speech Recognition", "Multilingual", "Official"],
+      "tags": [
+        "ASR",
+        "语音识别",
+        "多语言",
+        "官方"
+      ],
+      "tags_en": [
+        "ASR",
+        "Speech Recognition",
+        "Multilingual",
+        "Official"
+      ],
       "description": "Qwen3-ASR 0.6B 语音识别模型（Q8_0）与配套 mmproj 音频编码器，支持中/英/日/韩等多语言识别；安装后一键启动 ASR 演示页即可上传或录制音频转写。",
       "description_en": "Qwen3-ASR 0.6B speech recognition model (Q8_0) with its mmproj audio encoder, covering Chinese / English / Japanese / Korean and more; install and launch the ASR demo to transcribe uploaded or recorded audio.",
       "vram_gb": 2,
       "ram_gb": 4,
       "quant_arg": "",
-      "install_dir": "audio/asr/qwen3-asr-0.6b-q8",
-      "source_prefix": "asr/",
+      "install_dir": "audio/asr/Qwen3-ASR-0.6B",
+      "source_prefix": "asr/Qwen3-ASR-0.6B/",
       "size": 1019142080,
       "files": [
-        { "path": "asr/Qwen3-ASR-0.6B-Q8_0.gguf", "size": 804749536 },
-        { "path": "asr/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", "size": 214392544 }
+        {
+          "path": "asr/Qwen3-ASR-0.6B/Qwen3-ASR-0.6B-Q8_0.gguf",
+          "size": 804749536
+        },
+        {
+          "path": "asr/Qwen3-ASR-0.6B/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
+          "size": 214392544
+        }
       ]
     },
     {
       "id": "qwen3-tts-1.7b-q4km",
       "kind": "tts",
       "name": "Qwen3-TTS 1.7B",
-      "repo": "cgisky/ai00-x",
+      "repo": "cgisky/ai00-x-gguf",
       "provider": "Ai00-X 官方语音库",
       "provider_en": "Ai00-X Official Voice Library",
       "family": "Qwen3-TTS",
       "params": "1.7B",
       "quant": "Q4_K_M",
-      "tags": ["TTS", "语音合成", "9 个官方音色", "流式", "官方"],
-      "tags_en": ["TTS", "Speech Synthesis", "9 Official Voices", "Streaming", "Official"],
-      "description": "Qwen3-TTS 1.7B 语音合成模型（Q4_K_M）含 talker / predictor / assets、mtmd 解码器、tokenizer 与 9 个官方预置音色（aiden、ryan、vivian、serena 等），支持语气指令与流式合成；语音演示页可直接试听并导出 WAV。",
-      "description_en": "Qwen3-TTS 1.7B speech synthesis model (Q4_K_M) with talker / predictor / assets, mtmd decoder, tokenizer and 9 official preset voices (aiden, ryan, vivian, serena and more). Supports style instructions and streaming; try it and export WAV from the TTS demo.",
+      "tags": [
+        "TTS",
+        "语音合成",
+        "952 个精选音色",
+        "流式",
+        "官方"
+      ],
+      "tags_en": [
+        "TTS",
+        "Speech Synthesis",
+        "952 Curated Voices",
+        "Streaming",
+        "Official"
+      ],
+      "description": "Qwen3-TTS 1.7B 语音合成模型（Q4_K_M）含 talker / predictor / assets、shared 共用 mtmd 解码器与 tokenizer，以及打包为 preset_speakers.zip 的 952 个精选官方预置音色（按性别 / 年龄 / 方言分为 9 类，见仓库 shared/preset_speakers.index.json）；支持语气指令与流式合成；语音演示页可直接试听并导出 WAV。",
+      "description_en": "Qwen3-TTS 1.7B speech synthesis model (Q4_K_M) with talker / predictor / assets, shared mtmd decoder and tokenizer, plus 952 curated official preset voices packed as preset_speakers.zip (9 categories by gender / age / dialect; see shared/preset_speakers.index.json). Supports style instructions and streaming; try it and export WAV from the TTS demo.",
       "vram_gb": 4,
       "ram_gb": 8,
       "quant_arg": "q4_k_m",
-      "install_dir": "audio/tts/qwen3-tts-1.7b-q4km",
-      "source_prefix": "tts/",
-      "size": 1870648080,
+      "install_dir": "audio/tts/Qwen3-TTS-1.7B",
+      "source_prefix": "tts/Qwen3-TTS-1.7B/",
+      "size": 1885547444,
       "files": [
-        { "path": "tts/gguf_q4_k_m/qwen3_tts_talker.gguf", "size": 854988000 },
-        { "path": "tts/gguf_q4_k_m/qwen3_tts_predictor.gguf", "size": 151124320 },
-        { "path": "tts/gguf_q4_k_m/qwen3_assets.gguf", "size": 406374528 },
-        { "path": "tts/mtmd/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf", "size": 446422912 },
-        { "path": "tts/tokenizer/tokenizer.json", "size": 11423986 },
-        { "path": "tts/preset_speakers/index.json", "size": 829 },
-        { "path": "tts/preset_speakers/aiden.json", "size": 34801 },
-        { "path": "tts/preset_speakers/ryan.json", "size": 34802 },
-        { "path": "tts/preset_speakers/sohee.json", "size": 34804 },
-        { "path": "tts/preset_speakers/ono_anna.json", "size": 34838 },
-        { "path": "tts/preset_speakers/eric.json", "size": 34778 },
-        { "path": "tts/preset_speakers/dylan.json", "size": 34891 },
-        { "path": "tts/preset_speakers/vivian.json", "size": 34862 },
-        { "path": "tts/preset_speakers/serena.json", "size": 34911 },
-        { "path": "tts/preset_speakers/uncle_fu.json", "size": 34818 }
-      ]
+        {
+          "path": "tts/Qwen3-TTS-1.7B/qwen3_tts_talker.Q4_K_M.gguf",
+          "size": 854988000
+        },
+        {
+          "path": "tts/Qwen3-TTS-1.7B/qwen3_tts_predictor.Q4_K_M.gguf",
+          "size": 151124320
+        },
+        {
+          "path": "tts/Qwen3-TTS-1.7B/qwen3_assets.Q4_K_M.gguf",
+          "size": 406374528
+        },
+        {
+          "path": "tts/Qwen3-TTS-1.7B/shared/mtmd/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf",
+          "size": 446422912,
+          "dest": "mtmd/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf"
+        },
+        {
+          "path": "tts/Qwen3-TTS-1.7B/shared/tokenizer/tokenizer.json",
+          "size": 11423986,
+          "dest": "tokenizer/tokenizer.json"
+        },
+        {
+          "path": "tts/Qwen3-TTS-1.7B/shared/preset_speakers.zip",
+          "size": 15213698,
+          "dest": "preset_speakers.zip",
+          "archive": true,
+          "extract_to": ".",
+          "marker": "preset_speakers/index.json"
+        }
+      ],
+      "voices_count": 952
     }
   ]
 }

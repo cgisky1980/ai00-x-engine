@@ -143,7 +143,7 @@ OpenAI 形状的向量接口。`input` 可以是：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/hf/files` | 查询仓库 `.gguf` 文件：`{"repo": "owner/name"}`（支持完整链接 / `hf-mirror.com`）。响应含 `files: [{"file": "UD-Q4_K_M/xxx.gguf", "bytes": 123}]`，分片不完整时带 `incomplete` 标记；上游失败返回 502 |
+| POST | `/api/hf/files` | 查询仓库 `.gguf` 文件：`{"repo": "owner/name", "prefix"?: "llm/Qwen3.8-27B/"}`（可选 `prefix` 只列某子目录，用于多模型官方仓库；支持完整链接 / `hf-mirror.com`）。响应含 `files: [{"file": "llm/Qwen3.8-27B/Qwen3.8-27B-UD-Q4_K_M.gguf", "bytes": 1653...}]`，分片不完整时带 `incomplete` 标记；上游失败返回 502 |
 | POST | `/api/download` | 开始下载：`{"repo": "owner/name", "file": "文件名.gguf"}`。分片模型自动整组下载；已在下载返回 409；成功返回 202 与进度对象 |
 | GET | `/api/download` | 当前/最近一次下载进度：`{"repo","file","done","total","running","cancel","error"}` |
 | POST | `/api/download/cancel` | 请求取消当前下载；保留 `.part` 文件供续传，`cancel: true` |
@@ -155,14 +155,14 @@ OpenAI 形状的向量接口。`input` 可以是：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/audio/library` | Ai00-X 官方语音模型库（`library/audio.json`）：返回 `entries[]`（含 `kind=asr|tts`、`quant`、`files[]`、`size`、`vram_gb`、`ram_gb`、`install_dir`、`installed`、`present_bytes`、`model_dir`）与 `repo`、`hf_endpoint` |
-| POST | `/api/audio/install` | 安装语音模型：`{"id":"qwen3-tts-1.7b-q4km"}`。多文件从官方仓库 `cgisky/ai00-x` 依次下载到 `模型目录/<install_dir>`（保留 `gguf_q4_k_m/`、`mtmd/`、`tokenizer/`、`preset_speakers/` 布局）；返回 202 进度（`kind:"audio"`、`target`、`done`、`total`）；已安装返回 `already_installed:true`；已有下载任务返回 409；取消走 `POST /api/download/cancel`（保留 `.part` 续传） |
+| POST | `/api/audio/install` | 安装语音模型：`{"id":"qwen3-tts-1.7b-q4km"}`。从官方仓库 `cgisky/ai00-x-gguf` 多文件下载到 `模型目录/<install_dir>`（ASR → `audio/asr/Qwen3-ASR-0.6B`，TTS → `audio/tts/Qwen3-TTS-1.7B`；TTS 量化文件平铺，`shared/` 共用资产按 `dest` 映射为 `mtmd/`、`tokenizer/`、`preset_speakers/`）；`archive` 文件（`preset_speakers.zip`，952 音色）下载后自动解压并清理压缩包；返回 202 进度（`kind:"audio"`、`target`、`done`、`total`）；已安装返回 `already_installed:true`；已有下载任务返回 409；取消走 `POST /api/download/cancel`（保留 `.part` 续传） |
 | POST | `/api/audio/delete` | 删除已安装语音模型：`{"id":"..."}`；仅删除模型目录内条目目录（外部环境变量目录、运行中的服务返回 409）；返回 `{"ok":true,"removed","freed_bytes"}`，自动清理空父目录 |
 | GET | `/api/audio/status` | 返回 `{asr:{...}, tts:{...}}`：`url`、`up`（健康探测）、`managed`（console 启动的子进程）、`installed`、`model_dir`、`entry_id`、`name`、`quant` |
 | POST | `/api/audio/start` | 启动语音服务：`{"kind":"asr"|"tts", "gpu":true}`；由 console 用当前可执行文件拉起 `ai00-engine asr/tts`（默认端口 8091 / 8092），等待 `/health` 就绪（最长 240s），返回状态对象；未安装返回 400 |
 | POST | `/api/audio/stop` | 停止由 console 启动的语音服务：`{"kind":"asr"|"tts"}`，返回状态对象 |
-| GET | `/api/audio/voices` | 读取已安装 TTS 模型目录 `preset_speakers/**.json` 的音色元数据（`id`、`name`、`description`、`gender`、`age`、`dialect`、`ref_text`、`official`），`official` 排前，最多 400 条；`index.json` 跳过 |
+| GET | `/api/audio/voices` | 读取已安装 TTS 模型目录 `preset_speakers/**.json` 的音色元数据（`id`、`name`、`category`、`description`、`gender`、`age`、`dialect`、`ref_text`、`official`），按 9 个分类顺序排列，最多 1200 条（当前 952 个全量返回）；`index.json` 跳过 |
 | POST | `/api/audio/asr[?language=Chinese]` | ASR 演示代理：请求体为原始 16 kHz 单声道 f32le PCM（`Content-Type: application/octet-stream`，最大 64 MiB）；转发到 `AI00_ASR_URL`（默认 `http://127.0.0.1:8091`）的 `/v1/asr`，返回 `{"text":"...","elapsed_ms":N}`；服务不可用返回 503 |
-| POST | `/api/audio/tts` | TTS 演示代理：JSON `{"text":"...", "voice_id":"aiden"?, "instruct":"...", "temperature":0.7, ...}`；后端按 `voice_id` 加载预置音色（同时兼容官方 `spk_emb` 与桌面 `speaker_embedding` 格式），转发到 `AI00_TTS_URL`（默认 `http://127.0.0.1:8092`）的 `/v1/tts`；成功返回原始 24 kHz 单声道 f32le PCM（`X-Sample-Rate: 24000`、`X-Elapsed-Ms`），服务不可用返回 503 |
+| POST | `/api/audio/tts` | TTS 演示代理：JSON `{"text":"...", "voice_id":"female_youth/0024"?, "instruct":"...", "temperature":0.7, ...}`；后端按 `voice_id` 加载预置音色（默认首个音色，同时兼容官方 `spk_emb` 与桌面 `speaker_embedding` 格式），转发到 `AI00_TTS_URL`（默认 `http://127.0.0.1:8092`）的 `/v1/tts`；成功返回原始 24 kHz 单声道 f32le PCM（`X-Sample-Rate: 24000`、`X-Elapsed-Ms`），服务不可用返回 503 |
 
 语音服务地址/目录可用环境变量覆盖：`AI00_ASR_URL`、`AI00_TTS_URL`、`AI00_ASR_MODEL_DIR`、`AI00_TTS_MODEL_DIR`。
 
