@@ -344,6 +344,12 @@ a { color: inherit; text-decoration: none; }
 .dl-progress .dl-stats { font: 11.5px/1.5 var(--mono); color: var(--muted); margin-top: 7px; }
 .dl-progress .bar { margin-top: 9px; height: 8px; }
 .quant-pill { font: 600 10px/1 var(--mono); padding: 4px 6px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-line); }
+.seg-tabs { display: inline-flex; align-self: flex-start; padding: 4px; gap: 4px; border: 1px solid var(--line); background: var(--surface); border-radius: 14px; }
+.seg-tab { display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 550; transition: background .16s ease, color .16s ease, border-color .16s ease; }
+.seg-tab:hover { color: var(--ink); }
+.seg-tab.active { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-text); }
+.seg-tab .badge { padding: 3px 6px; font-size: 10px; }
+.mtab { display: flex; flex-direction: column; gap: 18px; }
 @media (max-width: 1100px) {
   .cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cols-hero { grid-template-columns: 1fr; }
@@ -521,70 +527,81 @@ a { color: inherit; text-decoration: none; }
       </section>
 
       <section class="page" data-page="models" hidden>
-        <article class="card">
-          <div class="card-head">
-            <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>模型库 <span class="badge accent" id="libCount">–</span></div>
-            <div class="lib-toolbar">
-              <input class="input lib-search" id="libSearch" placeholder="搜索模型 / 仓库 / 标签" autocomplete="off" spellcheck="false">
-              <button class="btn small" id="libRefresh" type="button">刷新模型库</button>
+        <div class="seg-tabs" role="tablist" aria-label="模型管理视图">
+          <button class="seg-tab active" data-mtab="library" type="button">模型库 <span class="badge" id="tabLibCount">–</span></button>
+          <button class="seg-tab" data-mtab="downloaded" type="button">已下载管理 <span class="badge" id="tabDlCount">–</span></button>
+        </div>
+        <div class="mtab" data-mtab="library">
+          <article class="card">
+            <div class="card-head">
+              <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>模型库 <span class="badge accent" id="libCount">–</span></div>
+              <div class="lib-toolbar">
+                <input class="input lib-search" id="libSearch" placeholder="搜索模型 / 仓库 / 标签" autocomplete="off" spellcheck="false">
+                <button class="btn small" id="libRefresh" type="button">刷新模型库</button>
+              </div>
             </div>
-          </div>
-          <p class="hint" id="libDesc">Ai00-X 维护的推荐 GGUF 模型目录，参考 Unsloth 的量化仓库整理。</p>
-          <div class="chip-row" id="libChips" style="margin-top:12px"></div>
-          <div class="lib-grid" id="libGrid" style="margin-top:14px"></div>
-          <p class="hint" id="libFoot" style="margin-top:12px"></p>
-        </article>
-        <article class="card">
-          <div class="card-head">
-            <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg></span>下载模型 / 加入自己的库</div>
-            <span class="card-sub" id="dlEndpointHint"></span>
-          </div>
-          <div class="row">
-            <div class="field grow"><label for="dlRepo">Hugging Face 仓库（owner/name 或链接）</label><input class="input mono" id="dlRepo" placeholder="unsloth/Qwen3.5-4B-GGUF" autocomplete="off" spellcheck="false"></div>
-            <button class="btn primary" id="dlLookup" type="button" style="margin-top:20px">查询 GGUF 文件</button>
-            <button class="btn" id="dlAddLib" type="button" style="margin-top:20px">收藏到模型库</button>
-          </div>
-          <p class="hint" id="dlNote" style="margin-top:10px">输入 Hugging Face 仓库并查询可下载的 GGUF 文件；服务端网络需能访问 Hugging Face，可用环境变量 <code>HF_ENDPOINT</code> 指定镜像（例如 <code>https://hf-mirror.com</code>）。</p>
-          <div class="dl-files" id="dlFilesWrap" hidden>
+            <p class="hint" id="libDesc">Ai00-X 维护的推荐 GGUF 模型目录，优先收录本引擎支持的 MoE 模型。</p>
+            <div class="chip-row" id="libChips" style="margin-top:12px"></div>
+            <div class="lib-grid" id="libGrid" style="margin-top:14px"></div>
+            <p class="hint" id="libFoot" style="margin-top:12px"></p>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg></span>下载模型 / 加入自己的库</div>
+              <span class="card-sub" id="dlEndpointHint"></span>
+            </div>
             <div class="row">
-              <div class="field grow"><label for="dlFile">选择 GGUF 文件（推荐量化优先靠前）</label><select class="select mono" id="dlFile"></select></div>
-              <button class="btn primary" id="dlStart" type="button" style="margin-top:20px">下载所选文件</button>
+              <div class="field grow"><label for="dlRepo">Hugging Face 仓库（owner/name 或链接）</label><input class="input mono" id="dlRepo" placeholder="unsloth/Qwen4-35B-A3B-GGUF" autocomplete="off" spellcheck="false"></div>
+              <button class="btn primary" id="dlLookup" type="button" style="margin-top:20px">查询 GGUF 文件</button>
+              <button class="btn" id="dlAddLib" type="button" style="margin-top:20px">收藏到模型库</button>
             </div>
-          </div>
-          <div class="dl-progress" id="dlProgress" hidden>
-            <div class="dl-top"><span class="dl-title" id="dlTitle">下载中</span><button class="btn small danger" id="dlCancel" type="button">取消下载</button></div>
-            <div class="bar"><i id="dlBar" style="width:0%"></i></div>
-            <div class="dl-stats" id="dlStats"></div>
-          </div>
-        </article>
-        <article class="card">
-          <div class="card-head">
-            <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-2"/><path d="M3 8h18"/></svg></span>模型目录</div>
-            <button class="btn small" id="modelsRefresh" type="button">刷新列表</button>
-          </div>
-          <dl class="kv">
-            <dt>目录路径</dt><dd class="mono" id="modelDir">–</dd>
-            <dt>可用模型</dt><dd id="modelCount">–</dd>
-          </dl>
-        </article>
-        <article class="card">
-          <div class="card-head">
-            <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg></span>本机模型</div>
-            <span class="card-sub">点击加载会切换当前模型</span>
-          </div>
-          <div class="model-list" id="modelList"></div>
-        </article>
-        <article class="card">
-          <div class="card-head">
-            <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></span>从路径加载</div>
-            <span class="card-sub">服务器本机上的 GGUF 完整路径</span>
-          </div>
-          <div class="row">
-            <div class="field grow"><label for="modelPathInput">GGUF 文件路径</label><input class="input mono" id="modelPathInput" placeholder="C:\models\model.gguf" autocomplete="off" spellcheck="false"></div>
-            <button class="btn primary" id="loadPathBtn" type="button" style="margin-top:20px">加载文件</button>
-          </div>
-          <p class="hint" style="margin-top:10px" id="modelsOptionsHint"></p>
-        </article>
+            <p class="hint" id="dlNote" style="margin-top:10px">输入 Hugging Face 仓库并查询可下载的 GGUF 文件；服务端网络需能访问 Hugging Face，可用环境变量 <code>HF_ENDPOINT</code> 指定镜像（例如 <code>https://hf-mirror.com</code>）。</p>
+            <div class="dl-files" id="dlFilesWrap" hidden>
+              <div class="row">
+                <div class="field grow"><label for="dlFile">选择 GGUF 文件（推荐量化优先靠前）</label><select class="select mono" id="dlFile"></select></div>
+                <button class="btn primary" id="dlStart" type="button" style="margin-top:20px">下载所选文件</button>
+              </div>
+            </div>
+            <div class="dl-progress" id="dlProgress" hidden>
+              <div class="dl-top"><span class="dl-title" id="dlTitle">下载中</span><button class="btn small danger" id="dlCancel" type="button">取消下载</button></div>
+              <div class="bar"><i id="dlBar" style="width:0%"></i></div>
+              <div class="dl-stats" id="dlStats"></div>
+            </div>
+          </article>
+        </div>
+        <div class="mtab" data-mtab="downloaded" hidden>
+          <article class="card">
+            <div class="card-head">
+              <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-2"/><path d="M3 8h18"/></svg></span>模型目录</div>
+              <button class="btn small" id="modelsRefresh" type="button">刷新列表</button>
+            </div>
+            <dl class="kv">
+              <dt>目录路径</dt><dd class="mono" id="modelDir">–</dd>
+              <dt>已下载模型</dt><dd id="modelCount">–</dd>
+            </dl>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg></span>已下载管理</div>
+              <div class="lib-toolbar">
+                <input class="input lib-search" id="modelSearch" placeholder="搜索已下载模型" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <p class="hint" id="modelSummary" style="margin-bottom:12px">加载/卸载模型，或删除已下载到模型目录的 GGUF 文件。</p>
+            <div class="model-list" id="modelList"></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></span>从路径加载</div>
+              <span class="card-sub">服务器本机上的 GGUF 完整路径</span>
+            </div>
+            <div class="row">
+              <div class="field grow"><label for="modelPathInput">GGUF 文件路径</label><input class="input mono" id="modelPathInput" placeholder="C:\models\model.gguf" autocomplete="off" spellcheck="false"></div>
+              <button class="btn primary" id="loadPathBtn" type="button" style="margin-top:20px">加载文件</button>
+            </div>
+            <p class="hint" style="margin-top:10px" id="modelsOptionsHint"></p>
+          </article>
+        </div>
       </section>
 
       <section class="page" data-page="playground" hidden>
@@ -694,7 +711,7 @@ const PAGE_META = {
   rwkv: ['RWKV LAB', 'RWKV 实验室', '生成 bench-rwkv / features / hidden 独立 CLI 测试命令'],
   connection: ['CONNECTION', '系统与连接', 'API 地址、密钥、端点与引擎进程信息'],
 };
-const state = { eng: null, md: null, stats: null, library: null, page: 'overview', busy: false, loaded: '', messages: [], libProvider: '全部', libQuery: '' };
+const state = { eng: null, md: null, stats: null, library: null, page: 'overview', mtab: 'library', busy: false, loaded: '', messages: [], libProvider: '全部', libQuery: '', modelQuery: '' };
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = n => Number(n || 0).toLocaleString('en-US');
@@ -784,6 +801,8 @@ function renderOffline(e) {
   $('#ovBadges').innerHTML = '<span class="badge">offline</span>';
   $('#ovUnloadBtn').disabled = true;
   $('#modelList').innerHTML = '<div class="empty-line">未连接到引擎，无法读取模型列表。</div>';
+  $('#tabDlCount').textContent = '–';
+  $('#modelSummary').textContent = '未连接到引擎。';
   $('#sideVersion').textContent = 'offline';
 }
 function renderAll() {
@@ -875,21 +894,23 @@ function renderLibrary() {
   if (!lib) {
     grid.innerHTML = '<div class="lib-empty">无法读取模型库（/api/library）。</div>';
     $('#libCount').textContent = '–';
+    const libTab = $('#tabLibCount'); if (libTab) libTab.textContent = '–';
     return;
   }
   const entries = Array.isArray(lib.entries) ? lib.entries : [];
   $('#libCount').textContent = entries.length;
+  const libTab = $('#tabLibCount'); if (libTab) libTab.textContent = entries.length;
   $('#libDesc').textContent = lib.description || 'Ai00-X 维护的推荐 GGUF 模型目录。';
-  const providers = ['全部', ...new Set(entries.map(e => e.provider || '其他'))];
+  const providers = ['全部', ...(entries.some(e => e.moe) ? ['MoE'] : []), ...new Set(entries.map(e => e.provider || '其他'))];
   if (!providers.includes(state.libProvider)) state.libProvider = '全部';
   $('#libChips').innerHTML = providers.map(p => `<button class="chip ${state.libProvider === p ? 'active' : ''}" type="button" data-provider="${esc(p)}">${esc(p)}</button>`).join('');
   const q = state.libQuery.trim().toLowerCase();
-  const list = entries.filter(e => (state.libProvider === '全部' || (e.provider || '其他') === state.libProvider)
-    && (!q || [e.name, e.repo, e.description, e.family, e.params, ...(e.tags || [])].join(' ').toLowerCase().includes(q)));
+  const list = entries.filter(e => (state.libProvider === '全部' || (state.libProvider === 'MoE' ? e.moe === true : (e.provider || '其他') === state.libProvider))
+    && (!q || [e.name, e.repo, e.description, e.family, e.params, e.quant, e.moe ? 'moe' : '', ...(e.tags || [])].join(' ').toLowerCase().includes(q)));
   grid.innerHTML = list.length ? list.map(e => {
     const tags = (e.tags || []).map(t => `<span class="lib-tag">${esc(t)}</span>`).join('');
     return `<div class="lib-card ${e.custom ? 'custom' : ''}">
-      <div class="lib-card-top"><div class="left"><span class="badge accent">${esc(e.provider || 'GGUF')}</span>${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || 'Q4_K_M')}</span></div>${e.custom ? '<span class="badge">自定义</span>' : ''}</div>
+      <div class="lib-card-top"><div class="left"><span class="badge">${esc(e.provider || 'GGUF')}</span>${e.moe ? '<span class="badge accent">MoE</span>' : ''}${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || 'Q4_K_M')}</span></div>${e.custom ? '<span class="badge">自定义</span>' : ''}</div>
       <h3>${esc(e.name || e.repo)}</h3>
       <div class="lib-repo">${esc(e.repo)}</div>
       <p>${esc(e.description || '')}</p>
@@ -1012,28 +1033,72 @@ async function removeFromLibrary(repo) {
     toast('已移除：' + repo);
   } catch (e) { toast('移除失败：' + e.message, true); }
 }
+function isDeletableModel(m) {
+  const id = String(m?.id || '');
+  if (!/\.gguf$/i.test(id)) return false;
+  if (/^[A-Za-z]:/.test(id) || id.startsWith('/') || id.startsWith('\\') || id.includes('\\')) return false;
+  if (id.startsWith('hf/') || id.startsWith('llama.cpp/')) return false;
+  return true;
+}
+function setModelTab(tab) {
+  if (tab !== 'library' && tab !== 'downloaded') tab = 'library';
+  state.mtab = tab;
+  $$('.seg-tab[data-mtab]').forEach(b => b.classList.toggle('active', b.dataset.mtab === tab));
+  $$('.mtab').forEach(p => { p.hidden = p.dataset.mtab !== tab; });
+}
 function renderModels() {
   const md = state.md, list = md?.models || [];
   $('#modelDir').textContent = md?.dir || '–';
-  $('#modelCount').textContent = list.length ? `${list.length} 个模型` : '未发现模型';
+  const totalBytes = list.reduce((s, m) => s + (Number(m.bytes) || 0), 0);
+  $('#modelCount').textContent = list.length ? `${list.length} 个模型 · 共 ${gb(totalBytes)}` : '未发现模型';
+  const dlTab = $('#tabDlCount'); if (dlTab) dlTab.textContent = md ? String(list.length) : '–';
   const opt = md?.options || {};
   $('#modelsOptionsHint').textContent = `当前默认选项：ctx ${opt.ctx ?? '–'} · KV ${opt.kv ?? '–'} · 并发 ${opt.parallel ?? '–'} · GPU ${opt.gpu ? 'on' : 'off'}。加载/卸载由服务端模型线程串行处理。`;
+  const summary = $('#modelSummary');
   if (!list.length) {
-    $('#modelList').innerHTML = '<div class="empty-line">模型目录为空。可把 .gguf 文件放入模型目录或通过上方路径输入加载；也可打开聊天工作台从 Hugging Face 下载。</div>';
+    if (summary) summary.textContent = '模型目录为空。可把 .gguf 文件放入模型目录、从路径加载，或在「模型库」中下载模型。';
+    $('#modelList').innerHTML = '<div class="empty-line">模型目录为空。可在「模型库」中下载模型，或通过下方路径输入加载。</div>';
     return;
   }
-  $('#modelList').innerHTML = list.map(m => {
+  const q = state.modelQuery.trim().toLowerCase();
+  const filtered = q ? list.filter(m => `${m.id} ${m.name || ''}`.toLowerCase().includes(q)) : list;
+  if (summary) summary.textContent = q
+    ? `匹配 ${filtered.length} / ${list.length} 个模型 · 合计 ${gb(totalBytes)}`
+    : `共 ${list.length} 个模型 · 合计 ${gb(totalBytes)}；支持加载/卸载，或删除模型目录中的已下载 GGUF 文件。`;
+  if (!filtered.length) {
+    $('#modelList').innerHTML = `<div class="empty-line">没有匹配 “${esc(state.modelQuery.trim())}” 的模型。</div>`;
+    return;
+  }
+  $('#modelList').innerHTML = filtered.map(m => {
+    const loadedNow = m.loaded && !m.unloaded;
     const badges = [];
-    if (m.loaded) badges.push('<span class="dot-live">运行中</span>');
+    if (loadedNow) badges.push('<span class="dot-live">运行中</span>');
     else if (m.unloaded) badges.push('<span class="badge">已卸载</span>');
     if (m.image) badges.push('<span class="badge">vision</span>');
     if (Array.isArray(m.calibrations) && m.calibrations.length) badges.push(`<span class="badge">${esc(m.calibrations.join('/'))} calibrated</span>`);
-    return `<div class="model-row ${m.loaded ? 'loaded' : ''}">
+    const title = basename(m.id).replace(/\.gguf$/i, '') || m.id;
+    const canDelete = isDeletableModel(m);
+    const delBtn = canDelete
+      ? `<button class="btn small danger" type="button" data-model-delete="${esc(m.id)}" ${loadedNow ? 'disabled title="该模型正在运行，请先卸载后再删除"' : 'title="删除本地 GGUF 文件"'}>删除</button>`
+      : '';
+    const loadBtn = loadedNow
+      ? '<button class="btn small" type="button" disabled>已加载</button>'
+      : `<button class="btn small primary" type="button" data-load="${esc(m.id)}">加载模型</button>`;
+    return `<div class="model-row ${loadedNow ? 'loaded' : ''}">
       <div class="model-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></div>
-      <div class="model-main"><div class="model-name">${esc(m.id)} ${badges.join(' ')}</div><div class="model-meta">${gb(m.bytes)} · ${esc(m.id)}.gguf</div></div>
-      <div class="model-actions">${m.loaded ? '<button class="btn small" type="button" disabled>已加载</button>' : `<button class="btn small primary" type="button" data-load="${esc(m.id)}">加载模型</button>`}</div>
+      <div class="model-main"><div class="model-name">${esc(title)} ${badges.join(' ')}</div><div class="model-meta">${gb(m.bytes)} · ${esc(m.id)}</div></div>
+      <div class="model-actions">${loadBtn}${delBtn}</div>
     </div>`;
   }).join('');
+}
+async function deleteModel(id) {
+  if (!id) return;
+  if (!confirm(`删除已下载模型 ${id}？\n将从模型目录移除此 GGUF 文件并释放磁盘空间，此操作不可撤销。`)) return;
+  try {
+    const j = await api('/api/models/delete', { model: id });
+    toast(`已删除 ${basename(id)}，释放 ${gb(j.freed_bytes || 0)}`);
+    await refresh();
+  } catch (e) { toast('删除失败：' + e.message, true); }
 }
 async function loadModel(id) {
   if (state.busy) return;
@@ -1198,6 +1263,10 @@ function renderConnection() {
 document.addEventListener('click', e => {
   const nav = e.target.closest('.nav-item');
   if (nav) { go(nav.dataset.page); return; }
+  const mtab = e.target.closest('.seg-tab[data-mtab]');
+  if (mtab) { setModelTab(mtab.dataset.mtab); return; }
+  const del = e.target.closest('[data-model-delete]');
+  if (del) { if (!del.disabled) deleteModel(del.dataset.modelDelete); return; }
   const load = e.target.closest('[data-load]');
   if (load) { loadModel(load.dataset.load); return; }
   const sug = e.target.closest('[data-sug]');
@@ -1227,6 +1296,7 @@ $('#chatInput').addEventListener('input', e => autosize(e.target));
 $('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); } });
 $('#rwkvModel').addEventListener('input', renderRwkv);
 $('#libSearch').addEventListener('input', e => { state.libQuery = e.target.value; renderLibrary(); });
+$('#modelSearch').addEventListener('input', e => { state.modelQuery = e.target.value; renderModels(); });
 $('#libRefresh').onclick = refresh;
 $('#dlLookup').onclick = () => lookupRepo($('#dlRepo').value, '');
 $('#dlRepo').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); lookupRepo($('#dlRepo').value, ''); } });

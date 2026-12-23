@@ -64,12 +64,15 @@ Console 的概览 / 模型管理 / 对话测试 / RWKV 实验室 / 系统与连�
 - 原有完整聊天页、模型下载/加载、服务器状态侧栏（速度历史、显存/内存仪表）保留。
 - `GET /api/engine` 返回引擎版本、模型目录、已加载模型路径、后端/GPU/并发/上下文、可执行文件路径与端点信息。
 
-### GGUF 模型库与下载
+### GGUF 模型库与下载 / 已下载管理
 
-- Console「模型管理」内置 Ai00-X 维护的推荐 GGUF 目录（[`library/gguf.json`](library/gguf.json)，参考 Unsloth 等社区量化仓库整理）：支持搜索、按来源筛选、推荐量化（如 Q4_K_M / UD-Q4_K_M / UD-Q4_K_XL）优先排序。
-- 输入 Hugging Face `owner/name` 或链接即可查询 `.gguf` 文件并下载；持续显示进度、大小、速度，可取消，完成后自动出现在“本机模型”中直接加载。分片模型（多 shard）会自动一起下载。
+Console「模型管理」分为 **模型库** 与 **已下载管理** 两个标签页：
+
+- **模型库**（[`library/gguf.json`](library/gguf.json)）：Ai00-X 维护的推荐 GGUF 目录，**MoE 模型优先**（Qwen4 35B-A3B、DeepSeek-V4.1-Flash-1214、GLM-5.3-Flash、Gemma 4 26B-A4B IT、MiniCPM5 15B-A2.5B），其后为 Qwen3.8-Flash-Next 及之后的新款（Qwen3.8-27B）与 RWKV-7；Qwen3.8-Flash-Next 之前的旧款不再列出。支持搜索、按来源 / MoE 筛选、MoE 徽标与推荐量化（UD-Q4_K_M / UD-Q4_K_XL / Q4_K_M）优先排序。
+- **下载模型**：输入 Hugging Face `owner/name` 或链接查询 `/api/hf/files` 并下载；持续显示进度、大小、速度，可取消，完成后进入「已下载管理」。分片模型（多 shard）会自动一起下载。
+- **已下载管理**：显示模型目录路径、已下载数量与总大小，支持搜索、加载/卸载、按路径加载；对模型目录内的已下载 GGUF 可一键删除（`POST /api/models/delete`：仅允许模型目录内的相对 `.gguf` 路径；正在运行的模型需先卸载；删除后自动清理下载产生的空仓库子目录）。
 - **维护自己的 GGUF 库**：
-  - 内置目录由仓库里的 `library/gguf.json` 维护（`name / repo / provider / family / params / quant / tags / description`）；
+  - 内置目录由仓库里的 `library/gguf.json` 维护（`id / name / repo / provider / family / params / quant / moe / tags / description`）；
   - Console 中点击“收藏到模型库”添加自定义仓库，保存在模型目录下的 `ai00-library.json`（升级引擎不覆盖），可在卡片上移除。
 - 下载走服务端网络；国内网络可启动前设置 `HF_ENDPOINT=https://hf-mirror.com`（`/api/hf/files` 与下载共用该端点）。
 

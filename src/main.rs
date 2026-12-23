@@ -6941,6 +6941,49 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                 Err(err) => send(&mut w, "500 Internal Server Error", json!({"error": {"message": format!("{err:#}"), "type": "server_error"}})),
             }
         }
+        // Delete a model file from the models folder (downloaded management). Only relative `.gguf` paths inside
+        // `s.dir` are deletable, and the currently loaded model must be unloaded first.
+        ("POST", "/api/models/delete") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let Some(id) = v["model"].as_str().or_else(|| v["id"].as_str()) else {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "model is required", "type": "invalid_request_error"}}));
+            };
+            let rel = std::path::Path::new(id);
+            let safe_rel = !rel.is_absolute() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+                && rel.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+            if !safe_rel {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "only relative .gguf paths under the models folder can be deleted", "type": "invalid_request_error"}}));
+            }
+            let Ok(dir_canon) = std::fs::canonicalize(&s.dir) else {
+                return send(&mut w, "404 Not Found", json!({"error": {"message": "models folder not found", "type": "not_found_error"}}));
+            };
+            let target = s.dir.join(rel);
+            let Ok(file_canon) = std::fs::canonicalize(&target) else {
+                return send(&mut w, "404 Not Found", json!({"error": {"message": format!("model file not found: {id}"), "type": "not_found_error"}}));
+            };
+            if !file_canon.starts_with(&dir_canon) || !file_canon.is_file() {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "model file is outside the models folder", "type": "invalid_request_error"}}));
+            }
+            let stem_now = file_canon.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let loaded = { let st = s.stats.lock().unwrap(); st.model.is_some() && !st.unloaded && st.file == stem_now };
+            if loaded {
+                return send(&mut w, "409 Conflict", json!({"error": {"message": "该模型正在运行，请先卸载后再删除", "type": "conflict_error"}}));
+            }
+            let freed = std::fs::metadata(&file_canon).map(|m| m.len()).unwrap_or(0);
+            match std::fs::remove_file(&file_canon) {
+                Ok(()) => {
+                    // Remove empty parent directories created by repo downloads, never the models folder itself.
+                    let mut parent = file_canon.parent();
+                    while let Some(p) = parent {
+                        if p == dir_canon || !p.starts_with(&dir_canon) { break; }
+                        if std::fs::remove_dir(p).is_err() { break; }
+                        parent = p.parent();
+                    }
+                    send(&mut w, "200 OK", json!({"ok": true, "removed": id, "freed_bytes": freed}))
+                }
+                Err(err) => send(&mut w, "500 Internal Server Error", json!({"error": {"message": format!("{err:#}"), "type": "server_error"}})),
+            }
+        }
         ("POST", "/api/library/remove") => {
             let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
             let repo = v["repo"].as_str().unwrap_or_default();
