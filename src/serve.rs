@@ -446,6 +446,8 @@ pub fn held(c: &mut impl std::io::Write, last: &mut std::time::Instant) -> bool 
 pub const PAGE: &str = include_str!("web/index.html");
 /// The Ai00-X Engine management/test console served at `/`.
 pub const CONSOLE: &str = include_str!("web/console.html");
+/// The curated Ai00-X GGUF model library served by `/api/library` (maintained in `library/gguf.json`).
+pub const LIBRARY: &str = include_str!("../library/gguf.json");
 /// Self-hosted Geist / Geist Mono fonts for the console (SIL OFL 1.1, see `web/fonts/Geist-OFL.txt`).
 pub const FONTS: &[(&str, &str, &[u8])] = &[
     ("Geist-latin.woff2", "font/woff2", include_bytes!("web/fonts/Geist-latin.woff2")),

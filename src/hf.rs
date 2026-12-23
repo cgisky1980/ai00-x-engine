@@ -30,6 +30,13 @@ fn get(url: &str, whole: Option<Duration>) -> ureq::RequestBuilder<ureq::typesta
     match std::env::var("HF_TOKEN") { Ok(t) if !t.is_empty() => r.header("Authorization", format!("Bearer {t}")), _ => r }
 }
 
+/// Hugging Face endpoint used for API lookups and downloads; `HF_ENDPOINT` can point at a mirror
+/// (for example `https://hf-mirror.com`), defaulting to `https://huggingface.co`.
+pub fn endpoint() -> String {
+    std::env::var("HF_ENDPOINT").ok().map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://huggingface.co".to_string())
+}
+
 /// "owner/name" with the characters Hugging Face allows, so it cannot change the URL it goes into.
 pub fn valid_repo(r: &str) -> bool {
     let ok = |s: &str| !s.is_empty() && s != "." && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
@@ -51,7 +58,7 @@ fn fnv(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64
 /// Every file of `repo` with its size in bytes.
 fn files(repo: &str) -> anyhow::Result<Vec<(String, u64)>> {
     ensure!(valid_repo(repo), "{repo:?} is not a Hugging Face repo name (owner/name)");
-    let mut r = get(&format!("https://huggingface.co/api/models/{repo}?blobs=true"), Some(Duration::from_secs(60))).call()
+    let mut r = get(&format!("{}/api/models/{repo}?blobs=true", endpoint()), Some(Duration::from_secs(60))).call()
         .with_context(|| format!("Hugging Face repo {repo} (check the name; a private or gated repo needs HF_TOKEN)"))?;
     let v: serde_json::Value = serde_json::from_str(&r.body_mut().read_to_string()?)?;
     Ok(v["siblings"].as_array().context("no file list")?.iter()
@@ -90,7 +97,7 @@ pub fn download(repo: &str, file: &str, dir: &Path, p: &Mutex<Progress>) -> anyh
             let mut have = std::fs::metadata(&part).map_or(0, |m| m.len());
             if have > *size && *size > 0 { have = 0; }  // not this file: start over
             if have < *size || *size == 0 {
-                let url = format!("https://huggingface.co/{repo}/resolve/main/{f}");
+                let url = format!("{}/{repo}/resolve/main/{f}", endpoint());
                 let r = get(&url, None).header("Range", format!("bytes={have}-")).call().with_context(|| format!("download {f}"))?;
                 if r.status() != 206 { have = 0; }  // the range was ignored: start over
                 let mut out = std::fs::OpenOptions::new().create(true).write(true).append(have > 0).truncate(have == 0).open(&part)?;

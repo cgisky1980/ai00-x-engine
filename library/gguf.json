@@ -1,0 +1,95 @@
+{
+  "updated": "2026-12-23",
+  "title": "Ai00-X GGUF 模型库",
+  "description": "Ai00-X 维护的推荐 GGUF 模型目录：优先收录 Unsloth 等社区维护良好的量化仓库，以及可直接在本引擎运行的 RWKV-7 GGUF；Console 可一键查询、下载并加入自己的库。",
+  "entries": [
+    {
+      "id": "unsloth-qwen3.5-0.8b",
+      "name": "Qwen3.5 0.8B",
+      "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen3.5",
+      "params": "0.8B",
+      "quant": "Q4_K_M",
+      "tags": ["轻量", "低显存", "端侧"],
+      "description": "超轻量通用对话模型，适合低显存或作为本地快速路由/草稿模型。"
+    },
+    {
+      "id": "unsloth-qwen3.5-4b",
+      "name": "Qwen3.5 4B",
+      "repo": "unsloth/Qwen3.5-4B-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen3.5",
+      "params": "4B",
+      "quant": "Q4_K_M",
+      "tags": ["推荐", "均衡", "通用"],
+      "description": "Qwen3.5 4B 的 Unsloth GGUF 量化库，速度与质量平衡，适合日常本地对话。"
+    },
+    {
+      "id": "unsloth-qwen3.5-9b",
+      "name": "Qwen3.5 9B",
+      "repo": "unsloth/Qwen3.5-9B-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen3.5",
+      "params": "9B",
+      "quant": "Q4_K_M",
+      "tags": ["质量优先", "推理", "中显存"],
+      "description": "更强的中文与推理能力，适合 12GB 以上显存、追求回复质量的本地场景。"
+    },
+    {
+      "id": "unsloth-qwen3.6-35b-a3b",
+      "name": "Qwen3.6 35B-A3B",
+      "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen3.6",
+      "params": "35B-A3B",
+      "quant": "UD-Q4_K_M",
+      "tags": ["MoE", "高吞吐", "大模型"],
+      "description": "MoE 架构大模型（3B 激活），本引擎支持专家缓存与 CPU/GPU 混合放置，适合大内存机器。"
+    },
+    {
+      "id": "unsloth-qwen3.8-flash-next",
+      "name": "Qwen3.8-Flash-Next",
+      "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen3.8",
+      "params": "Flash-Next",
+      "quant": "UD-Q4_K_XL",
+      "tags": ["旗舰", "Agent", "长上下文"],
+      "description": "最新 Qwen3.8-Flash-Next 的 Unsloth GGUF 库；UD-Q4_K_XL 为多分片文件，下载会自动拉取全部分片。"
+    },
+    {
+      "id": "unsloth-qwen3-4b-instruct-2507",
+      "name": "Qwen3 4B Instruct 2507",
+      "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+      "provider": "Unsloth",
+      "family": "Qwen3",
+      "params": "4B",
+      "quant": "Q4_K_M",
+      "tags": ["经典", "稳定", "指令"],
+      "description": "经过验证的 Qwen3-4B-Instruct-2507 社区 GGUF 仓库，兼容性好、上手稳定。"
+    },
+    {
+      "id": "rwkv7-0.1b-g1",
+      "name": "RWKV-7 0.1B G1",
+      "repo": "mradermacher/rwkv7-0.1B-g1-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "0.1B",
+      "quant": "Q4_K_M",
+      "tags": ["RWKV-7", "超轻量", "路由/情绪"],
+      "description": "RWKV-7 G1 0.1B 的社区量化，适合路由、JEV 情绪特征与极低资源测试。"
+    },
+    {
+      "id": "rwkv7-world-v3-2.9b",
+      "name": "RWKV-7 World v3 2.9B",
+      "repo": "mollysama/RWKV-7-World-v3-2.9B-GGUF",
+      "provider": "RWKV",
+      "family": "RWKV-7",
+      "params": "2.9B",
+      "quant": "Q4_K_M",
+      "tags": ["RWKV-7", "角色扮演", "中文"],
+      "description": "RWKV-7 World v3 2.9B 单文件 Q4_K_M GGUF，适合叙事与角色扮演场景。"
+    }
+  ]
+}

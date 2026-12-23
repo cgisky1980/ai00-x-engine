@@ -254,6 +254,7 @@ a { color: inherit; text-decoration: none; }
 .row > .field { flex: 1; min-width: 130px; }
 .row > .grow { flex: 1; min-width: 0; }
 .hint { color: var(--muted); font-size: 11.5px; line-height: 1.55; margin: 0; }
+.hint.bad { color: var(--danger); }
 .mono-block {
   margin: 0; padding: 13px 14px; border-radius: var(--radius-sm); border: 1px solid var(--line);
   background: var(--bg-elev); color: var(--ink-2); font: 12px/1.6 var(--mono); overflow-x: auto; white-space: pre-wrap; word-break: break-word;
@@ -317,10 +318,37 @@ a { color: inherit; text-decoration: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .empty-line { color: var(--muted); font-size: 12px; padding: 10px 2px; }
 .section-stack { display: flex; flex-direction: column; gap: 14px; }
+.lib-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.lib-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.lib-search { width: 220px; height: 32px; font-size: 12px; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 7px; }
+.chip { border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); border-radius: var(--pill); padding: 5px 11px; font-size: 11.5px; transition: background .16s ease, color .16s ease, border-color .16s ease; }
+.chip:hover { border-color: var(--accent-line); color: var(--accent-text); }
+.chip.active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-line); font-weight: 550; }
+.lib-card { display: flex; flex-direction: column; gap: 10px; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); transition: border-color .18s ease, transform .18s ease, box-shadow .18s ease; }
+.lib-card:hover { border-color: var(--accent-line); transform: translateY(-2px); box-shadow: var(--shadow-soft); }
+.lib-card.custom { border-style: dashed; }
+.lib-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.lib-card-top .left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.lib-card h3 { margin: 0; font-size: 16px; font-weight: 630; letter-spacing: -.025em; }
+.lib-repo { font: 11.5px/1.45 var(--mono); color: var(--muted); word-break: break-all; }
+.lib-card p { margin: 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.55; flex: 1; }
+.lib-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.lib-tag { font-size: 10.5px; padding: 3px 7px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
+.lib-card .actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 3px; }
+.lib-empty { padding: 26px; text-align: center; color: var(--muted); border: 1px dashed var(--line-strong); border-radius: var(--radius); grid-column: 1 / -1; }
+.dl-files { margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
+.dl-progress { margin-top: 14px; padding: 14px; border: 1px solid var(--accent-line); border-radius: var(--radius-sm); background: var(--surface-2); }
+.dl-progress .dl-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.dl-progress .dl-title { font-weight: 550; font-size: 12.5px; word-break: break-all; }
+.dl-progress .dl-stats { font: 11.5px/1.5 var(--mono); color: var(--muted); margin-top: 7px; }
+.dl-progress .bar { margin-top: 9px; height: 8px; }
+.quant-pill { font: 600 10px/1 var(--mono); padding: 4px 6px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-line); }
 @media (max-width: 1100px) {
   .cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cols-hero { grid-template-columns: 1fr; }
   .command-grid { grid-template-columns: 1fr; }
+  .lib-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; height: auto; min-height: 100vh; }
@@ -495,6 +523,42 @@ a { color: inherit; text-decoration: none; }
       <section class="page" data-page="models" hidden>
         <article class="card">
           <div class="card-head">
+            <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>模型库 <span class="badge accent" id="libCount">–</span></div>
+            <div class="lib-toolbar">
+              <input class="input lib-search" id="libSearch" placeholder="搜索模型 / 仓库 / 标签" autocomplete="off" spellcheck="false">
+              <button class="btn small" id="libRefresh" type="button">刷新模型库</button>
+            </div>
+          </div>
+          <p class="hint" id="libDesc">Ai00-X 维护的推荐 GGUF 模型目录，参考 Unsloth 的量化仓库整理。</p>
+          <div class="chip-row" id="libChips" style="margin-top:12px"></div>
+          <div class="lib-grid" id="libGrid" style="margin-top:14px"></div>
+          <p class="hint" id="libFoot" style="margin-top:12px"></p>
+        </article>
+        <article class="card">
+          <div class="card-head">
+            <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5M12 15V3"/></svg></span>下载模型 / 加入自己的库</div>
+            <span class="card-sub" id="dlEndpointHint"></span>
+          </div>
+          <div class="row">
+            <div class="field grow"><label for="dlRepo">Hugging Face 仓库（owner/name 或链接）</label><input class="input mono" id="dlRepo" placeholder="unsloth/Qwen3.5-4B-GGUF" autocomplete="off" spellcheck="false"></div>
+            <button class="btn primary" id="dlLookup" type="button" style="margin-top:20px">查询 GGUF 文件</button>
+            <button class="btn" id="dlAddLib" type="button" style="margin-top:20px">收藏到模型库</button>
+          </div>
+          <p class="hint" id="dlNote" style="margin-top:10px">输入 Hugging Face 仓库并查询可下载的 GGUF 文件；服务端网络需能访问 Hugging Face，可用环境变量 <code>HF_ENDPOINT</code> 指定镜像（例如 <code>https://hf-mirror.com</code>）。</p>
+          <div class="dl-files" id="dlFilesWrap" hidden>
+            <div class="row">
+              <div class="field grow"><label for="dlFile">选择 GGUF 文件（推荐量化优先靠前）</label><select class="select mono" id="dlFile"></select></div>
+              <button class="btn primary" id="dlStart" type="button" style="margin-top:20px">下载所选文件</button>
+            </div>
+          </div>
+          <div class="dl-progress" id="dlProgress" hidden>
+            <div class="dl-top"><span class="dl-title" id="dlTitle">下载中</span><button class="btn small danger" id="dlCancel" type="button">取消下载</button></div>
+            <div class="bar"><i id="dlBar" style="width:0%"></i></div>
+            <div class="dl-stats" id="dlStats"></div>
+          </div>
+        </article>
+        <article class="card">
+          <div class="card-head">
             <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-2"/><path d="M3 8h18"/></svg></span>模型目录</div>
             <button class="btn small" id="modelsRefresh" type="button">刷新列表</button>
           </div>
@@ -630,11 +694,11 @@ const PAGE_META = {
   rwkv: ['RWKV LAB', 'RWKV 实验室', '生成 bench-rwkv / features / hidden 独立 CLI 测试命令'],
   connection: ['CONNECTION', '系统与连接', 'API 地址、密钥、端点与引擎进程信息'],
 };
-const state = { eng: null, md: null, stats: null, page: 'overview', busy: false, loaded: '', messages: [] };
+const state = { eng: null, md: null, stats: null, library: null, page: 'overview', busy: false, loaded: '', messages: [], libProvider: '全部', libQuery: '' };
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = n => Number(n || 0).toLocaleString('en-US');
-const gb = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(2) + ' GB' : (Number(n || 0) / 1e6).toFixed(0) + ' MB';
+const gb = n => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : (Number(n || 0) / 1e3).toFixed(0) + ' KB';
 const pct = (a, b) => b > 0 ? Math.min(100, 100 * a / b) : 0;
 const basename = p => String(p || '').split(/[\\/]/).pop() || '';
 const modelLabel = p => basename(p).replace(/\.gguf$/i, '') || p;
@@ -695,14 +759,15 @@ async function refresh() {
   setPill('连接中…', '');
   const btn = $('#refreshBtn'); btn.disabled = true; btn.querySelector('svg').classList.add('spin');
   try {
-    const [eng, md] = await Promise.all([api('/api/engine'), api('/api/models')]);
+    const [eng, md, library] = await Promise.all([api('/api/engine'), api('/api/models'), api('/api/library').catch(() => null)]);
     let st = null;
     try { st = await api('/api/stats'); } catch {}
-    state.eng = eng; state.md = md; state.stats = st; state.loaded = eng.loaded || '';
+    state.eng = eng; state.md = md; state.library = library; state.stats = st; state.loaded = eng.loaded || '';
     setPill(eng.loaded ? '运行中' : '空闲', eng.loaded ? 'ok' : '');
     renderAll();
+    pollDownload(true);
   } catch (e) {
-    state.eng = null; state.md = null; state.stats = null;
+    state.eng = null; state.md = null; state.library = null; state.stats = null;
     setPill('未连接', 'bad');
     renderOffline(e);
   } finally {
@@ -722,7 +787,7 @@ function renderOffline(e) {
   $('#sideVersion').textContent = 'offline';
 }
 function renderAll() {
-  renderChrome(); renderOverview(); renderModels(); renderConnection(); renderRwkv(); renderPlaygroundHeader(); renderChat();
+  renderChrome(); renderOverview(); renderModels(); renderLibrary(); renderConnection(); renderRwkv(); renderPlaygroundHeader(); renderChat();
 }
 function renderChrome() {
   const eng = state.eng || {};
@@ -786,6 +851,166 @@ function renderStatsOnly() {
 }
 function bar(label, used, total, text) {
   return `<div class="bar-line"><div class="bl"><span>${esc(label)}</span><b>${esc(text)}</b></div><div class="bar"><i style="width:${pct(used, total).toFixed(1)}%"></i></div></div>`;
+}
+function normalizeRepoInput(v) {
+  let s = String(v || '').trim();
+  s = s.replace(/^https?:\/\/(?:www\.)?(?:huggingface\.co|hf-mirror\.com)\//i, '');
+  s = s.split(/[?#]/)[0].replace(/\/+$/, '');
+  const parts = s.split('/').filter(Boolean);
+  return parts.length >= 2 ? parts[0] + '/' + parts[1] : s;
+}
+function quantOf(file) {
+  const m = basename(file).match(/(?:^|[._-])((?:UD-)?(?:IQ\d(?:_[A-Z0-9]+)?|Q\d(?:_K(?:_[A-Z0-9]+)?|_\d)?|BF16|F16|FP16|MXFP4_MOE))(?:[._-]|$)/i);
+  return m ? m[1].toUpperCase() : 'GGUF';
+}
+function quantRank(q, pref) {
+  const order = ['UD-Q4_K_XL', 'UD-Q4_K_M', 'Q4_K_M', 'Q5_K_M', 'Q6_K', 'Q8_0', 'Q5_K_S', 'Q4_K_S', 'Q5_K', 'Q4_K', 'IQ4_XS', 'IQ4_NL', 'Q3_K_M', 'Q2_K', 'F16', 'BF16'];
+  if (pref) { if (q === pref) return -2; if (q.includes(pref) || pref.includes(q)) return -1; }
+  const i = order.indexOf(q);
+  return i >= 0 ? i : 50;
+}
+function renderLibrary() {
+  const grid = $('#libGrid'); if (!grid) return;
+  const lib = state.library;
+  if (!lib) {
+    grid.innerHTML = '<div class="lib-empty">无法读取模型库（/api/library）。</div>';
+    $('#libCount').textContent = '–';
+    return;
+  }
+  const entries = Array.isArray(lib.entries) ? lib.entries : [];
+  $('#libCount').textContent = entries.length;
+  $('#libDesc').textContent = lib.description || 'Ai00-X 维护的推荐 GGUF 模型目录。';
+  const providers = ['全部', ...new Set(entries.map(e => e.provider || '其他'))];
+  if (!providers.includes(state.libProvider)) state.libProvider = '全部';
+  $('#libChips').innerHTML = providers.map(p => `<button class="chip ${state.libProvider === p ? 'active' : ''}" type="button" data-provider="${esc(p)}">${esc(p)}</button>`).join('');
+  const q = state.libQuery.trim().toLowerCase();
+  const list = entries.filter(e => (state.libProvider === '全部' || (e.provider || '其他') === state.libProvider)
+    && (!q || [e.name, e.repo, e.description, e.family, e.params, ...(e.tags || [])].join(' ').toLowerCase().includes(q)));
+  grid.innerHTML = list.length ? list.map(e => {
+    const tags = (e.tags || []).map(t => `<span class="lib-tag">${esc(t)}</span>`).join('');
+    return `<div class="lib-card ${e.custom ? 'custom' : ''}">
+      <div class="lib-card-top"><div class="left"><span class="badge accent">${esc(e.provider || 'GGUF')}</span>${e.params ? `<span class="badge">${esc(e.params)}</span>` : ''}<span class="quant-pill">${esc(e.quant || 'Q4_K_M')}</span></div>${e.custom ? '<span class="badge">自定义</span>' : ''}</div>
+      <h3>${esc(e.name || e.repo)}</h3>
+      <div class="lib-repo">${esc(e.repo)}</div>
+      <p>${esc(e.description || '')}</p>
+      <div class="lib-tags">${tags}</div>
+      <div class="actions">
+        <button class="btn primary small" type="button" data-lib-lookup="${esc(e.repo)}" data-quant="${esc(e.quant || 'Q4_K_M')}">查看 GGUF 文件</button>
+        ${e.custom ? `<button class="btn small danger" type="button" data-lib-remove="${esc(e.repo)}">移出自定义库</button>` : ''}
+      </div>
+    </div>`;
+  }).join('') : '<div class="lib-empty">没有匹配的模型，试试其他关键词。</div>';
+  $('#libFoot').textContent = `目录更新 ${lib.updated || '—'} · 内置 ${entries.filter(e => !e.custom).length} 个 · 自定义 ${entries.filter(e => e.custom).length} 个 · 模型目录 ${lib.dir || ''}`;
+  $('#dlEndpointHint').textContent = lib.hf_endpoint ? 'HF endpoint: ' + lib.hf_endpoint : '';
+}
+let dlTimer = 0, dlPrev = null;
+async function lookupRepo(repoInput, preferredQuant) {
+  const repo = normalizeRepoInput(repoInput);
+  if (!repo || !repo.includes('/')) { toast('请输入 Hugging Face 仓库（owner/name）或链接', true); return; }
+  const input = $('#dlRepo'); if (input) input.value = repo;
+  const note = $('#dlNote'); note.className = 'hint'; note.textContent = `正在查询 ${repo} 的 GGUF 文件…`;
+  const btn = $('#dlLookup'); btn.disabled = true;
+  try {
+    const j = await api('/api/hf/files', { repo });
+    const files = Array.isArray(j.files) ? j.files.slice() : [];
+    if (!files.length) {
+      $('#dlFilesWrap').hidden = true;
+      note.className = 'hint bad';
+      note.textContent = j.incomplete ? `${repo} 中没有完整可下载的 GGUF（可能缺少分片，请检查模型卡）` : `${repo} 中没有 .gguf 文件`;
+      return;
+    }
+    const pref = String(preferredQuant || '').toUpperCase();
+    files.sort((a, b) => {
+      const ra = quantRank(quantOf(a.file), pref), rb = quantRank(quantOf(b.file), pref);
+      return ra !== rb ? ra - rb : (b.bytes || 0) - (a.bytes || 0);
+    });
+    const sel = $('#dlFile');
+    sel.innerHTML = files.map(f => {
+      const q = quantOf(f.file);
+      return `<option value="${esc(f.file)}">${esc(q)} · ${gb(f.bytes)} · ${esc(f.file)}</option>`;
+    }).join('');
+    sel.dataset.repo = repo;
+    $('#dlFilesWrap').hidden = false;
+    note.className = 'hint';
+    note.textContent = `${repo} 共 ${files.length} 个 GGUF 文件，已按推荐量化 ${pref || 'Q4_K_M'} 优先排序；点击“下载所选文件”开始下载（分片模型会自动拉取全部分片）。`;
+  } catch (e) {
+    $('#dlFilesWrap').hidden = true;
+    note.className = 'hint bad';
+    note.textContent = '查询失败：' + e.message;
+  } finally { btn.disabled = false; }
+}
+async function startDownload() {
+  const repo = normalizeRepoInput($('#dlRepo').value);
+  const sel = $('#dlFile');
+  const file = sel.value;
+  if (!repo || !file) { toast('请先查询并选择 GGUF 文件', true); return; }
+  if (sel.dataset.repo && sel.dataset.repo !== repo) {
+    toast('仓库已修改，请先重新查询 GGUF 文件列表', true);
+    const note = $('#dlNote'); note.className = 'hint bad'; note.textContent = `当前文件列表来自 ${sel.dataset.repo}，与输入的 ${repo} 不一致，请先点击「查询 GGUF 文件」。`;
+    return;
+  }
+  const note = $('#dlNote'); note.className = 'hint'; note.textContent = `正在启动下载：${file}…`;
+  try {
+    await api('/api/download', { repo, file });
+    note.textContent = `开始下载 ${file}`;
+    dlPrev = null;
+    pollDownload(false);
+  } catch (e) { note.className = 'hint bad'; note.textContent = '下载失败：' + e.message; toast('下载失败：' + e.message, true); }
+}
+async function pollDownload(first) {
+  clearTimeout(dlTimer);
+  let p;
+  try { p = await api('/api/download'); } catch { return; }
+  if (first && (!p.file || !p.running)) { const w = $('#dlProgress'); if (w) w.hidden = true; return; }
+  state.dl = p;
+  renderDownload(p);
+  if (p.running) {
+    dlTimer = setTimeout(() => pollDownload(false), 800);
+  } else if (!first && p.file) {
+    dlPrev = null;
+    if (p.error) {
+      toast('下载失败：' + p.error, true);
+      const note = $('#dlNote'); note.className = 'hint bad'; note.textContent = '下载失败：' + p.error;
+    } else {
+      toast('下载完成：' + basename(p.file));
+      refresh();
+    }
+  }
+}
+function renderDownload(p) {
+  const wrap = $('#dlProgress'); if (!wrap) return;
+  if (!p || !p.file) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  const total = p.total || 0, done = p.done || 0, pc = total ? Math.min(100, 100 * done / total) : 0;
+  $('#dlTitle').textContent = (p.running ? '下载中：' : (p.error ? '下载中断：' : '已完成：')) + p.file + (p.repo ? `  (${p.repo})` : '');
+  const bar = $('#dlBar'); bar.style.width = pc.toFixed(1) + '%'; bar.style.background = p.error ? 'var(--danger)' : '';
+  let extra = '';
+  if (p.running) {
+    const now = performance.now();
+    if (dlPrev && now > dlPrev.t) { const sp = (p.done - dlPrev.done) / ((now - dlPrev.t) / 1000); if (sp > 0) extra = ` · ${(sp / 1048576).toFixed(1)} MB/s`; }
+    dlPrev = { t: now, done: p.done };
+  } else dlPrev = null;
+  $('#dlStats').textContent = `${gb(done)} / ${gb(total)} (${pc.toFixed(1)}%)${extra}` + (p.error ? ` · ${p.error}` : '');
+  const cancel = $('#dlCancel'); cancel.hidden = !p.running;
+  cancel.onclick = async () => { try { await api('/api/download/cancel', {}); toast('已请求取消下载'); } catch (e) { toast(e.message, true); } };
+}
+async function addToLibrary() {
+  const repo = normalizeRepoInput($('#dlRepo').value);
+  if (!repo || !repo.includes('/')) { toast('请先输入正确的仓库名（owner/name）', true); return; }
+  try {
+    await api('/api/library', { repo });
+    const lib = await api('/api/library'); state.library = lib; renderLibrary();
+    const note = $('#dlNote'); note.className = 'hint'; note.textContent = `已收藏到模型库：${repo}`;
+    toast('已收藏到模型库：' + repo);
+  } catch (e) { const note = $('#dlNote'); note.className = 'hint bad'; note.textContent = '收藏失败：' + e.message; }
+}
+async function removeFromLibrary(repo) {
+  if (!confirm(`将 ${repo} 从自定义模型库移除？`)) return;
+  try {
+    await api('/api/library/remove', { repo });
+    const lib = await api('/api/library'); state.library = lib; renderLibrary();
+    toast('已移除：' + repo);
+  } catch (e) { toast('移除失败：' + e.message, true); }
 }
 function renderModels() {
   const md = state.md, list = md?.models || [];
@@ -977,6 +1202,16 @@ document.addEventListener('click', e => {
   if (load) { loadModel(load.dataset.load); return; }
   const sug = e.target.closest('[data-sug]');
   if (sug) { $('#chatInput').value = sug.dataset.sug; autosize($('#chatInput')); $('#chatInput').focus(); return; }
+  const prov = e.target.closest('[data-provider]');
+  if (prov) { state.libProvider = prov.dataset.provider; renderLibrary(); return; }
+  const libLook = e.target.closest('[data-lib-lookup]');
+  if (libLook) {
+    lookupRepo(libLook.dataset.libLookup, libLook.dataset.quant || '');
+    const box = $('#dlRepo'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  const libRem = e.target.closest('[data-lib-remove]');
+  if (libRem) { removeFromLibrary(libRem.dataset.libRemove); return; }
 });
 $('#themeBtn').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 $('#refreshBtn').onclick = refresh;
@@ -991,6 +1226,19 @@ $('#chatFillSystem').onclick = () => { const t = $('#chatSystem'); if (!t.value.
 $('#chatInput').addEventListener('input', e => autosize(e.target));
 $('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); } });
 $('#rwkvModel').addEventListener('input', renderRwkv);
+$('#libSearch').addEventListener('input', e => { state.libQuery = e.target.value; renderLibrary(); });
+$('#libRefresh').onclick = refresh;
+$('#dlLookup').onclick = () => lookupRepo($('#dlRepo').value, '');
+$('#dlRepo').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); lookupRepo($('#dlRepo').value, ''); } });
+$('#dlRepo').addEventListener('input', e => {
+  const sel = $('#dlFile');
+  if (sel && sel.dataset.repo && normalizeRepoInput(e.target.value) !== sel.dataset.repo) {
+    sel.dataset.repo = ''; sel.innerHTML = ''; $('#dlFilesWrap').hidden = true;
+    const note = $('#dlNote'); note.className = 'hint'; note.textContent = '仓库已修改，请重新查询 GGUF 文件。';
+  }
+});
+$('#dlAddLib').onclick = addToLibrary;
+$('#dlStart').onclick = startDownload;
 $('#saveKey').onclick = () => { const v = $('#apiKey').value.trim(); if (v) localStorage.setItem(KEY_STORE, v); else localStorage.removeItem(KEY_STORE); toast(v ? '已保存 API 密钥' : '已清除 API 密钥'); renderConnection(); refresh(); };
 $('#clearKey').onclick = () => { localStorage.removeItem(KEY_STORE); $('#apiKey').value = ''; toast('已清除 API 密钥'); renderConnection(); refresh(); };
 applyTheme(localStorage.getItem(THEME_STORE) || 'dark');

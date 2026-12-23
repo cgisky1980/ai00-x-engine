@@ -4004,7 +4004,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                         }
                         Ok(r) if r.method == "GET" && (r.path == "/" || r.path == "/chat") && !no_webui && (k.read().unwrap().any() || serve::host_ok(&r.host, &a, &allowed)) => {
                             let page = if r.path == "/chat" { PAGE } else { serve::CONSOLE };
-                            let _ = write!(&c, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{page}", page.len(), cors = serve::cors(&c));
+                            let _ = write!(&c, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{page}", page.len(), cors = serve::cors(&c));
                             oc.fetch_sub(1, Relaxed);
                             return;
                         }
@@ -6815,6 +6815,33 @@ fn send_unload_reply(mut w: TcpStream, model: Option<&str>) {
     let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{b}", b.len(), cors = serve::cors(&w));
 }
 
+/// Custom entries of the console's GGUF library, kept in `ai00-library.json` under the models folder so the
+/// built-in catalog in the repo (`library/gguf.json`) stays clean and user favorites survive engine updates.
+fn library_custom(dir: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(dir.join("ai00-library.json")).ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["entries"].as_array().cloned())
+        .unwrap_or_default()
+}
+fn library_save(dir: &Path, entries: &[serde_json::Value]) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("ai00-library.json"), serde_json::to_vec_pretty(&json!({ "entries": entries }))?)?;
+    Ok(())
+}
+fn normalize_hf_repo(input: &str) -> Option<String> {
+    let s = input.trim();
+    let s = s.strip_prefix("https://huggingface.co/")
+        .or_else(|| s.strip_prefix("http://huggingface.co/"))
+        .or_else(|| s.strip_prefix("https://hf-mirror.com/"))
+        .or_else(|| s.strip_prefix("http://hf-mirror.com/"))
+        .unwrap_or(s);
+    let s = s.split(['?', '#']).next()?.trim_end_matches('/');
+    let mut it = s.split('/').filter(|x| !x.is_empty());
+    let (a, b) = (it.next()?, it.next()?);
+    let repo = format!("{a}/{b}");
+    (it.next().is_none() && hf::valid_repo(&repo)).then_some(repo)
+}
+
 fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Loaded>, e: &Engine, s: &Serving, i: usize,
     next: &mut Option<Action>) -> anyhow::Result<()> {
     // The response head of a streamed chat that waited in the queue may be out already: then a refusal is one
@@ -6867,6 +6894,63 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                 "endpoints": {"openai": "/v1", "health": "/health", "web": "/", "chat": "/chat"}
             });
             send(&mut w, "200 OK", info)
+        }
+        // The console's curated GGUF library: the repo catalog (library/gguf.json) plus user favorites stored in
+        // `ai00-library.json` under the models folder.
+        ("GET", "/api/library") => {
+            let builtin: serde_json::Value = serde_json::from_str(ai00_engine::serve::LIBRARY)
+                .unwrap_or_else(|_| json!({"entries": []}));
+            let custom = library_custom(&s.dir);
+            let mut entries = builtin["entries"].as_array().cloned().unwrap_or_default();
+            for mut e in custom.iter().cloned() {
+                if let Some(o) = e.as_object_mut() { o.insert("custom".into(), true.into()); }
+                entries.push(e);
+            }
+            let mut out = builtin;
+            out["entries"] = json!(entries);
+            out["custom_count"] = json!(custom.len());
+            out["dir"] = json!(s.dir);
+            out["hf_endpoint"] = json!(hf::endpoint());
+            send(&mut w, "200 OK", out)
+        }
+        ("POST", "/api/library") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let Some(repo) = v["repo"].as_str().and_then(normalize_hf_repo) else {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "repo must be owner/name or a Hugging Face URL", "type": "invalid_request_error"}}));
+            };
+            let name = v["name"].as_str().map(str::trim).filter(|x| !x.is_empty()).map(String::from)
+                .unwrap_or_else(|| repo.split('/').nth(1).unwrap_or(&repo).to_string());
+            let entry = json!({
+                "id": format!("custom-{}", repo.replace('/', "-").to_lowercase()),
+                "name": name, "repo": repo,
+                "provider": v["provider"].as_str().unwrap_or("Custom"),
+                "family": v["family"].as_str().unwrap_or("Hugging Face"),
+                "params": v["params"].as_str().unwrap_or(""),
+                "quant": v["quant"].as_str().unwrap_or("Q4_K_M"),
+                "tags": v["tags"].as_array().cloned().unwrap_or_else(|| vec![json!("自定义")]),
+                "description": v["description"].as_str().unwrap_or("用户添加到模型库的 Hugging Face GGUF 仓库。")
+            });
+            let mut custom = library_custom(&s.dir);
+            if let Some(pos) = custom.iter().position(|e| e["repo"].as_str() == Some(repo.as_str())) {
+                custom[pos] = entry;
+            } else {
+                custom.push(entry);
+            }
+            match library_save(&s.dir, &custom) {
+                Ok(()) => send(&mut w, "200 OK", json!({"ok": true, "entries": custom})),
+                Err(err) => send(&mut w, "500 Internal Server Error", json!({"error": {"message": format!("{err:#}"), "type": "server_error"}})),
+            }
+        }
+        ("POST", "/api/library/remove") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let repo = v["repo"].as_str().unwrap_or_default();
+            let mut custom = library_custom(&s.dir);
+            let before = custom.len();
+            custom.retain(|e| e["repo"].as_str() != Some(repo));
+            if custom.len() != before && let Err(err) = library_save(&s.dir, &custom) {
+                return send(&mut w, "500 Internal Server Error", json!({"error": {"message": format!("{err:#}"), "type": "server_error"}}));
+            }
+            send(&mut w, "200 OK", json!({"ok": true, "removed": before - custom.len(), "entries": custom}))
         }
         ("GET", "/api/models") => {
             // Keep the remembered model selected, and tell the page whether it is actually asleep.

@@ -64,6 +64,15 @@ Console 的概览 / 模型管理 / 对话测试 / RWKV 实验室 / 系统与连�
 - 原有完整聊天页、模型下载/加载、服务器状态侧栏（速度历史、显存/内存仪表）保留。
 - `GET /api/engine` 返回引擎版本、模型目录、已加载模型路径、后端/GPU/并发/上下文、可执行文件路径与端点信息。
 
+### GGUF 模型库与下载
+
+- Console「模型管理」内置 Ai00-X 维护的推荐 GGUF 目录（[`library/gguf.json`](library/gguf.json)，参考 Unsloth 等社区量化仓库整理）：支持搜索、按来源筛选、推荐量化（如 Q4_K_M / UD-Q4_K_M / UD-Q4_K_XL）优先排序。
+- 输入 Hugging Face `owner/name` 或链接即可查询 `.gguf` 文件并下载；持续显示进度、大小、速度，可取消，完成后自动出现在“本机模型”中直接加载。分片模型（多 shard）会自动一起下载。
+- **维护自己的 GGUF 库**：
+  - 内置目录由仓库里的 `library/gguf.json` 维护（`name / repo / provider / family / params / quant / tags / description`）；
+  - Console 中点击“收藏到模型库”添加自定义仓库，保存在模型目录下的 `ai00-library.json`（升级引擎不覆盖），可在卡片上移除。
+- 下载走服务端网络；国内网络可启动前设置 `HF_ENDPOINT=https://hf-mirror.com`（`/api/hf/files` 与下载共用该端点）。
+
 ## 作为 Rust 库引用
 
 本仓库同时产出库 crate `ai00_engine`（包名 `ai00-engine`），可通过 path 或 git 直接依赖：
