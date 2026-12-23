@@ -36,17 +36,19 @@ Requirements:
 
 The catalog lives in [library/gguf.json](../../library/gguf.json) in this repository (embedded at compile time as `serve::LIBRARY`). It is **MoE-first**, lists only verified repositories primarily supported by this engine, and drops everything older than Qwen3.8-Flash-Next. Current entries (9):
 
-| # | Model | Repository | Recommended quant | MoE | Tags |
-|---:|---|---|---|:---:|---|
-| 1 | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | ✅ | MoE,首选,旗舰,高吞吐 |
-| 2 | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | ✅ | MoE,长上下文,Agent |
-| 3 | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | ✅ | MoE,中文,Agent |
-| 4 | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | ✅ | MoE,Gemma 4,通用 |
-| 5 | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | ✅ | MoE,官方,轻量高吞吐 |
-| 6 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | — | 旗舰,Agent,长上下文 |
-| 7 | Qwen3.8 27B | `unsloth/Qwen3.8-27B-GGUF` | `UD-Q4_K_M` | — | Qwen3.8,质量优先,通用 |
-| 8 | RWKV-7 World v3 2.9B | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | — | RWKV-7,角色扮演,中文 |
-| 9 | RWKV-7 0.1B G1 | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | — | RWKV-7,超轻量,路由/情绪 |
+| # | Model | Repository | Recommended quant | MoE | Recommended VRAM / RAM | Tags |
+|---:|---|---|---|:---:|---|---|
+| 1 | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | ✅ | 24 GB / 64 GB (40–48 GB VRAM for full GPU) | MoE,首选,旗舰,高吞吐 |
+| 2 | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | ✅ | 80 GB / 512 GB (server-class, multi-GPU) | MoE,长上下文,Agent,服务器级 |
+| 3 | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | ✅ | 48 GB / 256 GB (24 GB + expert offload) | MoE,中文,Agent |
+| 4 | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | ✅ | 24 GB / 32 GB (16 GB works) | MoE,Gemma 4,通用 |
+| 5 | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | ✅ | 12 GB / 16 GB | MoE,官方,轻量高吞吐 |
+| 6 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | — | 48 GB / 128 GB (24 GB + expert offload) | 旗舰,Agent,长上下文 |
+| 7 | Qwen3.8 27B | `unsloth/Qwen3.8-27B-GGUF` | `UD-Q4_K_M` | — | 24 GB / 32 GB | Qwen3.8,质量优先,通用 |
+| 8 | RWKV-7 World v3 2.9B | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | — | 4 GB / 8 GB (CPU OK) | RWKV-7,角色扮演,中文 |
+| 9 | RWKV-7 0.1B G1 | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | — | 1 GB / 2 GB | RWKV-7,超轻量,路由/情绪 |
+
+> Recommendations cover model weights plus a typical KV cache; MoE models can run with less VRAM via CPU/GPU expert offload (the table's VRAM assumes that, with full-GPU suggestions in parentheses). Console library cards show each entry's recommended VRAM / RAM. Sizes are based on the actual shards of the recommended quant in each HF repo (Qwen4 UD-Q4_K_M ≈ 32.8 GiB, Gemma 4 UD-Q4_K_M ≈ 16 GiB, MiniCPM5 Q4_K_M ≈ 8.7 GiB, Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB, GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB, Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB, DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB, RWKV 2.9B ≈ 1.8 GiB / 0.1B ≈ 126 MiB).
 
 Entry schema:
 
@@ -99,3 +101,17 @@ Entry schema:
 - Custom library: `ai00-library.json` in the models folder stores repos added via the Console / `POST /api/library`, survives engine upgrades, and can be edited or removed at any time.
 - Downloaded layout: `models/{repo}/{file}`, e.g. `models/mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`, exposed by `/api/models` as `mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`.
 - Library API: `GET /api/library`; add/remove in [API.md](API.md).
+
+## 6. Voice model library (ASR / TTS, Ai00-X official voice library)
+
+Console **Models → Voice Models** manages Ai00-X's official voice library (Hugging Face `cgisky/ai00-x`, mirrored on ModelScope `cgisky/Ai00-X`, defined in [`library/audio.json`](../../library/audio.json)). It only lists our own verified speech models and curated voices; one-click install makes them available in the ASR / TTS demo pages:
+
+| # | Model | Kind | Quant | Recommended VRAM / RAM | Installed files |
+|---:|---|---|---|---|---|
+| 1 | **Qwen3-ASR 0.6B** | ASR | `Q8_0` | 2 GB / 4 GB | `Qwen3-ASR-0.6B-Q8_0.gguf` + `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf` (~1.02 GB) |
+| 2 | **Qwen3-TTS 1.7B** | TTS | `Q4_K_M` | 4 GB / 8 GB | `qwen3_tts_talker.gguf`, `qwen3_tts_predictor.gguf`, `qwen3_assets.gguf`, `mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf`, `tokenizer.json` and **9 official preset voices** (aiden, ryan, vivian, serena, sohee, ono_anna, eric, dylan, uncle_fu; ~1.87 GB total) |
+
+- Install locations: `models/audio/asr/qwen3-asr-0.6b-q8/` and `models/audio/tts/qwen3-tts-1.7b-q4km/`, laid out to match `ai00-engine asr` / `ai00-engine tts --quant q4_k_m` directly; downloads resume from `.part` and can be cancelled.
+- The demo pages start / stop services in one click: the console spawns `ai00-engine asr` / `tts` sidecars (default ports 8091 / 8092) from the current executable. You can also point `AI00_ASR_URL` / `AI00_TTS_URL` at any running service; `AI00_ASR_MODEL_DIR` / `AI00_TTS_MODEL_DIR` override the model dirs (external dirs are never deleted from the console).
+- The TTS demo's voice list is read from `preset_speakers/*.json` in the installed TTS dir (supports both the official `spk_id/spk_emb` and desktop `ref_text/audio_codes/speaker_embedding` schemas), with official voices first.
+- APIs: `GET /api/audio/library`, `POST /api/audio/install`, `POST /api/audio/delete`, `GET /api/audio/status`, `POST /api/audio/start`, `POST /api/audio/stop`, `GET /api/audio/voices`, `POST /api/audio/asr`, `POST /api/audio/tts` — see [API.md](API.md).

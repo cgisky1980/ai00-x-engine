@@ -64,7 +64,8 @@ It also supports newer models from Qwen3.8-Flash-Next onward (e.g. Qwen3.8-Flash
 ### 5. OpenAI / Anthropic-compatible server and Web Console
 
 - **OpenAI-compatible API**: `POST /v1/chat/completions` (streaming/non-streaming), `GET /v1/models`, `POST /v1/messages` (Anthropic shape); supports `temperature / top_k / top_p / seed`, API keys, MCP tool calls, prefix caching (extended chats only prefill the new part), `--parallel` slots, and `--router` multi-model routing.
-- **Web Console** (`/`): modern dark/light console — Overview (model/resources/recent throughput), Models (**Library**, **Downloaded management**, load by path), Playground (real `/v1/chat/completions` calls with decode / prefill / TTFT), RWKV Lab, and System & Connection.
+- **Web Console** (`/`): modern dark/light console with **Chinese / English i18n switching** — Overview (model/resources/recent throughput), Models (**Library**, **Voice Models**, **Downloaded**, load by path, recommended VRAM / RAM on every model), **ASR demo page** (upload or record audio → transcript), **TTS demo page** (official preset voices, style instruction, playback and WAV export), Playground (real `/v1/chat/completions` calls), RWKV Lab, **Docs page** (bundled zh/en README / USAGE / MODELS / API), and System & Connection.
+- **Ai00-X official voice library (ASR / TTS)**: one-click install and management of our own speech models under Models → Voice Models ([`library/audio.json`](../../library/audio.json), hosted at `cgisky/ai00-x`, mirrored on ModelScope `cgisky/Ai00-X`): Qwen3-ASR 0.6B Q8_0 (~1.02 GB) and Qwen3-TTS 1.7B Q4_K_M (~1.87 GB with talker / predictor / assets, mtmd decoder, tokenizer and **9 official preset voices**). The demo pages start/stop local voice services, transcribe/synthesize, play audio and export WAV.
 - **GGUF library and downloads**:
   - Built-in [library/gguf.json](../../library/gguf.json) catalog, **MoE-first**, with search, provider / MoE filters, and recommended-quant ordering (`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`).
   - Enter a Hugging Face `owner/name` or URL to list `.gguf` files and download with progress / size / speed, cancellation, and automatic whole-group download for sharded models; supports `HF_ENDPOINT` mirrors (e.g. `https://hf-mirror.com`).
@@ -150,8 +151,9 @@ See [USAGE.md](USAGE.md) for full options, [MODELS.md](MODELS.md) for supported 
 
 ### GGUF library and downloads
 
-- The Console's Models page has two tabs: **Library** and **Downloaded**.
-- **Library** ([`library/gguf.json`](../../library/gguf.json)): MoE models first, followed by Qwen3.8-Flash-Next and newer models and RWKV-7; supports search, provider / MoE filters, and recommended-quant ordering.
+- The Console's Models page has three tabs: **Library**, **Voice Models** and **Downloaded**; the whole UI can switch between Chinese and English (i18n).
+- **Library** ([`library/gguf.json`](../../library/gguf.json)): MoE models first, followed by Qwen3.8-Flash-Next and newer models and RWKV-7; supports search, provider / MoE filters, and recommended-quant ordering; every card shows **recommended VRAM / RAM** and a hardware note.
+- **Voice Models** ([`library/audio.json`](../../library/audio.json)): Ai00-X official voice library (`cgisky/ai00-x`) managing Qwen3-ASR / Qwen3-TTS and official preset voices, with progress / cancel / reinstall / delete; installed models are ready for the ASR / TTS demo pages.
 - **Download**: enter a Hugging Face `owner/name` or URL to query and download; sharded models are downloaded as a group; set `HF_ENDPOINT=https://hf-mirror.com` for mirrors.
 - **Downloaded**: shows the models folder, count and total size; supports search, load/unload, load by path, and deletion (`POST /api/models/delete`).
 - **Maintain your own library**: the built-in catalog lives in `library/gguf.json` (`id / name / repo / provider / family / params / quant / moe / tags / description`); repos added via "Add to library" are saved to `ai00-library.json` in the models folder.
@@ -176,6 +178,9 @@ See [USAGE.md](USAGE.md) for full options, [MODELS.md](MODELS.md) for supported 
 | GET | `/api/models` | Local models and default options |
 | POST | `/api/load` / `/api/unload` | Load or switch model / unload current model |
 | POST | `/api/models/delete` | Delete a downloaded GGUF inside the models folder (unload first if running) |
+| GET | `/api/audio/library` · `POST /api/audio/install` · `POST /api/audio/delete` | Official voice library, install/delete ASR / TTS models |
+| GET/POST | `/api/audio/status` · `/api/audio/start` · `/api/audio/stop` · `/api/audio/voices` · `/api/audio/asr` · `/api/audio/tts` | Voice service state/control, preset voices, ASR/TTS demo proxies |
+| GET | `/api/docs` | Bundled documentation (Markdown, zh/en) |
 | GET | `/api/stats` | Runtime status, VRAM/RAM, recent throughput |
 
 ---
@@ -198,7 +203,8 @@ src/
   web/console.html     Embedded Web Console (single page, no framework, dark/light)
   web/index.html       Classic chat workspace (embedded)
   web/fonts/           Self-hosted Geist / Geist Mono fonts (SIL OFL 1.1)
-library/gguf.json      Built-in GGUF model library catalog
+library/gguf.json      Built-in GGUF model library catalog (with recommended VRAM / RAM)
+library/audio.json     Built-in Ai00-X official voice library (ASR / TTS + preset voices)
 docs/zh/               Chinese documentation (README / USAGE / MODELS / API / THANKS)
 docs/en/               English documentation (README / USAGE / MODELS / API / THANKS)
 ```

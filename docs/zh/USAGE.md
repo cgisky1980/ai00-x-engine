@@ -163,6 +163,8 @@ ai00-engine bench --model D:\models\qwen4-35b-a3b.gguf --gpu --pp 512,4096 --tg 
 | `STRATA_MCP` | `--mcp` 的默认值 |
 | `NO_COLOR` | 设为 `1` 关闭彩色输出 |
 | `AI00_ENGINE_EXE` | 桌面客户端定位引擎可执行文件的覆盖变量 |
+| `AI00_ASR_URL` / `AI00_TTS_URL` | Console 语音演示页代理访问的 ASR / TTS 服务地址（默认 `http://127.0.0.1:8091` / `8092`） |
+| `AI00_ASR_MODEL_DIR` / `AI00_TTS_MODEL_DIR` | 覆盖 ASR / TTS 模型目录（用于复用已有本地模型，不参与 Console 删除管理） |
 
 其它调优/调试环境变量见 [English USAGE · Environment](../en/USAGE.md) 与源码。
 

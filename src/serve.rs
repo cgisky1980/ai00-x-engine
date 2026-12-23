@@ -108,6 +108,8 @@ pub fn read_request_limited(r: &mut impl BufRead, max_body: usize, big: &dyn Fn(
     let max: usize = match q.path.split('?').next().unwrap_or_default() {
         "/api/chat" if q.method == "POST" && big(&q) => max_body.max(256 << 20),
         "/api/sandbox/file" if q.method == "POST" && big(&q) => max_body.max(48 << 20),
+        // Raw 16 kHz f32le PCM for the console's ASR demo: 64 MiB is about 17 minutes of audio.
+        "/api/audio/asr" if q.method == "POST" => max_body.max(64 << 20),
         _ => max_body,
     };
     // Never sized up front: memory follows the bytes that arrive, not the size the client claims. A short body is
@@ -448,6 +450,24 @@ pub const PAGE: &str = include_str!("web/index.html");
 pub const CONSOLE: &str = include_str!("web/console.html");
 /// The curated Ai00-X GGUF model library served by `/api/library` (maintained in `library/gguf.json`).
 pub const LIBRARY: &str = include_str!("../library/gguf.json");
+/// The curated Ai00-X voice (ASR/TTS) model library served by `/api/audio/library` (`library/audio.json`).
+pub const AUDIO_LIBRARY: &str = include_str!("../library/audio.json");
+/// Embedded documentation for the console's Docs page: (language, doc id, title, markdown).
+pub const DOCS: &[(&str, &str, &str, &str)] = &[
+    ("zh", "readme", "项目总览", include_str!("../docs/zh/README.md")),
+    ("zh", "usage", "使用文档", include_str!("../docs/zh/USAGE.md")),
+    ("zh", "models", "模型与模型库", include_str!("../docs/zh/MODELS.md")),
+    ("zh", "api", "HTTP API", include_str!("../docs/zh/API.md")),
+    ("en", "readme", "Overview", include_str!("../docs/en/README.md")),
+    ("en", "usage", "Usage", include_str!("../docs/en/USAGE.md")),
+    ("en", "models", "Models & Library", include_str!("../docs/en/MODELS.md")),
+    ("en", "api", "HTTP API", include_str!("../docs/en/API.md")),
+];
+/// Title and markdown of one embedded doc (`lang` is `zh` or `en`; anything else falls back to `zh`).
+pub fn doc(lang: &str, doc: &str) -> Option<(&'static str, &'static str)> {
+    let lang = if lang == "en" { "en" } else { "zh" };
+    DOCS.iter().find(|d| d.0 == lang && d.1 == doc).map(|d| (d.2, d.3))
+}
 /// Self-hosted Geist / Geist Mono fonts for the console (SIL OFL 1.1, see `web/fonts/Geist-OFL.txt`).
 pub const FONTS: &[(&str, &str, &[u8])] = &[
     ("Geist-latin.woff2", "font/woff2", include_bytes!("web/fonts/Geist-latin.woff2")),

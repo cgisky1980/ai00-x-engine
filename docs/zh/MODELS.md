@@ -36,17 +36,19 @@
 
 内置目录由仓库内 [library/gguf.json](../../library/gguf.json) 维护（`serve::LIBRARY` 编译期内嵌），**MoE 优先置前**，仅收录经过验证、本引擎主要支持的仓库；Qwen3.8-Flash-Next 之前的旧款不再列出。当前共 9 条：
 
-| # | 模型 | 仓库 | 推荐量化 | MoE | 标签 |
-|---:|---|---|---|:---:|---|
-| 1 | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | ✅ | MoE、首选、旗舰、高吞吐 |
-| 2 | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | ✅ | MoE、长上下文、Agent |
-| 3 | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | ✅ | MoE、中文、Agent |
-| 4 | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | ✅ | MoE、Gemma 4、通用 |
-| 5 | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | ✅ | MoE、官方、轻量高吞吐 |
-| 6 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | — | 旗舰、Agent、长上下文 |
-| 7 | Qwen3.8 27B | `unsloth/Qwen3.8-27B-GGUF` | `UD-Q4_K_M` | — | Qwen3.8、质量优先、通用 |
-| 8 | RWKV-7 World v3 2.9B | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | — | RWKV-7、角色扮演、中文 |
-| 9 | RWKV-7 0.1B G1 | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | — | RWKV-7、超轻量、路由/情绪 |
+| # | 模型 | 仓库 | 推荐量化 | MoE | 推荐显存 / 内存 | 标签 |
+|---:|---|---|---|:---:|---|---|
+| 1 | **Qwen4 35B-A3B** | `unsloth/Qwen4-35B-A3B-GGUF` | `UD-Q4_K_M` | ✅ | 24 GB / 64 GB（全量 GPU 建议 40–48 GB 显存） | MoE、首选、旗舰、高吞吐 |
+| 2 | **DeepSeek-V4.1-Flash-1214** | `unsloth/DeepSeek-V4.1-Flash-1214-GGUF` | `UD-Q4_K_XL` | ✅ | 80 GB / 512 GB（服务器级，多卡） | MoE、长上下文、Agent、服务器级 |
+| 3 | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | ✅ | 48 GB / 256 GB（24 GB + 专家卸载） | MoE、中文、Agent |
+| 4 | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | ✅ | 24 GB / 32 GB（16 GB 可运行） | MoE、Gemma 4、通用 |
+| 5 | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | ✅ | 12 GB / 16 GB | MoE、官方、轻量高吞吐 |
+| 6 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | — | 48 GB / 128 GB（24 GB + 专家卸载） | 旗舰、Agent、长上下文 |
+| 7 | Qwen3.8 27B | `unsloth/Qwen3.8-27B-GGUF` | `UD-Q4_K_M` | — | 24 GB / 32 GB | Qwen3.8、质量优先、通用 |
+| 8 | RWKV-7 World v3 2.9B | `mollysama/RWKV-7-World-v3-2.9B-GGUF` | `Q4_K_M` | — | 4 GB / 8 GB（CPU 也可） | RWKV-7、角色扮演、中文 |
+| 9 | RWKV-7 0.1B G1 | `mradermacher/rwkv7-0.1B-g1-GGUF` | `Q4_K_M` | — | 1 GB / 2 GB | RWKV-7、超轻量、路由/情绪 |
+
+> 推荐配置为包含模型权重 + 常规 KV 缓存的推荐值；MoE 模型可配合 CPU/GPU 专家卸载在更小显存运行，表中显存已考虑该场景，备注给出全量 GPU 建议。Console 模型库卡片会直接显示每项的推荐显存/内存。文件大小据对应 Hugging Face 仓库推荐量化实际分片统计（Qwen4 UD-Q4_K_M ≈ 32.8 GiB、Gemma 4 UD-Q4_K_M ≈ 16 GiB、MiniCPM5 Q4_K_M ≈ 8.7 GiB、Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB、GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB、Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB、DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB、RWKV 2.9B ≈ 1.8 GiB / 0.1B ≈ 126 MiB）。
 
 条目字段：
 
@@ -99,3 +101,17 @@
 - 自定义模型库：`ai00-library.json` 位于模型目录下，保存通过 Console / `POST /api/library` 收藏的仓库，升级引擎不覆盖，可随时移除。
 - 下载目录结构：`模型目录/{repo}/{file}`，例如 `models/mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`，在 `/api/models` 中 id 为 `mradermacher/rwkv7-0.1B-g1.Q4_K_M.gguf`。
 - 模型库列表接口：`GET /api/library`；收藏/移除见 [API.md](API.md)。
+
+## 6. 语音模型库（ASR / TTS，Ai00-X 官方语音库）
+
+Console「模型管理 → 语音模型」单独管理 **Ai00-X 官方语音库**（Hugging Face `cgisky/ai00-x`，ModelScope `cgisky/Ai00-X` 同步，目录定义在 [`library/audio.json`](../../library/audio.json)），只收录自家验证过的语音模型与官方预置音色，一键安装后自动出现在 ASR / TTS 演示页：
+
+| # | 模型 | 类型 | 量化 | 推荐显存 / 内存 | 安装内容 |
+|---:|---|---|---|---|---|
+| 1 | **Qwen3-ASR 0.6B** | ASR | `Q8_0` | 2 GB / 4 GB | `Qwen3-ASR-0.6B-Q8_0.gguf` + `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf`（约 1.02 GB） |
+| 2 | **Qwen3-TTS 1.7B** | TTS | `Q4_K_M` | 4 GB / 8 GB | `qwen3_tts_talker.gguf`、`qwen3_tts_predictor.gguf`、`qwen3_assets.gguf`、`mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf`、`tokenizer.json` 与 **9 个官方预置音色**（aiden、ryan、vivian、serena、sohee、ono_anna、eric、dylan、uncle_fu，共约 1.87 GB） |
+
+- 安装位置：`模型目录/audio/asr/qwen3-asr-0.6b-q8/` 与 `模型目录/audio/tts/qwen3-tts-1.7b-q4km/`，布局与 `ai00-engine asr` / `ai00-engine tts --quant q4_k_m` 直接兼容；支持断点续传（`.part`）与取消。
+- 语音演示页一键「启动服务 / 停止服务」：console 用当前可执行文件拉起 `ai00-engine asr` / `tts` 子进程（默认端口 8091 / 8092），也可手动启动后用环境变量 `AI00_ASR_URL` / `AI00_TTS_URL` 指向任意地址；`AI00_ASR_MODEL_DIR` / `AI00_TTS_MODEL_DIR` 可覆盖模型目录（使用外部已有模型目录时不会提供在线删除）。
+- TTS 演示页的音色列表直接读取已安装 TTS 模型目录的 `preset_speakers/*.json`（同时兼容官方 `spk_id/spk_emb` 与桌面端 `ref_text/audio_codes/speaker_embedding` 两种格式），官方音色排在前面。
+- 相关接口：`GET /api/audio/library`、`POST /api/audio/install`、`POST /api/audio/delete`、`GET /api/audio/status`、`POST /api/audio/start`、`POST /api/audio/stop`、`GET /api/audio/voices`、`POST /api/audio/asr`、`POST /api/audio/tts`，详见 [API.md](API.md)。

@@ -18,6 +18,12 @@ pub struct Progress {
     pub running: bool,
     pub cancel: bool,
     pub error: Option<String>,
+    /// `audio` for a voice-model install from `/api/audio/install`; absent for a chat-page GGUF download.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Audio library entry id of an install running on this progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// A GET with timeouts for a stalled connection: 30 s to connect, 60 s for the response and for each read of the
@@ -119,4 +125,61 @@ pub fn download(repo: &str, file: &str, dir: &Path, p: &Mutex<Progress>) -> anyh
         p.lock().unwrap().done = before;
     }
     Ok(())
+}
+
+/// Downloads any file of `repo` (`file` is its repo-relative path, e.g. `tts/tokenizer/tokenizer.json`) into the exact
+/// `dest` path, resuming a `.part` file left next to it. `base` is the bytes finished before this file and `total_all`
+/// the overall total, so `p` carries whole-install progress. Returns the bytes of this file.
+pub fn download_to(repo: &str, file: &str, dest: &Path, size: u64, p: &Mutex<Progress>, base: u64, total_all: u64) -> anyhow::Result<u64> {
+    ensure!(valid_repo(repo), "{repo:?} is not a Hugging Face repo name (owner/name)");
+    let parts: Vec<&str> = file.split('/').collect();
+    let safe = !parts.is_empty() && parts.iter().all(|c| !c.is_empty() && *c != "." && *c != ".." && !c.contains('\\') && !c.contains(':') && !c.chars().any(char::is_control));
+    ensure!(safe, "{repo} has a file path ai00-engine does not save: {file:?}");
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    if let Ok(m) = std::fs::metadata(dest) {
+        if size == 0 || m.len() == size {
+            let mut g = p.lock().unwrap();
+            g.file = file.to_string();
+            g.done = base + m.len().min(size);
+            g.total = total_all;
+            return Ok(m.len());
+        }
+        // A wrong-size leftover from an older library version is replaced.
+        std::fs::remove_file(dest).with_context(|| format!("replace {}", dest.display()))?;
+    }
+    let mut part_name = dest.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    part_name.push(".part");
+    let part = dest.with_file_name(part_name);
+    let mut have = std::fs::metadata(&part).map_or(0, |m| m.len());
+    if size > 0 && have > size {
+        have = 0;
+        let _ = std::fs::remove_file(&part);
+    }
+    if size == 0 || have < size {
+        let url = format!("{}/{repo}/resolve/main/{file}", endpoint());
+        let r = get(&url, None).header("Range", format!("bytes={have}-")).call().with_context(|| format!("download {file}"))?;
+        if r.status() != 206 { have = 0; }
+        let mut out = std::fs::OpenOptions::new().create(true).write(true).append(have > 0).truncate(have == 0).open(&part)?;
+        let (mut rd, mut buf) = (r.into_body().into_reader(), vec![0u8; 1 << 20]);
+        loop {
+            let n = rd.read(&mut buf).with_context(|| format!("download {file}"))?;
+            if n == 0 { break; }
+            out.write_all(&buf[..n]).with_context(|| format!("write {}", part.display()))?;
+            have += n as u64;
+            let mut g = p.lock().unwrap();
+            g.file = file.to_string();
+            g.done = base + have;
+            g.total = total_all;
+            if g.cancel { bail!("cancelled ({} kept, the next install resumes it)", part.display()); }
+        }
+    }
+    ensure!(size == 0 || have == size, "{file}: received {have} of {size} bytes");
+    std::fs::rename(&part, dest)?;
+    let mut g = p.lock().unwrap();
+    g.file = file.to_string();
+    g.done = base + have;
+    g.total = total_all;
+    Ok(have)
 }

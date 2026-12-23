@@ -723,6 +723,8 @@ Experts that do not fit in VRAM are read from the GGUF through the page cache.
 | `STRATA_BATCH_MIN` | Requests decoding at once from which `--parallel` uses the batched forward. |
 | `STRATA_VISION_CPU=1` | Keeps the image encoder on the CPU with `--gpu`. |
 | `STRATA_IMAGE_MIN_TOKENS=N`, `STRATA_IMAGE_MAX_TOKENS=N` | Image token budget. A smaller image is scaled up to at least N tokens, a bigger one down to at most N. |
+| `AI00_ASR_URL` / `AI00_TTS_URL` | ASR / TTS service URLs used by the console's speech demo proxies (default `http://127.0.0.1:8091` / `8092`). |
+| `AI00_ASR_MODEL_DIR` / `AI00_TTS_MODEL_DIR` | Override the ASR / TTS model dirs (for reusing an existing local dir; not deleted by the console). |
 | `STRATA_VERBOSE=1` | Prints the developer lines: what the driver offers, memory details, worker counters. Add them to a bug report. |
 | `STRATA_WARMUP=0` | Skips the warm-up prefill of `serve`. |
 | `STRATA_PRELOAD` | `1` forces the background read of the model files, `0` turns it off. |

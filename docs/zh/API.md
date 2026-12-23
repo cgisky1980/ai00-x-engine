@@ -150,6 +150,28 @@ OpenAI 形状的向量接口。`input` 可以是：
 
 下载文件落盘到 `模型目录/{repo}/{file}`，完成后自动出现在 `/api/models` 的已下载列表中。
 
+## 3.1 语音模型库与 ASR/TTS 演示代理
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/audio/library` | Ai00-X 官方语音模型库（`library/audio.json`）：返回 `entries[]`（含 `kind=asr|tts`、`quant`、`files[]`、`size`、`vram_gb`、`ram_gb`、`install_dir`、`installed`、`present_bytes`、`model_dir`）与 `repo`、`hf_endpoint` |
+| POST | `/api/audio/install` | 安装语音模型：`{"id":"qwen3-tts-1.7b-q4km"}`。多文件从官方仓库 `cgisky/ai00-x` 依次下载到 `模型目录/<install_dir>`（保留 `gguf_q4_k_m/`、`mtmd/`、`tokenizer/`、`preset_speakers/` 布局）；返回 202 进度（`kind:"audio"`、`target`、`done`、`total`）；已安装返回 `already_installed:true`；已有下载任务返回 409；取消走 `POST /api/download/cancel`（保留 `.part` 续传） |
+| POST | `/api/audio/delete` | 删除已安装语音模型：`{"id":"..."}`；仅删除模型目录内条目目录（外部环境变量目录、运行中的服务返回 409）；返回 `{"ok":true,"removed","freed_bytes"}`，自动清理空父目录 |
+| GET | `/api/audio/status` | 返回 `{asr:{...}, tts:{...}}`：`url`、`up`（健康探测）、`managed`（console 启动的子进程）、`installed`、`model_dir`、`entry_id`、`name`、`quant` |
+| POST | `/api/audio/start` | 启动语音服务：`{"kind":"asr"|"tts", "gpu":true}`；由 console 用当前可执行文件拉起 `ai00-engine asr/tts`（默认端口 8091 / 8092），等待 `/health` 就绪（最长 240s），返回状态对象；未安装返回 400 |
+| POST | `/api/audio/stop` | 停止由 console 启动的语音服务：`{"kind":"asr"|"tts"}`，返回状态对象 |
+| GET | `/api/audio/voices` | 读取已安装 TTS 模型目录 `preset_speakers/**.json` 的音色元数据（`id`、`name`、`description`、`gender`、`age`、`dialect`、`ref_text`、`official`），`official` 排前，最多 400 条；`index.json` 跳过 |
+| POST | `/api/audio/asr[?language=Chinese]` | ASR 演示代理：请求体为原始 16 kHz 单声道 f32le PCM（`Content-Type: application/octet-stream`，最大 64 MiB）；转发到 `AI00_ASR_URL`（默认 `http://127.0.0.1:8091`）的 `/v1/asr`，返回 `{"text":"...","elapsed_ms":N}`；服务不可用返回 503 |
+| POST | `/api/audio/tts` | TTS 演示代理：JSON `{"text":"...", "voice_id":"aiden"?, "instruct":"...", "temperature":0.7, ...}`；后端按 `voice_id` 加载预置音色（同时兼容官方 `spk_emb` 与桌面 `speaker_embedding` 格式），转发到 `AI00_TTS_URL`（默认 `http://127.0.0.1:8092`）的 `/v1/tts`；成功返回原始 24 kHz 单声道 f32le PCM（`X-Sample-Rate: 24000`、`X-Elapsed-Ms`），服务不可用返回 503 |
+
+语音服务地址/目录可用环境变量覆盖：`AI00_ASR_URL`、`AI00_TTS_URL`、`AI00_ASR_MODEL_DIR`、`AI00_TTS_MODEL_DIR`。
+
+### 内嵌文档
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/docs?doc=readme|usage|models|api&lang=zh|en` | 返回 Console「说明文档」页所需的内嵌 Markdown：`{"doc","lang","title","markdown"}`（编译期内嵌 `docs/zh`、`docs/en` 文档）；未知 doc/lang 回退返回 404 / zh |
+
 ## 4. 配置与兼容说明
 
 - 服务对 `GET /`（Ai00-X Engine Console）、`GET /chat`（经典聊天工作台）、静态字体 `/fonts/*` 提供内嵌资源，均带 `Cache-Control: no-store`。

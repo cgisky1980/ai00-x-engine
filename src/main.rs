@@ -4109,7 +4109,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 });
             });
             let s = Serving { rx: rx.into(), waiting, stop, addr, allowed_hosts, keys, usage, max_tokens: host.max_tokens.unwrap_or(usize::MAX), dir, model: model.clone(), extra,
-                dl: Default::default(), stats, opts: Default::default(), idle: host.auto_unload.map(Duration::from_secs).into(), asleep: Default::default(), parked: Default::default(), alias: host.alias,
+                dl: Default::default(), audio_children: Default::default(), stats, opts: Default::default(), idle: host.auto_unload.map(Duration::from_secs).into(), asleep: Default::default(), parked: Default::default(), alias: host.alias,
                 slot_dir: host.slot_save_path, routed, base: engine.clone() };
             // The model to load next and the /api/load request waiting for the outcome (none for --model).
             let mut next = model.map(ModelTarget::file).or(load).map(|p| (p, None));
@@ -5845,6 +5845,8 @@ struct Serving {
     base: Engine,
     /// The Hugging Face download running on its own thread, or the last one.
     dl: std::sync::Arc<std::sync::Mutex<hf::Progress>>,
+    /// ASR / TTS sidecar processes started from the console's voice demo pages (kind -> child).
+    audio_children: std::sync::Mutex<std::collections::HashMap<String, std::process::Child>>,
     stats: std::sync::Arc<std::sync::Mutex<serve::Stats>>,
     /// Load options of the last /api/load (`Engine::with`), applied before the next model loads.
     opts: std::sync::Mutex<serde_json::Value>,
@@ -6842,6 +6844,249 @@ fn normalize_hf_repo(input: &str) -> Option<String> {
     (it.next().is_none() && hf::valid_repo(&repo)).then_some(repo)
 }
 
+/// Resolved ASR / TTS service endpoint (`AI00_ASR_URL` / `AI00_TTS_URL`, else the CLI defaults).
+fn audio_url(kind: &str) -> String {
+    let (key, def) = if kind == "tts" { ("AI00_TTS_URL", "http://127.0.0.1:8092") } else { ("AI00_ASR_URL", "http://127.0.0.1:8091") };
+    std::env::var(key).ok().map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| def.to_string())
+}
+/// `host:port` of an http URL, for spawning the sidecar on the same address.
+fn audio_addr(url: &str) -> Option<String> {
+    let s = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let host = s.split('/').next()?;
+    host.contains(':').then(|| host.to_string())
+}
+fn audio_entries() -> Vec<serde_json::Value> {
+    serde_json::from_str::<serde_json::Value>(ai00_engine::serve::AUDIO_LIBRARY).ok()
+        .and_then(|v| v["entries"].as_array().cloned()).unwrap_or_default()
+}
+fn audio_entry(id: &str) -> Option<serde_json::Value> { audio_entries().into_iter().find(|e| e["id"].as_str() == Some(id)) }
+fn audio_env_dir(kind: &str) -> Option<PathBuf> {
+    let key = if kind == "tts" { "AI00_TTS_MODEL_DIR" } else { "AI00_ASR_MODEL_DIR" };
+    std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+/// Joins a relative path with only normal components (no absolute paths, `..`, prefixes or separators inside a part).
+fn safe_rel_join(root: &Path, rel: &str) -> Option<PathBuf> {
+    let p = Path::new(rel);
+    (!p.is_absolute() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))).then(|| root.join(p))
+}
+/// Where an audio library entry lives: `AI00_<KIND>_MODEL_DIR` if set, else `<models dir>/<install_dir>`.
+fn audio_dir_for(base: &Path, entry: &serde_json::Value) -> PathBuf {
+    let kind = entry["kind"].as_str().unwrap_or("asr");
+    if let Some(d) = audio_env_dir(kind) { return d; }
+    let rel = entry["install_dir"].as_str().unwrap_or("audio/asr");
+    safe_rel_join(base, rel).unwrap_or_else(|| base.join("audio").join(kind))
+}
+/// Destination of one repo file in an audio entry: under the entry dir with `source_prefix` stripped.
+fn audio_file_dest(dir: &Path, entry: &serde_json::Value, path: &str) -> Option<PathBuf> {
+    let prefix = entry["source_prefix"].as_str().unwrap_or("");
+    let rel = path.strip_prefix(prefix).unwrap_or(path);
+    safe_rel_join(dir, rel)
+}
+/// (all files present with the expected sizes, bytes present) for an audio library entry.
+fn audio_present(dir: &Path, entry: &serde_json::Value) -> (bool, u64) {
+    let kind = entry["kind"].as_str().unwrap_or("");
+    if audio_env_dir(kind).is_some() {
+        let ok = dir.is_dir();
+        return (ok, if ok { entry["size"].as_u64().unwrap_or(0) } else { 0 });
+    }
+    let files = entry["files"].as_array().cloned().unwrap_or_default();
+    let mut present = 0u64;
+    let mut all = !files.is_empty();
+    for f in &files {
+        let path = f["path"].as_str().unwrap_or_default();
+        let size = f["size"].as_u64().unwrap_or(0);
+        let Some(dest) = audio_file_dest(dir, entry, path) else { all = false; continue };
+        match std::fs::metadata(&dest) {
+            Ok(m) if size == 0 || m.len() == size => present += m.len(),
+            Ok(m) => { present += m.len().min(size); all = false; }
+            Err(_) => { all = false; }
+        }
+    }
+    (all, present)
+}
+/// The audio library entry of `kind` (`asr` / `tts`) and its model dir.
+fn audio_model_dir(base: &Path, kind: &str) -> Option<(serde_json::Value, PathBuf)> {
+    let entry = audio_entries().into_iter().find(|e| e["kind"].as_str() == Some(kind))?;
+    let dir = audio_dir_for(base, &entry);
+    Some((entry, dir))
+}
+/// Quick health probe of an ASR / TTS service (`GET /health`).
+fn http_probe(url: &str) -> bool {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_millis(500)))
+        .timeout_recv_response(Some(Duration::from_millis(1200)))
+        .timeout_global(Some(Duration::from_millis(2000)))
+        .build().into();
+    agent.get(&format!("{url}/health")).call().is_ok()
+}
+/// POST bytes to a local ASR / TTS service and return (status, content type, body bytes).
+fn proxy_post(url: &str, content_type: &str, body: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(3)))
+        .timeout_per_read(Some(Duration::from_secs(120)))
+        .timeout_global(Some(Duration::from_secs(900)))
+        .http_status_as_error(false)
+        .build().into();
+    let mut r = agent.post(url).header("Content-Type", content_type).send(body).map_err(|e| format!("{e}"))?;
+    let status = r.status().as_u16();
+    let ct = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
+    let mut buf = Vec::new();
+    r.body_mut().as_reader().read_to_end(&mut buf).map_err(|e| format!("读取响应失败：{e}"))?;
+    Ok((status, ct, buf))
+}
+/// Voice metadata of the preset speaker JSON files under an installed TTS model dir.
+fn audio_voices(dir: &Path) -> Vec<serde_json::Value> {
+    let base = dir.join("preset_speakers");
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    fn walk(base: &Path, d: &Path, depth: usize, out: &mut Vec<serde_json::Value>) {
+        if depth > 3 || out.len() >= 400 { return; }
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for p in rd.flatten().map(|e| e.path()) {
+            if p.is_dir() { walk(base, &p, depth + 1, out); continue; }
+            if p.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("json")) { continue; }
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if stem == "index" { continue; }
+            let rel = p.strip_prefix(base).unwrap_or(&p).with_extension("");
+            let id = rel.to_string_lossy().replace('\\', "/");
+            let Some(v) = std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) else { continue };
+            let name = v["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(stem).to_string();
+            let official = !id.contains('/');
+            let mut item = json!({
+                "id": id, "name": name,
+                "description": v["description"].as_str().unwrap_or(""),
+                "ref_text": v["ref_text"].as_str().unwrap_or(""),
+                "official": official
+            });
+            for k in ["gender", "age", "dialect", "origin_id", "tags"] {
+                if let Some(x) = v.get(k) && !x.is_null() { item[k] = x.clone(); }
+            }
+            out.push(item);
+            if out.len() >= 400 { return; }
+        }
+    }
+    walk(&base, &base, 0, &mut out);
+    out.sort_by(|a, b| {
+        let oa = a["official"].as_bool().unwrap_or(false);
+        let ob = b["official"].as_bool().unwrap_or(false);
+        ob.cmp(&oa).then_with(|| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or("")))
+    });
+    out
+}
+/// Reads one TTS preset speaker JSON (official `spk_emb` or desktop `speaker_embedding` schema) into a TTS `voice`
+/// object, defaulting to the first available preset when `voice_id` is empty.
+fn load_voice(dir: &Path, voice_id: Option<&str>) -> anyhow::Result<serde_json::Value> {
+    let base = dir.join("preset_speakers");
+    let file = match voice_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => {
+            let rel = format!("{id}.json");
+            safe_rel_join(&base, &rel).filter(|p| p.is_file()).with_context(|| format!("voice not found: {id}"))?
+        }
+        None => {
+            let first = audio_voices(dir).into_iter().find_map(|v| v["id"].as_str().map(String::from));
+            match first.and_then(|id| safe_rel_join(&base, &format!("{id}.json")).filter(|p| p.is_file())) {
+                Some(p) => p,
+                None => anyhow::bail!("no TTS voice presets found under {}; install the TTS model or set AI00_TTS_MODEL_DIR", dir.display()),
+            }
+        }
+    };
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file)?)?;
+    let embedding = v.get("speaker_embedding").or_else(|| v.get("spk_emb")).cloned().unwrap_or_else(|| json!([]));
+    anyhow::ensure!(embedding.as_array().is_some_and(|a| a.len() >= 2048), "voice {} has no speaker embedding (need >= 2048 values)", file.display());
+    Ok(json!({
+        "ref_text": v["ref_text"].as_str().unwrap_or(""),
+        "audio_codes": v["audio_codes"].as_array().cloned().unwrap_or_default(),
+        "speaker_embedding": embedding
+    }))
+}
+fn dir_size(p: &Path) -> u64 {
+    let mut total = 0;
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_dir() { total += dir_size(&path); }
+            else if let Ok(m) = std::fs::metadata(&path) { total += m.len(); }
+        }
+    }
+    total
+}
+fn audio_status_one(s: &Serving, kind: &str) -> serde_json::Value {
+    let url = audio_url(kind);
+    let up = http_probe(&url);
+    let managed = s.audio_children.lock().unwrap().contains_key(kind);
+    let (entry, dir) = match audio_model_dir(&s.dir, kind) { Some((e, d)) => (Some(e), Some(d)), None => (None, None) };
+    let installed = entry.as_ref().and_then(|e| dir.as_ref().map(|d| audio_present(d, e).0)).unwrap_or(false);
+    json!({
+        "kind": kind, "url": url, "up": up, "managed": managed, "installed": installed,
+        "entry_id": entry.as_ref().and_then(|e| e["id"].as_str()),
+        "name": entry.as_ref().and_then(|e| e["name"].as_str()),
+        "model_dir": dir.map(|d| d.display().to_string()),
+        "quant": entry.as_ref().and_then(|e| e["quant_arg"].as_str()).filter(|q| !q.is_empty())
+    })
+}
+fn audio_status_all(s: &Serving) -> serde_json::Value {
+    json!({"asr": audio_status_one(s, "asr"), "tts": audio_status_one(s, "tts")})
+}
+/// Spawns `ai00-engine asr|tts` for an installed voice model and waits until `/health` answers (240 s at most).
+fn audio_start(s: &Serving, kind: &str, gpu: bool) -> anyhow::Result<serde_json::Value> {
+    let url = audio_url(kind);
+    if http_probe(&url) { return Ok(audio_status_all(s)); }
+    let Some((entry, dir)) = audio_model_dir(&s.dir, kind) else { anyhow::bail!("{kind} 模型未在语音模型库中定义") };
+    let (installed, _) = audio_present(&dir, &entry);
+    if !installed { anyhow::bail!("{kind} 语音模型尚未安装，请先在「模型管理 → 语音模型」中安装"); }
+    let Some(addr) = audio_addr(&url) else { anyhow::bail!("无法解析 {kind} 服务地址 {url}，请检查 AI00_{}_URL", kind.to_uppercase()) };
+    let already = {
+        let mut procs = s.audio_children.lock().unwrap();
+        match procs.get_mut(kind) {
+            Some(c) => match c.try_wait() {
+                Ok(None) => true,
+                _ => { procs.remove(kind); false }
+            },
+            None => false,
+        }
+    };
+    if already { return Ok(audio_status_all(s)); }
+    let exe = std::env::current_exe().context("cannot locate ai00-engine executable")?;
+    let mut cmd = Command::new(exe);
+    match kind {
+        "asr" => { cmd.arg("asr").arg("--model-dir").arg(&dir).arg("--addr").arg(&addr); }
+        _ => {
+            let q = entry["quant_arg"].as_str().filter(|x| !x.is_empty()).unwrap_or("q4_k_m");
+            cmd.arg("tts").arg("--model-dir").arg(&dir).arg("--quant").arg(q).arg("--addr").arg(&addr);
+        }
+    }
+    if gpu { cmd.arg("--gpu"); }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let child = cmd.spawn().with_context(|| format!("启动 {kind} 服务失败"))?;
+    s.audio_children.lock().unwrap().insert(kind.to_string(), child);
+    let deadline = Instant::now() + Duration::from_secs(240);
+    loop {
+        if http_probe(&url) { return Ok(audio_status_all(s)); }
+        let exited = {
+            let mut procs = s.audio_children.lock().unwrap();
+            match procs.get_mut(kind) {
+                Some(c) => match c.try_wait() {
+                    Ok(Some(st)) => { procs.remove(kind); Some(st.to_string()) }
+                    _ => None
+                },
+                None => None
+            }
+        };
+        if let Some(st) = exited {
+            anyhow::bail!("{kind} 服务启动后立即退出（{st}），请检查模型文件是否完整或显存是否充足");
+        }
+        if Instant::now() >= deadline {
+            if let Some(mut c) = s.audio_children.lock().unwrap().remove(kind) { let _ = c.kill(); let _ = c.wait(); }
+            anyhow::bail!("{kind} 服务启动超时（240s）");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Loaded>, e: &Engine, s: &Serving, i: usize,
     next: &mut Option<Action>) -> anyhow::Result<()> {
     // The response head of a streamed chat that waited in the queue may be out already: then a refusal is one
@@ -6870,7 +7115,7 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
     if !keys.any() && !serve::host_ok(&host, &s.addr, &s.allowed_hosts) { return send(&mut w, "403 Forbidden", json!({"error": {"message": "bad Host header: name this host with --allowed-hosts, or set --api-key", "type": "forbidden"}})); }
     // `/api/unload` also takes a form post or an empty body (a chat server's slash command), but only with a key:
     // without one, any web page could send that request from the browser of the person who runs the server.
-    if method == "POST" && !json && !(matches!(route, "/api/unload" | "/v1/models/unload" | "/models/unload") && keys.any() && (form || body.is_empty())) {
+    if method == "POST" && !json && route != "/api/audio/asr" && !(matches!(route, "/api/unload" | "/v1/models/unload" | "/models/unload") && keys.any() && (form || body.is_empty())) {
         return send(&mut w, "415 Unsupported Media Type", json!({"error": {"message": "Content-Type must be application/json", "type": "invalid_request_error"}}));
     }
     let Some(who) = keys.who(&auth) else { return send(&mut w, "401 Unauthorized", json!({"error": {"message": "missing or wrong API key", "type": "invalid_api_key"}})) };
@@ -7080,6 +7325,236 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
             }
             *next = Some(Action::Unload(w));
             Ok(())
+        }
+        // Embedded docs for the console's Docs page (language + doc id).
+        ("GET", "/api/docs") => {
+            let q = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let param = |k: &str| q.split('&').find_map(|kv| { let (a, b) = kv.split_once('=')?; (a == k).then_some(b) }).unwrap_or("");
+            let (lang, doc_id) = (param("lang"), param("doc"));
+            match serve::doc(lang, doc_id) {
+                Some((title, markdown)) => send(&mut w, "200 OK", json!({"doc": doc_id, "lang": if lang == "en" { "en" } else { "zh" }, "title": title, "markdown": markdown})),
+                None => send(&mut w, "404 Not Found", json!({"error": {"message": format!("unknown doc {doc_id:?}"), "type": "not_found_error"}})),
+            }
+        }
+        // Ai00-X's own voice model library (library/audio.json): install status per entry.
+        ("GET", "/api/audio/library") => {
+            let builtin: serde_json::Value = serde_json::from_str(ai00_engine::serve::AUDIO_LIBRARY).unwrap_or_else(|_| json!({"entries": []}));
+            let entries = builtin["entries"].as_array().cloned().unwrap_or_default();
+            let mut out_entries = Vec::new();
+            for e in entries {
+                let dir = audio_dir_for(&s.dir, &e);
+                let (installed, present) = audio_present(&dir, &e);
+                let mut e2 = e.clone();
+                e2["installed"] = json!(installed);
+                e2["present_bytes"] = json!(present);
+                e2["model_dir"] = json!(dir.display().to_string());
+                out_entries.push(e2);
+            }
+            let mut out = builtin;
+            out["entries"] = json!(out_entries);
+            out["dir"] = json!(s.dir);
+            out["hf_endpoint"] = json!(hf::endpoint());
+            send(&mut w, "200 OK", out)
+        }
+        // Download all files of an audio library entry from the repo into the models folder (background thread).
+        ("POST", "/api/audio/install") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let Some(id) = v["id"].as_str() else {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "id is required", "type": "invalid_request_error"}}));
+            };
+            let Some(entry) = audio_entry(id) else {
+                return send(&mut w, "404 Not Found", json!({"error": {"message": format!("no audio model {id:?}"), "type": "not_found_error"}}));
+            };
+            let repo = entry["repo"].as_str().unwrap_or("cgisky/ai00-x").to_string();
+            let dir = audio_dir_for(&s.dir, &entry);
+            let files = entry["files"].as_array().cloned().unwrap_or_default();
+            let total = entry["size"].as_u64().unwrap_or_else(|| files.iter().filter_map(|f| f["size"].as_u64()).sum());
+            let mut g = s.dl.lock().unwrap();
+            if g.running { return send(&mut w, "409 Conflict", json!({"error": {"message": "a download is already running", "type": "conflict"}})); }
+            let (installed, present) = audio_present(&dir, &entry);
+            if installed && audio_env_dir(entry["kind"].as_str().unwrap_or("")).is_none() {
+                drop(g);
+                return send(&mut w, "200 OK", json!({"ok": true, "already_installed": true, "id": id, "dir": dir.display().to_string()}));
+            }
+            let first_missing = files.iter().find_map(|f| {
+                let p = f["path"].as_str()?;
+                let sz = f["size"].as_u64().unwrap_or(0);
+                let dest = audio_file_dest(&dir, &entry, p)?;
+                let ok = std::fs::metadata(&dest).is_ok_and(|m| sz == 0 || m.len() == sz);
+                (!ok).then(|| p.to_string())
+            }).or_else(|| files.first().and_then(|f| f["path"].as_str()).map(String::from)).unwrap_or_default();
+            *g = hf::Progress { repo: repo.clone(), file: first_missing, done: present.min(total), total, running: true, kind: Some("audio".into()), target: Some(id.to_string()), ..Default::default() };
+            drop(g);
+            let dl = s.dl.clone();
+            let dir_cl = dir.clone();
+            let entry_cl = entry.clone();
+            let repo_cl = repo.clone();
+            let id_s = id.to_string();
+            std::thread::spawn(move || {
+                let mut base = 0u64;
+                let mut result: anyhow::Result<()> = Ok(());
+                for f in files {
+                    let Some(p) = f["path"].as_str() else { continue };
+                    let size = f["size"].as_u64().unwrap_or(0);
+                    let Some(dest) = audio_file_dest(&dir_cl, &entry_cl, p) else {
+                        result = Err(anyhow::anyhow!("unsafe file path {p}"));
+                        break;
+                    };
+                    if let Ok(m) = std::fs::metadata(&dest) {
+                        if size == 0 || m.len() == size {
+                            base += m.len();
+                            let mut g = dl.lock().unwrap();
+                            g.file = p.to_string();
+                            g.done = base.min(g.total);
+                            continue;
+                        }
+                    }
+                    if let Err(e) = hf::download_to(&repo_cl, p, &dest, size, &dl, base, total) {
+                        result = Err(e);
+                        break;
+                    }
+                    base += size;
+                }
+                let mut g = dl.lock().unwrap();
+                g.running = false;
+                match result {
+                    Ok(()) => { g.error = None; g.done = g.total; g.file = entry_cl["name"].as_str().unwrap_or(&id_s).to_string(); }
+                    Err(e) => { g.error = Some(format!("{e:#}")); }
+                }
+            });
+            send(&mut w, "202 Accepted", json!(*s.dl.lock().unwrap()))
+        }
+        // Delete an installed audio library entry and its directory (models folder only; service must be stopped).
+        ("POST", "/api/audio/delete") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let Some(id) = v["id"].as_str() else {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "id is required", "type": "invalid_request_error"}}));
+            };
+            let Some(entry) = audio_entry(id) else {
+                return send(&mut w, "404 Not Found", json!({"error": {"message": format!("no audio model {id:?}"), "type": "not_found_error"}}));
+            };
+            let kind = entry["kind"].as_str().unwrap_or("");
+            if audio_env_dir(kind).is_some() {
+                return send(&mut w, "409 Conflict", json!({"error": {"message": "该语音模型目录由环境变量指定，无法在此删除", "type": "conflict_error"}}));
+            }
+            if http_probe(&audio_url(kind)) || s.audio_children.lock().unwrap().contains_key(kind) {
+                return send(&mut w, "409 Conflict", json!({"error": {"message": "语音服务正在运行，请先停止服务后再删除", "type": "conflict_error"}}));
+            }
+            let dir = audio_dir_for(&s.dir, &entry);
+            let Ok(dir_canon) = std::fs::canonicalize(&s.dir) else {
+                return send(&mut w, "404 Not Found", json!({"error": {"message": "models folder not found", "type": "not_found_error"}}));
+            };
+            let target = match std::fs::canonicalize(&dir) {
+                Ok(p) if p.starts_with(&dir_canon) && p.is_dir() => p,
+                _ => return send(&mut w, "404 Not Found", json!({"error": {"message": format!("语音模型未安装：{id}"), "type": "not_found_error"}})),
+            };
+            let freed = dir_size(&target);
+            match std::fs::remove_dir_all(&target) {
+                Ok(()) => {
+                    let mut parent = target.parent();
+                    while let Some(p) = parent {
+                        if p == dir_canon || !p.starts_with(&dir_canon) { break; }
+                        if std::fs::remove_dir(p).is_err() { break; }
+                        parent = p.parent();
+                    }
+                    send(&mut w, "200 OK", json!({"ok": true, "removed": id, "freed_bytes": freed}))
+                }
+                Err(err) => send(&mut w, "500 Internal Server Error", json!({"error": {"message": format!("{err:#}"), "type": "server_error"}})),
+            }
+        }
+        ("GET", "/api/audio/status") => send(&mut w, "200 OK", audio_status_all(s)),
+        ("POST", "/api/audio/start") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let kind = v["kind"].as_str().unwrap_or("");
+            if kind != "asr" && kind != "tts" {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "kind must be asr or tts", "type": "invalid_request_error"}}));
+            }
+            let gpu = v["gpu"].as_bool().unwrap_or(true);
+            match audio_start(s, kind, gpu) {
+                Ok(st) => send(&mut w, "200 OK", st),
+                Err(e) => send(&mut w, "400 Bad Request", json!({"error": {"message": format!("{e:#}"), "type": "audio_start_error"}})),
+            }
+        }
+        ("POST", "/api/audio/stop") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let kind = v["kind"].as_str().unwrap_or("");
+            if kind != "asr" && kind != "tts" {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "kind must be asr or tts", "type": "invalid_request_error"}}));
+            }
+            let child = s.audio_children.lock().unwrap().remove(kind);
+            if let Some(mut c) = child { let _ = c.kill(); let _ = c.wait(); }
+            for _ in 0..20 {
+                if !http_probe(&audio_url(kind)) { break; }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            send(&mut w, "200 OK", audio_status_all(s))
+        }
+        ("GET", "/api/audio/voices") => {
+            let (entry, dir) = match audio_model_dir(&s.dir, "tts") { Some((e, d)) => (Some(e), Some(d)), None => (None, None) };
+            let installed = entry.as_ref().and_then(|e| dir.as_ref().map(|d| audio_present(d, e).0)).unwrap_or(false);
+            let voices = dir.as_ref().map(|d| audio_voices(d)).unwrap_or_default();
+            send(&mut w, "200 OK", json!({"installed": installed, "dir": dir.map(|d| d.display().to_string()), "voices": voices}))
+        }
+        // Demo proxies: the console talks to the local ASR / TTS sidecars through these same-origin routes.
+        ("POST", "/api/audio/asr") => {
+            let url = audio_url("asr");
+            let mut target = format!("{url}/v1/asr");
+            if let Some(lang) = path.split_once('?').and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("language="))) {
+                let lang = lang.trim();
+                if !lang.is_empty() && lang.len() <= 40 && lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ') {
+                    target.push_str(&format!("?language={}", lang.replace(' ', "%20")));
+                }
+            }
+            let started = Instant::now();
+            match proxy_post(&target, "application/octet-stream", &body) {
+                Ok((200, _ct, buf)) => {
+                    let mut out: serde_json::Value = serde_json::from_slice(&buf).unwrap_or_else(|_| json!({"text": String::from_utf8_lossy(&buf).to_string()}));
+                    if let Some(o) = out.as_object_mut() { o.insert("elapsed_ms".into(), json!(started.elapsed().as_millis() as u64)); }
+                    send(&mut w, "200 OK", out)
+                }
+                Ok((status, _ct, buf)) => send(&mut w, "502 Bad Gateway", json!({"error": {"message": format!("ASR 服务返回 {status}: {}", String::from_utf8_lossy(&buf).chars().take(300).collect::<String>()), "type": "server_error"}})),
+                Err(e) => send(&mut w, "503 Service Unavailable", json!({"error": {"message": format!("ASR 服务未启动或不可用（{e}）。请在 ASR 演示页点击「启动服务」，或先运行 ai00-engine asr。"), "type": "service_unavailable"}})),
+            }
+        }
+        ("POST", "/api/audio/tts") => {
+            let v: serde_json::Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(e) => return send(&mut w, "400 Bad Request", json!({"error": {"message": format!("bad JSON: {e}"), "type": "invalid_request_error"}})),
+            };
+            let text = v["text"].as_str().unwrap_or("").trim().to_string();
+            if text.is_empty() {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "text is required", "type": "invalid_request_error"}}));
+            }
+            let Some((_, dir)) = audio_model_dir(&s.dir, "tts") else {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "TTS 模型未定义", "type": "not_found_error"}}));
+            };
+            let voice = match load_voice(&dir, v["voice_id"].as_str()) {
+                Ok(x) => x,
+                Err(e) => return send(&mut w, "400 Bad Request", json!({"error": {"message": format!("{e:#}"), "type": "invalid_request_error"}})),
+            };
+            let mut payload = serde_json::Map::new();
+            payload.insert("text".into(), json!(text));
+            if let Some(inst) = v["instruct"].as_str().map(str::trim).filter(|s| !s.is_empty()) { payload.insert("instruct".into(), json!(inst)); }
+            payload.insert("voice".into(), voice);
+            for k in ["seed", "sub_seed", "temperature", "top_k", "top_p", "min_p", "repeat_penalty", "frequency_penalty", "presence_penalty", "penalty_last_n"] {
+                if !v[k].is_null() { payload.insert(k.into(), v[k].clone()); }
+            }
+            let req_body = serde_json::to_vec(&json!(payload)).unwrap_or_default();
+            let started = Instant::now();
+            match proxy_post(&format!("{}/v1/tts", audio_url("tts")), "application/json", &req_body) {
+                Ok((200, _ct, buf)) => {
+                    let ms = started.elapsed().as_millis();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nContent-Length: {}\r\nX-Sample-Rate: 24000\r\nX-Elapsed-Ms: {ms}\r\nConnection: close\r\n{cors}\r\n",
+                        buf.len(), cors = serve::cors(&w)
+                    );
+                    let _ = w.write_all(head.as_bytes());
+                    let _ = w.write_all(&buf);
+                    Ok(())
+                }
+                Ok((status, _ct, buf)) => send(&mut w, "502 Bad Gateway", json!({"error": {"message": format!("TTS 服务返回 {status}: {}", String::from_utf8_lossy(&buf).chars().take(300).collect::<String>()), "type": "server_error"}})),
+                Err(e) => send(&mut w, "503 Service Unavailable", json!({"error": {"message": format!("TTS 服务未启动或不可用（{e}）。请在 TTS 演示页点击「启动服务」，或先运行 ai00-engine tts。"), "type": "service_unavailable"}})),
+            }
         }
         ("POST", "/api/hf/files") => {
             let repo = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["repo"].as_str().map(String::from)).unwrap_or_default();

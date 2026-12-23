@@ -151,6 +151,28 @@ The media marker is configurable with `--marker` or `LLAMA_MEDIA_MARKER` (defaul
 
 Downloads land at `models/{repo}/{file}` and appear in `/api/models` once complete.
 
+## 3.1 Voice model library and ASR/TTS demo proxies
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/audio/library` | Ai00-X official voice library (`library/audio.json`): returns `entries[]` (`kind=asr|tts`, `quant`, `files[]`, `size`, `vram_gb`, `ram_gb`, `install_dir`, `installed`, `present_bytes`, `model_dir`) plus `repo`, `hf_endpoint` |
+| POST | `/api/audio/install` | Install a voice model: `{"id":"qwen3-tts-1.7b-q4km"}`. Downloads all files of the entry from the official repo `cgisky/ai00-x` into `models/<install_dir>` (preserving `gguf_q4_k_m/`, `mtmd/`, `tokenizer/`, `preset_speakers/`); returns 202 with progress (`kind:"audio"`, `target`, `done`, `total`); returns `already_installed:true` when complete; 409 if another download/install is running; cancel via `POST /api/download/cancel` (keeps `.part` for resume) |
+| POST | `/api/audio/delete` | Delete an installed voice model: `{"id":"..."}`; only removes the entry dir inside the models folder (409 for env-overridden dirs or a running service); returns `{"ok":true,"removed","freed_bytes"}` and cleans up empty parent dirs |
+| GET | `/api/audio/status` | Returns `{asr:{...}, tts:{...}}` with `url`, `up` (health probe), `managed` (child spawned by the console), `installed`, `model_dir`, `entry_id`, `name`, `quant` |
+| POST | `/api/audio/start` | Start a voice service: `{"kind":"asr"|"tts", "gpu":true}`; spawns `ai00-engine asr|tts` from the current executable (default ports 8091 / 8092), waits for `/health` (up to 240 s) and returns the status object; 400 if the model is not installed |
+| POST | `/api/audio/stop` | Stop a console-spawned voice service: `{"kind":"asr"|"tts"}`, returns the status object |
+| GET | `/api/audio/voices` | Voice metadata from `preset_speakers/**.json` of the installed TTS model dir (`id`, `name`, `description`, `gender`, `age`, `dialect`, `ref_text`, `official`), official voices first, up to 400 entries; `index.json` skipped |
+| POST | `/api/audio/asr[?language=Chinese]` | ASR demo proxy: body is raw 16 kHz mono f32le PCM (`Content-Type: application/octet-stream`, up to 64 MiB); forwarded to `AI00_ASR_URL` (default `http://127.0.0.1:8091`)/`/v1/asr`, returns `{"text":"...","elapsed_ms":N}`; 503 if the service is unreachable |
+| POST | `/api/audio/tts` | TTS demo proxy: JSON `{"text":"...", "voice_id":"aiden"?, "instruct":"...", "temperature":0.7, ...}`; loads the preset voice (supports both official `spk_emb` and desktop `speaker_embedding` schemas), forwards to `AI00_TTS_URL` (default `http://127.0.0.1:8092`)/`/v1/tts`; returns raw 24 kHz mono f32le PCM (`X-Sample-Rate: 24000`, `X-Elapsed-Ms`), 503 if unreachable |
+
+Override service URLs / model dirs with `AI00_ASR_URL`, `AI00_TTS_URL`, `AI00_ASR_MODEL_DIR`, `AI00_TTS_MODEL_DIR`.
+
+### Bundled documentation
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/docs?doc=readme|usage|models|api&lang=zh|en` | Markdown for the console's Docs page: `{"doc","lang","title","markdown"}` (compiled-in `docs/zh` and `docs/en`); unknown doc returns 404 and unknown language falls back to `zh` |
+
 ## 4. Configuration and compatibility notes
 
 - `GET /` (Ai00-X Engine Console), `GET /chat` (classic chat workspace) and embedded fonts `/fonts/*` are served with `Cache-Control: no-store`.
