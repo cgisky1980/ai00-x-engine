@@ -1,12 +1,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/ai00-x-engine-dark.svg">
-    <img src="docs/media/brand/ai00-x-engine-light.svg" alt="Ai00-X Engine" width="340">
+    <img src="docs/media/brand/ai00-x-engine-light.svg" alt="Ai00-X Engine" width="190">
   </picture>
 </p>
 
 <h3 align="center">在本地运行强大的 AI 推理。</h3>
-<p align="center">RWKV-7 · MoE · 视觉 · 语音 —— 一个纯 Rust 可执行文件，内置 Web Console 与 OpenAI 兼容服务。</p>
+<p align="center">RWKV-7 · MoE · 视觉 · 语音<br>一个纯 Rust 可执行文件，内置 Web Console 与 OpenAI 兼容服务。</p>
 
 <p align="center">
   <a href="#features">核心特性</a> · <a href="#console">控制台</a> · <a href="#models">支持模型</a> ·
