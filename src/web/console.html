@@ -2037,7 +2037,7 @@ async function renderDocs() {
 }
 
 let chatAbort = null;
-let chatRenderPending = false;
+let chatRenderTimer = null;
 const THINK_LEVELS = {
   none: ['关闭', 'off'], off: ['关闭', 'off'], minimal: ['极简', 'minimal'], low: ['低', 'low'],
   medium: ['中', 'medium'], high: ['高', 'high'], xhigh: ['极高', 'xhigh'], max: ['最高', 'max'],
@@ -2077,9 +2077,8 @@ function chatParts(m) {
   return { think, content: p.content };
 }
 function scheduleChatRender() {
-  if (chatRenderPending) return;
-  chatRenderPending = true;
-  requestAnimationFrame(() => { chatRenderPending = false; renderChat(); });
+  if (chatRenderTimer) return;
+  chatRenderTimer = setTimeout(() => { chatRenderTimer = null; renderChat(); }, 30);
 }
 function renderChat() {
   const log = $('#chatLog');
@@ -2220,6 +2219,7 @@ async function sendChat() {
     if (e.name === 'AbortError') aborted = true;
     else { ai.error = true; ai.content = T('请求失败：', 'Request failed: ') + e.message; }
   } finally {
+    if (chatRenderTimer) { clearTimeout(chatRenderTimer); chatRenderTimer = null; }
     chatAbort = null;
     ai.pending = false;
     if (aborted) ai.stopped = true;
