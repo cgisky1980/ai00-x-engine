@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="328" height="112" viewBox="0 0 328 112" role="img" aria-label="Ai00-X Engine">
+  <defs>
+    <mask id="ling">
+      <rect width="24" height="24" fill="white"/>
+      <circle cx="12" cy="12" r="8.5" fill="black"/>
+    </mask>
+  </defs>
+  <rect x="28" y="16" width="80" height="80" rx="21" fill="#9be15d"/>
+  <g transform="translate(43 31) scale(2.0833)" fill="none" stroke="#0d1807">
+    <g stroke-width="4" stroke-linecap="round" mask="url(#ling)">
+      <line x1="3" y1="3" x2="21" y2="21"/>
+      <line x1="21" y1="3" x2="3" y2="21"/>
+    </g>
+    <circle cx="12" cy="12" r="8.5" stroke-width="1.6"/>
+    <circle cx="8.5" cy="12" r="1.5" fill="#0d1807"/>
+    <circle cx="15.5" cy="12" r="1.5" fill="#0d1807"/>
+  </g>
+  <text x="130" y="61" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="50" font-weight="700" letter-spacing="-1" textLength="170" lengthAdjust="spacingAndGlyphs" fill="#101a13">Ai00-X</text>
+  <text x="215" y="87" text-anchor="middle" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="600" textLength="100" lengthAdjust="spacing" fill="#496356">ENGINE</text>
+</svg>

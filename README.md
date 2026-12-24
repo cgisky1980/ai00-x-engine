@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/ai00-x-engine-logo-dark.svg">
-    <img src="docs/media/brand/ai00-x-engine-logo-light.svg" alt="Ai00-X Engine" width="310">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/ai00-x-engine-brand-dark.svg">
+    <img src="docs/media/brand/ai00-x-engine-brand-light.svg" alt="Ai00-X Engine" width="380">
   </picture>
 </p>
 
