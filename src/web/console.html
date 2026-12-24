@@ -605,7 +605,7 @@ a { color: inherit; text-decoration: none; }
                 <button class="btn small" id="libRefresh" type="button">刷新模型库</button>
               </div>
             </div>
-            <p class="hint" id="libDesc">Ai00-X 维护的推荐 GGUF 目录：RWKV-7 G1 全系列（0.1B–13.3B，多种量化）优先，其后官方维护、MoE 模型与其他大模型。</p>
+            <p class="hint" id="libDesc">Ai00-X 维护的推荐 GGUF 目录：RWKV-7 G1d / G1n 全系列（0.1B–13.3B）、向量模型、MoE 模型与其他大模型。</p>
             <div class="chip-row" id="libChips" style="margin-top:12px"></div>
             <div class="lib-grid" id="libGrid" style="margin-top:14px"></div>
             <p class="hint" id="libFoot" style="margin-top:12px"></p>
@@ -921,7 +921,7 @@ let lang = localStorage.getItem(LANG_STORE) === 'en' ? 'en' : 'zh';
 const T = (zh, en) => (lang === 'en' ? en : zh);
 const PAGE_META = {
   overview: { eyebrow: 'OVERVIEW', zh: '概览', en: 'Overview', subZh: '本地推理引擎的运行状态、资源与快捷操作', subEn: 'Runtime status, resources and quick actions of the local inference engine' },
-  models: { eyebrow: 'MODELS', zh: '模型管理', en: 'Models', subZh: '按类型管理：大模型库（RWKV-7 G1 系列 / 官方维护 / MoE / 其他）、官方语音模型与已下载模型', subEn: 'Manage by type: LLM library (RWKV-7 G1 / Official / MoE / Other), official voice models and installed models' },
+  models: { eyebrow: 'MODELS', zh: '模型管理', en: 'Models', subZh: '按类型管理：大模型库（RWKV-7 G1d / G1n 系列 / 向量模型 / MoE / 其他）、官方语音模型与已下载模型', subEn: 'Manage by type: LLM library (RWKV-7 G1d / G1n, Embedding, MoE, Other), official voice models and installed models' },
   playground: { eyebrow: 'PLAYGROUND', zh: '对话测试', en: 'Playground', subZh: '直接调用 /v1/chat/completions 验证模型回复与吞吐', subEn: 'Call /v1/chat/completions directly to verify replies and throughput' },
   asr: { eyebrow: 'SPEECH · ASR', zh: '语音识别 ASR', en: 'Speech Recognition (ASR)', subZh: 'Qwen3-ASR 演示：上传或录制音频，实时转写为文本', subEn: 'Qwen3-ASR demo: upload or record audio and transcribe it to text' },
   tts: { eyebrow: 'SPEECH · TTS', zh: '语音合成 TTS', en: 'Text to Speech (TTS)', subZh: 'Qwen3-TTS 演示：官方预置音色合成、试听与导出 WAV', subEn: 'Qwen3-TTS demo: synthesize with official preset voices, play and export WAV' },
@@ -950,8 +950,8 @@ const EN = {
   '首 token': 'First token', '最近 tokens': 'Last tokens',
   '发起一次对话测试后，这里会显示最近的 decode / prefill 速度。': 'Run a chat test to see recent decode / prefill speeds here.',
   '模型库': 'Library', '大模型库': 'LLM Library', '语音模型': 'Voice Models', '已下载管理': 'Downloaded', '刷新模型库': 'Refresh library',
-  '官方': 'Official', '官方维护': 'Official', 'RWKV-7 G1 系列': 'RWKV-7 G1 Series', 'MoE 专家模型': 'MoE Models', '其他大模型': 'Other LLMs', '自定义': 'Custom',
-  'Ai00-X 维护的推荐 GGUF 目录：RWKV-7 G1 全系列（0.1B–13.3B，多种量化）优先，其后官方维护、MoE 模型与其他大模型。': 'Curated GGUF catalog: the full RWKV-7 G1 lineup (0.1B–13.3B, several quants) first, then Official, MoE and other LLMs.',
+  '官方': 'Official', 'RWKV-7 G1d / G1n 系列': 'RWKV-7 G1d / G1n Series', '向量模型': 'Embedding Models', 'MoE 专家模型': 'MoE Models', '其他大模型': 'Other LLMs', '自定义': 'Custom',
+  'Ai00-X 维护的推荐 GGUF 目录：RWKV-7 G1d / G1n 全系列（0.1B–13.3B）、向量模型、MoE 模型与其他大模型。': 'Curated GGUF catalog: the full RWKV-7 G1d / G1n lineup (0.1B–13.3B), embedding models, MoE and other LLMs.',
   '下载模型 / 加入自己的库': 'Download models / add your own repo',
   'Hugging Face 仓库（owner/name 或链接）': 'Hugging Face repo (owner/name or URL)',
   '查询 GGUF 文件': 'List GGUF files', '收藏到模型库': 'Add to library',
@@ -1297,8 +1297,8 @@ function renderLibrary() {
   }
   const entries = Array.isArray(lib.entries) ? lib.entries : [];
   const sections = Array.isArray(lib.sections) && lib.sections.length ? lib.sections : [
-    { id: 'rwkv', name: 'RWKV-7 G1 系列', name_en: 'RWKV-7 G1 Series' },
-    { id: 'official', name: '官方维护', name_en: 'Official' },
+    { id: 'rwkv', name: 'RWKV-7 G1d / G1n 系列', name_en: 'RWKV-7 G1d / G1n Series' },
+    { id: 'embedding', name: '向量模型', name_en: 'Embedding Models' },
     { id: 'moe', name: 'MoE 专家模型', name_en: 'MoE Models' },
     { id: 'llm', name: '其他大模型', name_en: 'Other LLMs' },
   ];
@@ -1309,7 +1309,7 @@ function renderLibrary() {
   const sectionDesc = s => lang === 'en' ? (s.description_en || s.description || '') : (s.description || '');
   $('#libCount').textContent = entries.length;
   const libTab = $('#tabLibCount'); if (libTab) libTab.textContent = entries.length;
-  $('#libDesc').textContent = (lang === 'en' && lib.description_en) ? lib.description_en : (lib.description || T('Ai00-X 维护的推荐 GGUF 目录：RWKV-7 G1 全系列（0.1B–13.3B，多种量化）优先，其后官方维护、MoE 模型与其他大模型。', 'Curated GGUF catalog: the full RWKV-7 G1 lineup (0.1B–13.3B, several quants) first, then Official, MoE and other LLMs.'));
+  $('#libDesc').textContent = (lang === 'en' && lib.description_en) ? lib.description_en : (lib.description || T('Ai00-X 维护的推荐 GGUF 目录：RWKV-7 G1d / G1n 全系列（0.1B–13.3B）、向量模型、MoE 模型与其他大模型。', 'Curated GGUF catalog: the full RWKV-7 G1d / G1n lineup (0.1B–13.3B), embedding models, MoE and other LLMs.'));
   const allLabel = T('全部', 'All'), officialLabel = T('官方', 'Official'), moeLabel = 'MoE';
   const providers = [allLabel];
   if (entries.some(e => e.official || sectionOf(e) === 'official')) providers.push(officialLabel);
@@ -2146,6 +2146,7 @@ function renderConnection() {
     ['GET', base + '/api/audio/library', T('语音模型库与安装状态', 'Voice model library and install state')],
     ['POST', base + '/api/audio/asr', T('ASR 演示代理（16 kHz f32le PCM → 文本）', 'ASR demo proxy (16 kHz f32le PCM → text)')],
     ['POST', base + '/api/audio/tts', T('TTS 演示代理（JSON → 24 kHz f32le PCM）', 'TTS demo proxy (JSON → 24 kHz f32le PCM)')],
+    ['POST', 'http://127.0.0.1:8093/v1/embeddings', T('向量接口（ai00-engine embed，OpenAI 形状，支持文本 / 多模态嵌入）', 'Embeddings API (ai00-engine embed, OpenAI shape, text / multimodal embeddings)')],
     ['GET', base + '/api/docs', T('内嵌说明文档（Markdown）', 'Bundled documentation (Markdown)')],
   ];
   const list = $('#endpointsList'); if (list) {

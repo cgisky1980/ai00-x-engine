@@ -170,7 +170,7 @@ ai00-engine bench --model D:\models\qwen4-35b-a3b.gguf --gpu --pp 512,4096 --tg 
 
 ## 模型库与已下载管理
 
-- 内置目录：[`library/gguf.json`](../../library/gguf.json)，按分类分组：**RWKV-7 G1 全系列优先**（0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B，各含 `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0`）→ **官方维护**（Qwen3.8 27B 自有仓库）→ **MoE 专家模型**（Qwen4 35B-A3B、DeepSeek-V4.1-Flash-1214、GLM-5.3-Flash、Gemma 4 26B-A4B IT、MiniCPM5 15B-A2.5B）→ 其他大模型（Qwen3.8-Flash-Next）。
+- 内置目录：[`library/gguf.json`](../../library/gguf.json)，按分类分组：**RWKV-7 G1d / G1n 全系列优先**（0.1B / 0.4B 为 G1d，1.5B / 2.9B / 7.2B / 13.3B 为 G1n，各含 `Q4_K_M` / `Q8_0`，7.2B / 13.3B 另含 `Q6_K`）→ **向量模型**（EmbeddingGemma 2）→ **MoE 专家模型**（Qwen4 35B-A3B、DeepSeek-V4.1-Flash-1214、GLM-5.3-Flash、Gemma 4 26B-A4B IT、MiniCPM5 15B-A2.5B）→ 其他大模型（Qwen3.8-Flash-Next）。
 - 自定义仓库保存在模型目录下的 `ai00-library.json`，升级引擎不覆盖。
 - 下载文件保存为 `模型目录/{repo}/{file}`；已下载管理可加载、卸载、搜索与删除。
 - Console 单页内嵌在二进制（`src/web/console.html`），暗/浅色主题由浏览器本地存储记忆。
