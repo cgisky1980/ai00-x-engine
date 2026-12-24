@@ -1,0 +1,147 @@
+name: release
+
+# 打 tag 即自动编译并发布一个版本：
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# 产出（挂在 GitHub Release 上）：
+#   ai00-x-engine-<tag>-x86_64-pc-windows-msvc.tar.gz   ai00-engine.exe + 文档/许可
+#   ai00-x-engine-<tag>-x86_64-unknown-linux-gnu.tar.gz ai00-engine + 文档/许可
+#   SHA256SUMS.txt
+#
+# tag 必须等于 Cargo.toml 的 version（v<version>），否则拒绝发布。
+# 也可在 Actions 页面手动 workflow_dispatch 填写已有 tag 重新编译。
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build, e.g. v0.1.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  version:
+    name: tag / version gate
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then echo "::error::cannot read version from Cargo.toml"; exit 1; fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if [ "$tag" != "v$version" ]; then
+            echo "::error::tag '$tag' does not match Cargo.toml version '$version' (expected v$version)"
+            exit 1
+          fi
+          if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::tag '$tag' does not exist in this repository"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "releasing $tag (version $version)"
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            rustflags: '-C target-cpu=x86-64-v3'
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            rustflags: '-C target-cpu=x86-64-v3 -C link-arg=/STACK:8388608'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: cargo build --release
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo build --release --locked --bin ai00-engine
+      - name: smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="target/release/ai00-engine"
+          if [ -f "$bin.exe" ]; then bin="$bin.exe"; fi
+          "$bin" --version
+          "$bin" --help >/dev/null
+      - name: package
+        shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          stage="dist/ai00-x-engine-${TAG}-${TARGET}"
+          mkdir -p "$stage"
+          if [ -f target/release/ai00-engine.exe ]; then
+            cp target/release/ai00-engine.exe "$stage/ai00-engine.exe"
+          else
+            cp target/release/ai00-engine "$stage/ai00-engine"
+          fi
+          cp README.md LICENSE-APACHE LICENSE-MIT NOTICE.md serve.preset.toml "$stage/"
+          cp -r docs "$stage/"
+          (cd dist && tar -czf "ai00-x-engine-${TAG}-${TARGET}.tar.gz" "ai00-x-engine-${TAG}-${TARGET}")
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          merge-multiple: true
+          path: dist
+      - name: checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.tar.gz | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: gh release create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/* --verify-tag --generate-notes --title "Ai00-X Engine $TAG"
