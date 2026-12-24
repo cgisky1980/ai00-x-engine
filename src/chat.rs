@@ -984,6 +984,11 @@ impl Jinja {
     /// and `tool_calls` when present), `tools` when there are any, `add_generation_prompt`, `bos_token`,
     /// `eos_token`, `enable_thinking`, `preserve_thinking` and `reasoning_effort` when given.
     pub fn render(&self, msgs: &[Msg], tools: &[Json], think: bool, preserve: bool, effort: Option<&str>, generate: bool) -> anyhow::Result<String> {
+        self.render_with(msgs, tools, think, preserve, effort, generate, &[])
+    }
+
+    /// Like [`render`](Self::render), with extra template variables (for example RWKV's `rwkv_prompt_template`).
+    pub fn render_with(&self, msgs: &[Msg], tools: &[Json], think: bool, preserve: bool, effort: Option<&str>, generate: bool, extra: &[(&str, Json)]) -> anyhow::Result<String> {
         let s = |x: &str| Json::Str(x.into());
         let msg = |m: &Msg| {
             let mut o = vec![("role".into(), s(&m.role)), ("content".into(), s(&m.content))];
@@ -1006,6 +1011,7 @@ impl Jinja {
         ];
         if !tools.is_empty() { ctx.push(("tools".into(), Json::Arr(tools.to_vec()))); }
         if let Some(e) = effort { ctx.push(("reasoning_effort".into(), s(e))); }
+        for (k, v) in extra { ctx.push(((*k).into(), v.clone())); }
         let out = self.env.get_template(&self.name).and_then(|t| t.render(jinja_value(&Json::Obj(ctx)))).map_err(|e| jinja_err(&self.name, &e))?;
         Ok(if self.add_bos && !self.bos.is_empty() && !out.starts_with(&self.bos) { format!("{}{out}", self.bos) } else { out })
     }

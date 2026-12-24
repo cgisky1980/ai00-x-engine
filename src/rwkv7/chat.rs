@@ -2,7 +2,7 @@
 //! streaming or JSON, prompt-state reuse when the request extends the previous sequence.
 
 use super::Rwkv7Model;
-use crate::chat::{Hold, Jinja, Msg, Think};
+use crate::chat::{Hold, Jinja, Json, Msg, Think};
 use crate::gguf::Gguf;
 use crate::ops::{Sampler, dry_breakers, seed as rng_seed};
 use crate::tokenizer::Tokenizer;
@@ -88,7 +88,10 @@ pub fn serve<'a>(
     Ok(Box::new(move |c: &mut std::net::TcpStream, q: &crate::serve::ChatRequest| {
         let think_on = q.think != Some(false);
         let mut text = match &jinja {
-            Some(j) => j.render(&q.messages, &q.tools, think_on, q.preserve_thinking.unwrap_or(false), None, true)?,
+            // RWKV-7 G1 uses the QA prompt style (`System: ...`, `User: ...`, `Assistant: ...`) rather than the
+            // older World `Bot✿` style the template defaults to.
+            Some(j) => j.render_with(&q.messages, &q.tools, think_on, q.preserve_thinking.unwrap_or(false), None, true,
+                &[("rwkv_prompt_template", Json::Str("assistant".into()))])?,
             None => fallback_render(&q.messages),
         };
         apply_think_suffix(&mut text, think_on);
