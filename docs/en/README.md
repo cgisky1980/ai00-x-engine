@@ -40,7 +40,7 @@ The whole stack is optimized for single-stream latency and multi-slot throughput
 
 - Loads **RWKV-7 GGUF** directly (F16 / Q8_0 / Q4_K / Q5_K / Q6_K / Q4_K_M / Q5_K_M, etc.) with CPU and CUDA/Vulkan GPU forward passes and batched concurrent decode.
 - Hidden/emotion feature interfaces: `features` extracts features from JSONL in batch, and `hidden` starts a mean-hidden-state HTTP server (used by JEV intent routing / emotion heads).
-- `bench-rwkv`: batched decode benchmark with consistency checks against single-stream logits; the Web Console's "RWKV Lab" generates and copies the exact CLI commands.
+- `bench-rwkv`: batched decode benchmark with consistency checks against single-stream logits; the Web Console's "RWKV Lab" includes an official RWKV-Gradio-4-style **parallel HTML grid** (one prompt → N live pages with aggregate throughput stats) and generates/copies the exact CLI commands.
 - Calibration and isolation: `calibrate` finds the best settings for this machine; `--router` switches models per request based on the `model` field.
 
 ### 3. MoE expert models

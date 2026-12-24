@@ -167,6 +167,24 @@ Downloads land at `models/{repo}/{file}` and appear in `/api/models` once comple
 
 Override service URLs / model dirs with `AI00_ASR_URL`, `AI00_TTS_URL`, `AI00_ASR_MODEL_DIR`, `AI00_TTS_MODEL_DIR`.
 
+## 3.2 RWKV Lab: one prompt → N parallel streams
+
+Available when `serve` has an RWKV-7 GGUF loaded; the model is loaded with a shared multi-slot state (16 slots by default, `STRATA_RWKV_SLOTS=2..64` overrides), shared by single-stream chat and the lab.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/rwkv/info` | `{"ready": bool, "model": "...", "slots": N, "max_ctx": N}`: whether an RWKV-7 model is loaded, the batched stream capacity and the context limit |
+| POST | `/api/rwkv/parallel` | One raw prompt decoded as N streams (SSE). Body: `{"prompt":"...", "batch_size":8, "max_tokens":4096, "temperature":1.0, "top_p":0.5, "presence_penalty":1.0, "frequency_penalty":0.1, "seed"?: 42}`; `batch_size` is capped by the slot count (≤64), `max_tokens` is 1–8192 and bounded by ctx |
+
+The prompt is prefilled once into slot 0, the recurrent state is copied to the other slots, then every step samples one token per unfinished stream and runs a single batched forward (`slot_step_logits`). SSE events:
+
+- `{"type":"start","batch":N,"prompt_tokens":L,"max_tokens":T,"prefill_ms":...}`
+- `{"type":"delta","d":[[slot,"text"],...],"counts":[...],"batch":N,"active":A,"steps":S,"tokens":Total,"tps":X,"elapsed":Sec}` (coalesced about every 80 ms or at the end)
+- `{"type":"done","batch":N,"prompt_tokens":L,"tokens":Total,"per_slot":[...],"finish":["stop"|"length",...],"steps":S,"tps":X,"elapsed":Sec,"prefill_ms":...,"aborted":false}`
+- Error: `{"type":"error","message":"..."}` followed by `data: [DONE]`
+
+A closed connection (the console's Stop button) aborts generation within a few steps and frees the model; the multi-slot state is reset before and after every lab run, leaving later `/v1/chat/completions` requests unaffected. The console's RWKV Lab page mirrors the official `BlinkDL/RWKV-Gradio-4` HTML grid: N live page previews with raw output, showing aggregate tok/s, active/batch, total tokens, elapsed time and ms/step.
+
 ### Bundled documentation
 
 | Method | Path | Description |

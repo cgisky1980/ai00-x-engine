@@ -370,11 +370,21 @@ impl<'a> Rwkv7Model<'a> {
     pub const MAX_SLOTS: usize = gpu::CHUNK;
 
     pub fn new(g: &'a Gguf) -> Result<Self> {
-        Self::new_with_slots(g, 1)
+        Self::new_with_slots_mode(g, 1, true)
     }
 
-    /// Like [`Self::new`], with GPU state for `slots` concurrent sequences (batched decode).
+    /// Like [`Self::new`], with GPU state for `slots` concurrent sequences (batched decode, f16 state when available).
     pub fn new_with_slots(g: &'a Gguf, slots: usize) -> Result<Self> {
+        Self::new_with_slots_mode(g, slots, true)
+    }
+
+    /// Server instance shared by single-stream chat (slot 0) and the batched RWKV lab: the recurrent state stays f32
+    /// so the non-slot prefill kernels can feed slot 0 while per-slot kernels decode up to `slots` sequences.
+    pub fn new_shared(g: &'a Gguf, slots: usize) -> Result<Self> {
+        Self::new_with_slots_mode(g, slots, false)
+    }
+
+    fn new_with_slots_mode(g: &'a Gguf, slots: usize, allow_f16_state: bool) -> Result<Self> {
         let slots = slots.clamp(1, Self::MAX_SLOTS);
         // Own-forward models opt into `deepseek::mat`'s GPU path through this env default.
         crate::deepseek::chat::gpu_defaults();
@@ -425,7 +435,7 @@ impl<'a> Rwkv7Model<'a> {
         let emb_norm_b = host_vec_n(g, "token_embd_norm.bias", c)?;
         let out_norm_w = host_vec_n(g, "output_norm.weight", c)?;
         let out_norm_b = host_vec_n(g, "output_norm.bias", c)?;
-        let gpu = gpu::Rwkv7Gpu::new(&cfg, &layers, &head, &out_norm_w, &out_norm_b, slots);
+        let gpu = gpu::Rwkv7Gpu::new(&cfg, &layers, &head, &out_norm_w, &out_norm_b, slots, allow_f16_state);
         Ok(Self {
             emb_norm_w,
             emb_norm_b,
@@ -635,6 +645,12 @@ impl<'a> Rwkv7Model<'a> {
     /// Concurrent sequences the GPU state holds (`1` without the GPU path).
     pub fn slots(&self) -> usize {
         self.gpu.as_ref().map_or(1, |g| g.slots())
+    }
+
+    /// Copy slot 0's state into slots `1..slots` after prefilling a shared prompt once in slot 0.
+    pub fn copy_slot0(&self, slots: usize) -> Result<()> {
+        let g = self.gpu.as_ref().context("batched RWKV decode needs the CUDA backend")?;
+        g.copy_slot0_to(slots)
     }
 
     /// Wait for all queued GPU work of this model.

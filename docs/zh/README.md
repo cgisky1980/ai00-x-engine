@@ -40,7 +40,7 @@
 
 - 直接加载 **RWKV-7 GGUF**（F16 / Q8_0 / Q4_K / Q5_K / Q6_K / Q4_K_M / Q5_K_M 等），CPU 与 CUDA/Vulkan GPU 前向，支持批量并发解码。
 - 隐藏特征 / 情绪特征接口：`features` 批量提取 JSONL 特征，`hidden` 启动均值隐藏态 HTTP 服务（JEV 意图路由 / 情绪头下游使用）。
-- `bench-rwkv` 批量解码基准（自动与单流 logits 做一致性校验）；Web Console「RWKV 实验室」一键生成并复制对应 CLI 命令。
+- `bench-rwkv` 批量解码基准（自动与单流 logits 做一致性校验）；Web Console「RWKV 实验室」内置仿官方 RWKV-Gradio-4 的**大并发 HTML 网格**（一条指令并发生成 N 组网页、实时预览与聚合吞吐统计），并可一键生成并复制对应 CLI 命令。
 - 高并发隔离与校准：`calibrate` 自动测量本机最优配置；`--router` 支持按请求 `model` 字段切换多模型。
 
 ### 3. MoE 专家模型支持

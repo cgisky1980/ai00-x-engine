@@ -166,6 +166,24 @@ OpenAI 形状的向量接口。`input` 可以是：
 
 语音服务地址/目录可用环境变量覆盖：`AI00_ASR_URL`、`AI00_TTS_URL`、`AI00_ASR_MODEL_DIR`、`AI00_TTS_MODEL_DIR`。
 
+## 3.2 RWKV 实验室：一条指令并发生成 N 路
+
+仅当 `serve` 当前加载的是 RWKV-7 GGUF 时可用；模型以共享多槽状态加载（默认 16 槽，`STRATA_RWKV_SLOTS=2..64` 可调），单流对话与实验室共用同一模型实例。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/rwkv/info` | 返回 `{"ready": bool, "model": "...", "slots": N, "max_ctx": N}`：当前是否 RWKV-7、可并发槽位数与上下文长度 |
+| POST | `/api/rwkv/parallel` | 一条原始 Prompt 并发生成 N 路（SSE）。请求 JSON：`{"prompt":"...", "batch_size":8, "max_tokens":4096, "temperature":1.0, "top_p":0.5, "presence_penalty":1.0, "frequency_penalty":0.1, "seed"?: 42}`；`batch_size` 上限为槽位数（≤64），`max_tokens` 1–8192 且受 ctx 限制 |
+
+执行流程：提示词只预填充一次到槽位 0，随后把循环状态复制到其余槽位，每一步为每个未结束流各采样一个 token 并只跑一次批量前向（`slot_step_logits`）。SSE 事件：
+
+- `{"type":"start","batch":N,"prompt_tokens":L,"max_tokens":T,"prefill_ms":...}`
+- `{"type":"delta","d":[[slot,"text"],...],"counts":[...],"batch":N,"active":A,"steps":S,"tokens":Total,"tps":X,"elapsed":Sec}`（约每 80ms 或结束时合并推送）
+- `{"type":"done","batch":N,"prompt_tokens":L,"tokens":Total,"per_slot":[...],"finish":["stop"|"length",...],"steps":S,"tps":X,"elapsed":Sec,"prefill_ms":...,"aborted":false}`
+- 错误：`{"type":"error","message":"..."}`，随后 `data: [DONE]`
+
+客户端断开连接（控制台「停止」）会在数步内中止生成并释放模型；每次实验室运行前后都会重置多槽状态，不影响后续 `/v1/chat/completions`。Console 的「RWKV 实验室」页面按官方 `BlinkDL/RWKV-Gradio-4` 的 HTML 网格形式实时渲染 N 个页面预览与原始输出，并显示聚合 tok/s、活跃/并发、总 tokens、用时与 step 耗时。
+
 ### 内嵌文档
 
 | 方法 | 路径 | 说明 |

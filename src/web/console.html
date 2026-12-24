@@ -262,6 +262,40 @@ a { color: inherit; text-decoration: none; }
 .cmd-head strong { font-size: 12.5px; }
 .cmd-card .hint { flex: 1; }
 .cmd-card .mono-block { min-height: 96px; }
+.lab-card { padding: 22px; }
+.lab-layout { display: grid; grid-template-columns: 268px minmax(0, 1fr); gap: 16px; align-items: start; }
+.lab-controls { display: flex; flex-direction: column; gap: 11px; min-width: 0; }
+.lab-controls .textarea { font-size: 11.5px; line-height: 1.55; min-height: 88px; }
+.lab-params { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.lab-params .field label { font-size: 10.5px; }
+.lab-params .input { height: 32px; padding: 0 8px; font-size: 11.5px; text-align: right; }
+.lab-actions { gap: 8px; }
+.lab-inline { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.lab-inline .input { width: 56px; height: 30px; padding: 0 6px; text-align: right; font-size: 11px; }
+.lab-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.lab-stat { padding: 8px 9px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); min-width: 0; }
+.lab-stat .ls-label { display: block; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lab-stat .ls-val { display: block; font-family: var(--mono); font-size: 12px; font-weight: 600; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.lab-stat.accent { border-color: var(--accent-line); background: var(--accent-soft); }
+.lab-stat.accent .ls-val { color: var(--accent-text); }
+.lab-previews { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; min-width: 0; }
+.rwkv-prev { display: flex; flex-direction: column; height: 306px; border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; background: var(--surface); box-shadow: var(--shadow-soft); min-width: 0; }
+.rwkv-prev.empty { background: var(--surface-2); border-style: dashed; border-color: var(--line); box-shadow: none; }
+.rwkv-prev.empty .rwkv-prev-cap { flex: 1; height: auto; background: transparent; color: var(--muted); align-items: center; justify-content: center; }
+.rwkv-prev.empty .rwkv-prev-cap .dot, .rwkv-prev.empty .rwkv-prev-cap .cap-meta { display: none; }
+.rwkv-prev.empty .rwkv-prev-body { display: none; }
+.rwkv-prev-cap { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 24px; padding: 0 8px; background: #101916; color: #f1f8f2; font: 500 10px/1 var(--mono); flex: none; }
+.rwkv-prev-cap .cap-left { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rwkv-prev-cap .cap-meta { overflow: hidden; text-overflow: ellipsis; color: #a9bdb1; }
+.rwkv-prev-cap .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.rwkv-prev.running .rwkv-prev-cap .dot { animation: blink 1.1s infinite ease-in-out; }
+.rwkv-prev.done .rwkv-prev-cap .dot { background: var(--info); }
+.rwkv-prev-body { display: flex; flex-direction: column; flex: 1; min-height: 0; background: #fff; }
+.rwkv-prev-frame { position: relative; height: 190px; overflow: hidden; background: #fff; flex: none; }
+.rwkv-prev-frame[hidden] { display: none !important; }
+.rwkv-prev-frame iframe { display: block; border: 0; width: 100%; height: 190px; background: #fff; transform-origin: top left; }
+.rwkv-prev-raw { flex: 1; min-height: 0; margin: 0; padding: 7px 8px; background: #fafafa; color: #101a13; font: 10.5px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; overflow: auto; display: flex; flex-direction: column-reverse; }
+.rwkv-prev.has-page .rwkv-prev-raw { border-top: 1px solid #101916; max-height: 92px; }
 
 .chat-card { display: flex; flex-direction: column; min-height: 620px; padding: 0; overflow: hidden; }
 .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 46%, transparent); flex-wrap: wrap; }
@@ -423,6 +457,13 @@ a { color: inherit; text-decoration: none; }
   .demo-grid { grid-template-columns: 1fr; }
   .doc-layout { grid-template-columns: 1fr; }
   .doc-nav { flex-direction: row; flex-wrap: wrap; position: static; }
+  .lab-layout { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .lab-previews { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .lab-previews { grid-template-columns: 1fr; }
 }
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; height: auto; min-height: 100vh; }
@@ -493,7 +534,7 @@ a { color: inherit; text-decoration: none; }
       <button class="nav-item" data-page="rwkv" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6.2L4.8 18a2 2 0 0 0 1.7 3h11a2 2 0 0 0 1.7-3L14 9.2V3"/><path d="M7.5 15h9"/></svg>
         <span>RWKV 实验室</span>
-        <span class="nav-tag">CLI</span>
+        <span class="nav-tag">LIVE</span>
       </button>
       <button class="nav-item" data-page="docs" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M8 7h8M8 11h6"/></svg>
@@ -872,6 +913,48 @@ a { color: inherit; text-decoration: none; }
       </section>
 
       <section class="page" data-page="rwkv" hidden>
+        <article class="card lab-card">
+          <div class="card-head">
+            <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16z"/></svg></span>大并发 HTML 生成</div>
+            <span class="pill" id="labModelPill">检查中…</span>
+          </div>
+          <div class="lab-layout">
+            <div class="lab-controls">
+              <div class="field"><label for="labPreset">官方示例</label><select class="select" id="labPreset"></select></div>
+              <div class="field"><label for="labPrompt">Prompt（原始提示词，建议保留 User / Assistant 与 &lt;think&gt; 后缀）</label><textarea class="textarea mono" id="labPrompt" rows="4" spellcheck="false"></textarea></div>
+              <div class="lab-params">
+                <div class="field"><label for="labBatch">并发 N（batch size）</label><input class="input mono" id="labBatch" type="number" min="1" max="15" step="1" value="8"></div>
+                <div class="field"><label for="labMax">max tokens</label><input class="input mono" id="labMax" type="number" min="16" max="8192" step="16" value="4096"></div>
+                <div class="field"><label for="labTemp">temperature</label><input class="input mono" id="labTemp" type="number" min="0" max="2" step="0.05" value="1"></div>
+                <div class="field"><label for="labTopP">top_p</label><input class="input mono" id="labTopP" type="number" min="0" max="1" step="0.05" value="0.5"></div>
+                <div class="field"><label for="labPresence">presence</label><input class="input mono" id="labPresence" type="number" min="0" max="2" step="0.05" value="1"></div>
+                <div class="field"><label for="labFreq">frequency</label><input class="input mono" id="labFreq" type="number" min="0" max="2" step="0.05" value="0.1"></div>
+              </div>
+              <div class="row lab-actions">
+                <button class="btn primary" id="labRun" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+                  并发生成
+                </button>
+                <button class="btn primary stop" id="labStop" type="button" hidden>停止</button>
+                <label class="lab-inline">预览缩放 <input class="input mono" id="labScale" type="number" min="20" max="100" step="5" value="35">%</label>
+              </div>
+              <div class="lab-stats">
+                <div class="lab-stat accent"><span class="ls-label">聚合吞吐</span><span class="ls-val" id="labTps">–</span></div>
+                <div class="lab-stat"><span class="ls-label">活跃 / 并发</span><span class="ls-val" id="labConc">–</span></div>
+                <div class="lab-stat"><span class="ls-label">总 tokens</span><span class="ls-val" id="labTokens">–</span></div>
+                <div class="lab-stat"><span class="ls-label">用时</span><span class="ls-val" id="labElapsed">–</span></div>
+                <div class="lab-stat"><span class="ls-label">step</span><span class="ls-val" id="labStep">–</span></div>
+                <div class="lab-stat"><span class="ls-label">prompt</span><span class="ls-val" id="labPromptTok">–</span></div>
+              </div>
+              <p class="hint" id="labHint">一条指令同时生成 N 路独立网页：提示词只预填充一次，N 路解码共享同一次批量前向，实时渲染每个页面预览与原始输出。</p>
+              <div class="row" style="gap:8px">
+                <button class="btn small ghost" id="labGoModels" type="button">模型管理</button>
+                <span class="hint">需要已加载 RWKV-7 模型；最多 15 路（受模型槽位限制）。</span>
+              </div>
+            </div>
+            <div class="lab-previews" id="labPreviews" data-no-i18n></div>
+          </div>
+        </article>
         <article class="card">
           <div class="card-head">
             <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6.2L4.8 18a2 2 0 0 0 1.7 3h11a2 2 0 0 0 1.7-3L14 9.2V3"/><path d="M7.5 15h9"/></svg></span>RWKV 测试入口</div>
@@ -979,7 +1062,7 @@ const PAGE_META = {
   playground: { eyebrow: 'PLAYGROUND', zh: '对话测试', en: 'Playground', subZh: '直接调用 /v1/chat/completions 验证模型回复与吞吐', subEn: 'Call /v1/chat/completions directly to verify replies and throughput' },
   asr: { eyebrow: 'SPEECH · ASR', zh: '语音识别 ASR', en: 'Speech Recognition (ASR)', subZh: 'Qwen3-ASR 演示：上传或录制音频，实时转写为文本', subEn: 'Qwen3-ASR demo: upload or record audio and transcribe it to text' },
   tts: { eyebrow: 'SPEECH · TTS', zh: '语音合成 TTS', en: 'Text to Speech (TTS)', subZh: 'Qwen3-TTS 演示：官方预置音色合成、试听与导出 WAV', subEn: 'Qwen3-TTS demo: synthesize with official preset voices, play and export WAV' },
-  rwkv: { eyebrow: 'RWKV LAB', zh: 'RWKV 实验室', en: 'RWKV Lab', subZh: '生成 bench-rwkv / features / hidden 独立 CLI 测试命令', subEn: 'Generate standalone CLI commands for bench-rwkv / features / hidden' },
+  rwkv: { eyebrow: 'RWKV LAB', zh: 'RWKV 实验室', en: 'RWKV Lab', subZh: '一条指令并发生成 N 组网页，实测 RWKV-7 多槽批量解码吞吐', subEn: 'One prompt → N live HTML pages, showing RWKV-7 batched multi-slot decode throughput' },
   docs: { eyebrow: 'DOCS', zh: '说明文档', en: 'Documentation', subZh: '随引擎内嵌的项目说明、使用文档、模型与 API 参考', subEn: 'Bundled overview, usage, model and API references' },
   connection: { eyebrow: 'CONNECTION', zh: '系统与连接', en: 'System & Connection', subZh: 'API 地址、密钥、端点与引擎进程信息', subEn: 'API endpoints, keys, connection info and engine process details' },
 };
@@ -987,6 +1070,7 @@ const state = {
   eng: null, md: null, stats: null, library: null, page: 'overview', mtab: 'library', busy: false, loaded: '', messages: [],
   libProvider: '全部', libQuery: '', modelQuery: '', audioLib: null, audioStatus: null, voices: null, voicesMeta: null, voiceQuery: '',
   doc: 'readme', docCache: {}, asrRecording: false, asrRecorder: null, asrChunks: [],
+  rwkvInfo: null,
 };
 
 /* ── i18n: small dictionary for static / generated DOM text, plus explicit T(zh, en) in scripts ── */
@@ -1061,6 +1145,13 @@ const EN = {
   '最近一次请求：': 'Last request: ', '模型已加载': 'Model loaded', '已卸载模型': 'Model unloaded',
   '独立 CLI · bench / features / hidden': 'Standalone CLI · bench / features / hidden',
   '语音模型库': 'Voice Models', '模型库 ': 'Library',
+  '大并发 HTML 生成': 'Parallel HTML generation', '官方示例': 'Official examples',
+  'Prompt（原始提示词，建议保留 User / Assistant 与 <think> 后缀）': 'Prompt (raw; keep the User / Assistant and <think> suffix)',
+  '并发 N（batch size）': 'Batch size N (concurrency)', '并发生成': 'Generate N pages', '预览缩放': 'Preview scale',
+  '聚合吞吐': 'Aggregate throughput', '活跃 / 并发': 'Active / batch', '总 tokens': 'Total tokens', '用时': 'Elapsed',
+  '一条指令同时生成 N 路独立网页：提示词只预填充一次，N 路解码共享同一次批量前向，实时渲染每个页面预览与原始输出。': 'One prompt generates N independent pages: the prompt is prefilled once, all N streams share each batched forward, and every page preview streams live alongside its raw output.',
+  '需要已加载 RWKV-7 模型；最多 15 路（受模型槽位限制）。': 'Requires a loaded RWKV-7 model; up to 15 streams (bounded by model slots).',
+  '未加载 RWKV-7 模型': 'No RWKV-7 model loaded',
 };
 const EN_ATTR = {
   '搜索模型 / 仓库 / 标签': 'Search models / repos / tags', '搜索已下载模型': 'Search downloaded models',
@@ -1219,7 +1310,7 @@ function go(page) {
   $('#pageTitle').textContent = lang === 'en' ? meta.en : meta.zh;
   $('#pageSub').textContent = lang === 'en' ? meta.subEn : meta.subZh;
   if (page === 'playground') { renderChat(); setTimeout(() => $('#chatInput').focus(), 40); }
-  if (page === 'rwkv') renderRwkv();
+  if (page === 'rwkv') { renderRwkv(); loadRwkvInfo(); }
   if (page === 'connection') renderConnection();
   if (page === 'asr' || page === 'tts') { renderAudioStatus(); refreshAudioStatus(); }
   if (page === 'docs') renderDocs();
@@ -1240,6 +1331,7 @@ async function refresh() {
     state.audioLib = audioLib; state.audioStatus = audioStatus; state.voices = voices;
     setPill(eng.loaded ? T('运行中', 'Running') : T('空闲', 'Idle'), eng.loaded ? 'ok' : '');
     renderAll();
+    if (state.page === 'rwkv') loadRwkvInfo();
     pollDownload(true);
     pollAudioDownload(true);
   } catch (e) {
@@ -2236,6 +2328,9 @@ async function renderDocs() {
 
 let chatAbort = null;
 let chatRenderTimer = null;
+let labAbort = null;
+const LAB_MAX = 15;
+const labState = { running: false, slots: [], prompt: '', raf: 0 };
 const THINK_LEVELS = {
   none: ['关闭', 'off'], off: ['关闭', 'off'], minimal: ['极简', 'minimal'], low: ['低', 'low'],
   medium: ['中', 'medium'], high: ['高', 'high'], xhigh: ['极高', 'xhigh'], max: ['最高', 'max'],
@@ -2525,7 +2620,295 @@ function updateComposer() {
     : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg> ${T('发送', 'Send')}`;
 }
 function autosize(el) { el.style.height = 'auto'; el.style.height = Math.min(150, Math.max(46, el.scrollHeight)) + 'px'; }
+/* ── RWKV Lab: one prompt → N live HTML pages, mirroring BlinkDL/RWKV-Gradio-4's HTML grid ── */
+const LAB_PRESETS = [
+  ['复古街机 RPG 开始界面', 'Retro arcade RPG start screen', 'retro arcade RPG start screen'],
+  ['奇幻 RPG 角色面板', 'Character sheet for a high fantasy RPG', 'character sheet for a high fantasy RPG'],
+  ['SVG：骑自行车的鹈鹕', 'SVG: pelican riding a bicycle', 'User: Generate an SVG of a pelican riding a bicycle\n\nAssistant: <think></think'],
+  ['SVG：Windows 11 桌面', 'SVG: Windows 11 desktop', 'User: Generate an SVG of Windows 11 desktop\n\nAssistant: <think></think'],
+  ['温馨咖啡馆菜单（动态蒸汽）', 'Cozy cafe menu with animated steam', 'cozy cafe menu with animated steam and pastries'],
+  ['动态水族馆（鱼群与珊瑚）', 'Animated aquarium with fish and coral', 'animated aquarium with colorful fish and coral'],
+  ['绘本：飞龙掠过城堡', 'Storybook dragon over a castle', 'storybook scene with a dragon flying over a castle'],
+  ['3D：SpaceX 火箭降落火星', '3D: SpaceX rocket landing on Mars', '3D animation of a SpaceX rocket landing on Mars'],
+  ['3D：森林里的汽车与动物', '3D: cars in a forest with animals', '3D animation of cars in forest with animals'],
+  ['科幻飞船导航界面', 'Sci-fi spaceship navigation interface', 'sci-fi spaceship navigation interface'],
+  ['动态天气图（云雨动画）', 'Interactive weather map with rain', 'interactive weather map with animated clouds and rain'],
+  ['城市交通交互仪表盘', 'Interactive city traffic dashboard', 'interactive dashboard for a city traffic system'],
+  ['精品酒店主页', 'Fancy hotel homepage', 'a fancy hotel homepage'],
+];
+function labPromptForChoice(choice) {
+  return /User:/.test(choice) ? choice : `User: Write HTML: ${choice}\n\nAssistant: <think></think`;
+}
+function renderLabPresets() {
+  const sel = $('#labPreset'); if (!sel) return;
+  const prev = sel.value;
+  sel.replaceChildren(...LAB_PRESETS.map((p, i) => {
+    const o = document.createElement('option');
+    o.value = String(i); o.textContent = T(p[0], p[1]);
+    return o;
+  }));
+  const idx = prev !== '' && LAB_PRESETS[Number(prev)] ? Number(prev) : 0;
+  sel.value = String(idx);
+  const ta = $('#labPrompt');
+  if (ta && !ta.value.trim()) ta.value = labPromptForChoice(LAB_PRESETS[idx][2]);
+}
+function labZoom() { const n = Number(($('#labScale') || {}).value); return Math.max(20, Math.min(100, Number.isFinite(n) && n > 0 ? n : 35)) / 100; }
+function applyLabScaleTo(slot) {
+  const z = labZoom(), h = 190;
+  slot.iframe.style.width = (100 / z).toFixed(2) + '%';
+  slot.iframe.style.height = (h / z).toFixed(1) + 'px';
+  slot.iframe.style.transform = `scale(${z})`;
+}
+function applyLabScaleAll() { for (const slot of labState.slots) applyLabScaleTo(slot); }
+function ensureLabGrid() {
+  const grid = $('#labPreviews'); if (!grid) return;
+  if (grid.children.length === LAB_MAX && labState.slots.length === LAB_MAX) return;
+  grid.replaceChildren();
+  labState.slots = [];
+  for (let i = 0; i < LAB_MAX; i++) {
+    const card = document.createElement('div'); card.className = 'rwkv-prev empty';
+    const cap = document.createElement('div'); cap.className = 'rwkv-prev-cap';
+    const left = document.createElement('div'); left.className = 'cap-left';
+    const dot = document.createElement('span'); dot.className = 'dot';
+    const idx = document.createElement('span'); idx.textContent = '#' + (i + 1);
+    const meta = document.createElement('span'); meta.className = 'cap-meta';
+    left.append(dot, idx, meta); cap.append(left);
+    const body = document.createElement('div'); body.className = 'rwkv-prev-body';
+    const frame = document.createElement('div'); frame.className = 'rwkv-prev-frame'; frame.hidden = true;
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups');
+    iframe.title = 'Preview ' + (i + 1);
+    frame.append(iframe);
+    const raw = document.createElement('pre'); raw.className = 'rwkv-prev-raw';
+    body.append(frame, raw); card.append(cap, body); grid.append(card);
+    labState.slots.push({ index: i, card, cap, dot, frame, iframe, raw, meta, active: false, dirty: false,
+      text: '', tokens: 0, bytes: 0, lastPage: '', lastFrameAt: 0, finished: false });
+  }
+  applyLabScaleAll();
+}
+function clearLabSlot(slot) {
+  slot.active = false; slot.dirty = false; slot.finished = false;
+  slot.text = ''; slot.tokens = 0; slot.bytes = 0; slot.lastPage = ''; slot.lastFrameAt = 0;
+  slot.iframe.srcdoc = ''; slot.frame.hidden = true; slot.raw.textContent = '';
+  slot.meta.textContent = ''; slot.card.className = 'rwkv-prev empty';
+}
+function resetLabGrid(n) {
+  ensureLabGrid();
+  for (const slot of labState.slots) {
+    clearLabSlot(slot);
+    if (slot.index < n) {
+      slot.active = true; slot.card.className = 'rwkv-prev running';
+      slot.meta.textContent = '0 tokens · 0 B';
+      applyLabScaleTo(slot);
+    }
+  }
+}
+function extractLabHtml(text, prompt) {
+  if (!text) return '';
+  const stream = prompt + text;
+  const lower = stream.toLowerCase();
+  const marker = lower.lastIndexOf('</think>');
+  let visible;
+  if (marker >= 0) visible = stream.slice(marker + 8);
+  else if (lower.includes('<think>')) return '';
+  else visible = text;
+  const svgFence = /```svg[^\S\r\n]*\r?\n/i.exec(visible);
+  if (svgFence) {
+    const code = visible.slice(svgFence.index + svgFence[0].length).split('```')[0];
+    const start = /<svg\b[^>]*>/i.exec(code);
+    if (!start) return '';
+    const after = code.slice(start.index + start[0].length);
+    const end = /<\/svg\s*>/i.exec(after);
+    const stop = end ? start.index + start[0].length + end.index + end[0].length : code.length;
+    return code.slice(start.index, stop).trim();
+  }
+  const vis = visible.toLowerCase();
+  let start = vis.indexOf('<!doctype html');
+  if (start < 0) start = vis.indexOf('<html');
+  if (start < 0) return '';
+  if (vis.indexOf('<body', start) < 0) return '';
+  const end = vis.indexOf('</html>', start);
+  return visible.slice(start, end >= 0 ? end + 7 : visible.length).trim();
+}
+function wrapLabPage(page) {
+  if (!/^\s*<svg\b/i.test(page)) return page;
+  return '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;height:100%;background:#fff;display:grid;place-items:center;overflow:hidden}svg{max-width:100%;max-height:100%}</style></head><body>' + page + '</body></html>';
+}
+function scheduleLabRender() {
+  if (labState.raf) return;
+  labState.raf = requestAnimationFrame(() => { labState.raf = 0; renderLabDirty(false); });
+}
+function renderLabDirty(force) {
+  const now = performance.now();
+  for (const slot of labState.slots) {
+    if (!slot.active || !slot.dirty) continue;
+    slot.dirty = false;
+    slot.meta.textContent = `${slot.tokens} tokens · ${slot.bytes.toLocaleString('en-US')} B`;
+    if (slot.raw.textContent !== slot.text) slot.raw.textContent = slot.text;
+    if (!force) slot.raw.scrollTop = slot.raw.scrollHeight;
+    const page = extractLabHtml(slot.text, labState.prompt);
+    if (page && page !== slot.lastPage && (force || slot.finished || now - slot.lastFrameAt >= 500)) {
+      slot.lastPage = page; slot.lastFrameAt = now;
+      slot.iframe.srcdoc = wrapLabPage(page);
+      slot.frame.hidden = false;
+      slot.card.classList.add('has-page');
+    }
+  }
+}
+function setLabStat(sel, text) { const el = $(sel); if (el) el.textContent = text; }
+function updateLabStats(ev) {
+  if (ev.tps != null) setLabStat('#labTps', Number(ev.tps).toFixed(1) + ' tok/s');
+  if (ev.batch != null && ev.active != null) setLabStat('#labConc', `${ev.active} / ${ev.batch}`);
+  if (ev.tokens != null) setLabStat('#labTokens', num(ev.tokens));
+  if (ev.elapsed != null) setLabStat('#labElapsed', Number(ev.elapsed).toFixed(2) + ' s');
+  if (ev.steps > 0 && ev.elapsed != null) setLabStat('#labStep', (ev.elapsed * 1000 / ev.steps).toFixed(1) + ' ms');
+  if (ev.prompt_tokens != null) setLabStat('#labPromptTok', num(ev.prompt_tokens));
+}
+function updateLabCapability() {
+  const pill = $('#labModelPill'), hint = $('#labHint'), run = $('#labRun');
+  if (!pill || !hint || !run) return;
+  const info = state.rwkvInfo;
+  if (info && info.ready) {
+    pill.textContent = T(`RWKV 就绪 · ${info.slots} 并发槽位`, `RWKV ready · ${info.slots} slots`);
+    pill.className = 'pill ok';
+    hint.textContent = T('一条指令同时生成 N 路独立网页：提示词只预填充一次，N 路解码共享同一次批量前向，实时渲染每个页面预览与原始输出。', 'One prompt generates N independent pages: the prompt is prefilled once, all N streams share each batched forward, and every page preview streams live alongside its raw output.');
+    hint.className = 'hint';
+    const batch = $('#labBatch');
+    if (batch && info.slots) {
+      batch.max = String(Math.min(LAB_MAX, info.slots));
+      if (Number(batch.value) > info.slots) batch.value = String(Math.min(LAB_MAX, info.slots));
+    }
+    run.disabled = labState.running;
+  } else {
+    pill.textContent = T('未加载 RWKV-7 模型', 'No RWKV-7 model loaded');
+    pill.className = 'pill bad';
+    hint.textContent = T('请先在「模型管理」加载一个 RWKV-7 GGUF（如 rwkv7-g1n-1.5b-Q4_K_M.gguf），再回到这里体验一条指令并发生成 N 组页面。', 'Load an RWKV-7 GGUF first in Models (e.g. rwkv7-g1n-1.5b-Q4_K_M.gguf), then come back to generate N pages in parallel from one prompt.');
+    hint.className = 'hint';
+    run.disabled = true;
+  }
+  if (labState.running) run.disabled = true;
+}
+async function loadRwkvInfo() {
+  try { state.rwkvInfo = await api('/api/rwkv/info'); }
+  catch { state.rwkvInfo = { ready: false, slots: 0 }; }
+  updateLabCapability();
+}
+function setLabRunning(on) {
+  labState.running = on;
+  const run = $('#labRun'), stop = $('#labStop');
+  if (run) run.disabled = on || !(state.rwkvInfo && state.rwkvInfo.ready);
+  if (stop) { stop.hidden = !on; stop.disabled = !on; }
+  ['#labPrompt', '#labPreset', '#labBatch', '#labMax', '#labTemp', '#labTopP', '#labPresence', '#labFreq'].forEach(sel => {
+    const el = $(sel); if (el) el.disabled = on;
+  });
+}
+function handleLabEvent(ev) {
+  if (!ev || !ev.type) return;
+  if (ev.type === 'start') {
+    updateLabStats(ev);
+    withBatch(ev.batch || labState.batch);
+    setLabStat('#labConc', `${ev.batch || labState.batch} / ${ev.batch || labState.batch}`);
+    return;
+  }
+  if (ev.type === 'delta') {
+    if (ev.counts) {
+      for (const slot of labState.slots) {
+        if (slot.active && ev.counts[slot.index] != null) slot.tokens = ev.counts[slot.index];
+      }
+    }
+    for (const [idx, piece] of ev.d || []) {
+      const slot = labState.slots[idx]; if (!slot || !slot.active) continue;
+      slot.text += piece;
+      slot.bytes += new TextEncoder().encode(piece).length;
+      slot.dirty = true;
+    }
+    updateLabStats(ev);
+    scheduleLabRender();
+    return;
+  }
+  if (ev.type === 'done') {
+    for (const slot of labState.slots) {
+      if (!slot.active) continue;
+      if (ev.per_slot && ev.per_slot[slot.index] != null) slot.tokens = ev.per_slot[slot.index];
+      slot.finished = true; slot.dirty = true;
+      slot.card.classList.remove('running'); slot.card.classList.add('done');
+    }
+    updateLabStats(ev);
+    setLabStat('#labConc', String(ev.batch));
+    setLabStat('#labStep', ev.steps > 0 ? (ev.elapsed * 1000 / ev.steps).toFixed(1) + ' ms' : '–');
+    renderLabDirty(true);
+    return;
+  }
+  if (ev.type === 'error') throw new Error(ev.message || 'rwkv lab error');
+}
+function withBatch(batch) {
+  labState.batch = batch;
+  for (const slot of labState.slots) if (slot.index >= batch) clearLabSlot(slot);
+}
+async function startLab() {
+  if (labState.running) return;
+  if (!(state.rwkvInfo && state.rwkvInfo.ready)) { toast(T('请先加载 RWKV-7 模型', 'Load an RWKV-7 model first'), true); return; }
+  const prompt = $('#labPrompt').value.trim();
+  if (!prompt) { toast(T('请填写 Prompt', 'Enter a prompt'), true); return; }
+  const val = (sel, def) => { const el = $(sel); const raw = el ? el.value.trim() : ''; const n = Number(raw); return raw !== '' && Number.isFinite(n) ? n : def; };
+  const maxSlots = Math.min(LAB_MAX, Math.max(1, Number(state.rwkvInfo.slots) || LAB_MAX));
+  const batch = Math.max(1, Math.min(maxSlots, Math.floor(val('#labBatch', 8))));
+  const maxTokens = Math.max(16, Math.min(8192, Math.floor(val('#labMax', 4096))));
+  const body = {
+    prompt, batch_size: batch, max_tokens: maxTokens,
+    temperature: Math.max(0, Math.min(2, val('#labTemp', 1))),
+    top_p: Math.max(0, Math.min(1, val('#labTopP', 0.5))),
+    presence_penalty: Math.max(0, Math.min(2, val('#labPresence', 1))),
+    frequency_penalty: Math.max(0, Math.min(2, val('#labFreq', 0.1))),
+  };
+  $('#labBatch').value = String(batch); $('#labMax').value = String(maxTokens);
+  labState.prompt = prompt; labState.batch = batch;
+  resetLabGrid(batch);
+  setLabStat('#labTps', '–'); setLabStat('#labConc', `${batch} / ${batch}`); setLabStat('#labTokens', '0');
+  setLabStat('#labElapsed', '–'); setLabStat('#labStep', '–'); setLabStat('#labPromptTok', '–');
+  setLabRunning(true);
+  const ctrl = new AbortController(); labAbort = ctrl;
+  try {
+    const r = await fetch('/api/rwkv/parallel', { method: 'POST', headers: headers(), body: JSON.stringify(body), signal: ctrl.signal });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j && j.error && j.error.message ? j.error.message : `${r.status} ${r.statusText}`); }
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    const handleBlock = block => {
+      for (const line of block.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        let ev; try { ev = JSON.parse(data); } catch { continue; }
+        handleLabEvent(ev);
+      }
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let sep;
+      while ((sep = buf.indexOf('\n\n')) >= 0) { const block = buf.slice(0, sep); buf = buf.slice(sep + 2); handleBlock(block); }
+    }
+    if (buf.trim()) handleBlock(buf);
+    renderLabDirty(true);
+    const total = labState.slots.reduce((a, s) => a + (s.active ? s.tokens : 0), 0);
+    toast(T(`并发生成完成：${num(total)} tokens`, `Parallel generation done: ${num(total)} tokens`));
+  } catch (e) {
+    if (e.name === 'AbortError') toast(T('已停止并发生成', 'Parallel generation stopped'));
+    else toast(T('并发生成失败：', 'Parallel generation failed: ') + e.message, true);
+    for (const slot of labState.slots) if (slot.active) { slot.card.classList.remove('running'); slot.finished = true; slot.dirty = true; }
+    renderLabDirty(true);
+  } finally {
+    if (labAbort === ctrl) labAbort = null;
+    setLabRunning(false);
+    updateLabCapability();
+  }
+}
+function stopLab() { if (labAbort) labAbort.abort(); }
 function renderRwkv() {
+  ensureLabGrid();
+  renderLabPresets();
+  updateLabCapability();
   const box = $('#rwkvCmds'); if (!box) return;
   const path = ($('#rwkvModel').value.trim() || state.loaded || 'model.gguf').replace(/"/g, '');
   const cmds = [
@@ -2558,6 +2941,8 @@ function renderConnection() {
     ['GET', base + '/api/models', T('本机模型列表与默认选项', 'Local models and default options')],
     ['POST', base + '/api/load', T('按模型 id 或路径加载/切换模型', 'Load / switch model by id or path')],
     ['POST', base + '/api/unload', T('卸载当前模型', 'Unload the current model')],
+    ['GET', base + '/api/rwkv/info', T('RWKV 实验室能力（是否 RWKV-7、并发槽位、ctx）', 'RWKV lab capabilities (RWKV-7 ready, slots, ctx)')],
+    ['POST', base + '/api/rwkv/parallel', T('RWKV 一条指令并发生成 N 路（SSE）', 'RWKV one prompt → N parallel streams (SSE)')],
     ['GET', base + '/api/audio/library', T('语音模型库与安装状态', 'Voice model library and install state')],
     ['POST', base + '/api/audio/asr', T('ASR 演示代理（16 kHz f32le PCM → 文本）', 'ASR demo proxy (16 kHz f32le PCM → text)')],
     ['POST', base + '/api/audio/tts', T('TTS 演示代理（JSON → 24 kHz f32le PCM）', 'TTS demo proxy (JSON → 24 kHz f32le PCM)')],
@@ -2670,6 +3055,16 @@ $('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.s
 $('#chatThink').addEventListener('change', e => localStorage.setItem(THINK_STORE, e.target.value));
 (() => { const b = $('#chatStream'); b.checked = localStorage.getItem(STREAM_STORE) !== '0'; b.addEventListener('change', () => localStorage.setItem(STREAM_STORE, b.checked ? '1' : '0')); })();
 $('#rwkvModel').addEventListener('input', renderRwkv);
+$('#labPreset').addEventListener('change', e => {
+  if (labState.running) return;
+  const p = LAB_PRESETS[Number(e.target.value)];
+  if (p) $('#labPrompt').value = labPromptForChoice(p[2]);
+});
+$('#labRun').onclick = startLab;
+$('#labStop').onclick = stopLab;
+$('#labGoModels').onclick = () => go('models');
+$('#labScale').addEventListener('input', applyLabScaleAll);
+$('#labScale').addEventListener('change', applyLabScaleAll);
 $('#libSearch').addEventListener('input', e => { state.libQuery = e.target.value; renderLibrary(); });
 $('#modelSearch').addEventListener('input', e => { state.modelQuery = e.target.value; renderModels(); });
 $('#libRefresh').onclick = refresh;
@@ -2687,6 +3082,9 @@ $('#dlStart').onclick = startDownload;
 $('#saveKey').onclick = () => { const v = $('#apiKey').value.trim(); if (v) localStorage.setItem(KEY_STORE, v); else localStorage.removeItem(KEY_STORE); toast(v ? T('已保存 API 密钥', 'API key saved') : T('已清除 API 密钥', 'API key cleared')); renderConnection(); refresh(); };
 $('#clearKey').onclick = () => { localStorage.removeItem(KEY_STORE); $('#apiKey').value = ''; toast(T('已清除 API 密钥', 'API key cleared')); renderConnection(); refresh(); };
 observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+ensureLabGrid();
+renderLabPresets();
+updateLabCapability();
 initLang();
 applyTheme(localStorage.getItem(THEME_STORE) || 'dark');
 go((location.hash || '#overview').slice(1));

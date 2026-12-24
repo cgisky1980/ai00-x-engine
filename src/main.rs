@@ -517,11 +517,11 @@ impl TextModel<'_> {
 
 /// `Own`: a model outside the main engine (`config::OWN_ARCHS`). Its chat answers a request whole, so the token
 /// methods below do not apply to it.
-enum Runner<'a> { KazeT(Box<kazet::KazeT<'a>>), Cpu(&'a Model<'a>, State), Gpu(Box<GpuModel<'a>>), Slot(Client), Own(serve::Own<'a>) }
+enum Runner<'a> { KazeT(Box<kazet::KazeT<'a>>), Cpu(&'a Model<'a>, State), Gpu(Box<GpuModel<'a>>), Slot(Client), Own(serve::Own<'a>), Rwkv(Box<ai00_engine::rwkv7::chat::RwkvChat<'a>>) }
 
 impl Runner<'_> {
     fn step(&mut self, t: u32) -> anyhow::Result<Vec<f32>> {
-        match self { Runner::KazeT(m) => m.prefill(&[t]), Runner::Cpu(m, st) => Ok(m.step(st, t)), Runner::Gpu(g) => g.step(t), Runner::Slot(c) => Ok(c.step(t, true)?.1), Runner::Own(_) => anyhow::bail!("step on a model outside the main engine") }
+        match self { Runner::KazeT(m) => m.prefill(&[t]), Runner::Cpu(m, st) => Ok(m.step(st, t)), Runner::Gpu(g) => g.step(t), Runner::Slot(c) => Ok(c.step(t, true)?.1), Runner::Own(_) | Runner::Rwkv(_) => anyhow::bail!("step on a model outside the main engine") }
     }
     /// Feed a prompt; returns the logits after its last token.
     fn prefill(&mut self, ts: &[u32]) -> anyhow::Result<Vec<f32>> {
@@ -529,7 +529,7 @@ impl Runner<'_> {
             Runner::KazeT(m) => m.prefill_with(ts, term::prefilled),
             Runner::Cpu(m, st) => Ok(m.prefill(st, ts, &mut term::prefilled)),
             Runner::Gpu(g) => g.prefill(ts),
-            Runner::Slot(_) | Runner::Own(_) => anyhow::bail!("prefill on a slot or a model outside the main engine"),
+            Runner::Slot(_) | Runner::Own(_) | Runner::Rwkv(_) => anyhow::bail!("prefill on a slot or a model outside the main engine"),
         }
     }
     /// Feed a chat prompt as a fresh sequence, reusing the earlier request's state for the shared message history
@@ -572,7 +572,7 @@ impl Runner<'_> {
             Runner::Cpu(m, st) => { *st = State::new(&m.cfg); Ok((vision::feed_prompt(m, st, p, embs)?, 0)) }
             Runner::Gpu(g) => g.prefill_image_cached_with(p, embs, hashes, sys, keep, &mut |_| Ok(())),
             Runner::Slot(c) => c.chat_image(p, embs, hashes, sys, keep),
-            Runner::Own(_) => anyhow::bail!("image input on a model outside the main engine"),
+            Runner::Own(_) | Runner::Rwkv(_) => anyhow::bail!("image input on a model outside the main engine"),
         }?;
         live.prefill_cached(reused);
         Ok((logits, reused))
@@ -593,7 +593,7 @@ impl Runner<'_> {
     }
     /// Forget the sequence so far.
     fn reset(&mut self) -> anyhow::Result<()> {
-        match self { Runner::KazeT(m) => { m.reset(); Ok(()) } Runner::Cpu(m, st) => { *st = State::new(&m.cfg); Ok(()) } Runner::Gpu(g) => g.reset(), Runner::Slot(_) | Runner::Own(_) => Ok(()) }
+        match self { Runner::KazeT(m) => { m.reset(); Ok(()) } Runner::Cpu(m, st) => { *st = State::new(&m.cfg); Ok(()) } Runner::Gpu(g) => g.reset(), Runner::Slot(_) | Runner::Own(_) | Runner::Rwkv(_) => Ok(()) }
     }
     /// Seconds spent waiting on CPU experts so far (GPU only).
     fn cpu_secs(&self) -> f64 { if let Runner::Gpu(g) = self { g.parts().map(|p| p.cpu_time.as_secs_f64()).sum() } else { 0.0 } }
@@ -614,7 +614,7 @@ impl Runner<'_> {
             Runner::Cpu(..) | Runner::KazeT(_) => "cpu",
             Runner::Gpu(g) => g.parts().next().map_or("cpu", |p| p.gpu.name()),
             Runner::Slot(_) => "slot",
-            Runner::Own(_) => "own",
+            Runner::Own(_) | Runner::Rwkv(_) => "own",
         }
     }
     /// Expert-cache counters summed over the parts, for `finish()` and the benchmark JSON (`None` off the GPU).
@@ -5644,7 +5644,7 @@ fn decode(r: &mut Runner, tok: &Tokenizer, mtp: bool, smp: &mut Sampler, mut log
                 ahead = None;
                 match r {
                     Runner::Gpu(g) => { logits = g.force_tokens(&close_ids, &mut row)?; fed.extend_from_slice(&close_ids); }
-                    Runner::KazeT(_) | Runner::Cpu(..) | Runner::Slot(..) | Runner::Own(..) => {
+                    Runner::KazeT(_) | Runner::Cpu(..) | Runner::Slot(..) | Runner::Own(..) | Runner::Rwkv(..) => {
                         for &ct in &close_ids { logits = r.step(ct)?; }
                     }
                 }
@@ -6584,21 +6584,26 @@ fn serve_model(target: &ModelTarget, mut engine: Engine, s: &Serving, w: &mut Op
             open_mtp_gguf(engine.aux_model_path())?
         } else { None };
         let nemo_k = if nemo_mtp.is_some() { engine.mtp.filter(|&n| n > 0).unwrap_or(1) } else { 0 };
-        Runner::Own(match arch {
-            "gemma4" => ai00_engine::gemma4::serve(&g, &tok, &name, mmproj.as_deref())?,
-            "glm5-next" => ai00_engine::glm::serve(&g, &tok, &name)?,
-            "deepseek41" => { engine.ds_threads(); ai00_engine::deepseek::chat::serve_images(&g, &tok, &name, mmproj)? }
-            ai00_engine::hy4::ARCH => ai00_engine::hy4::chat::serve(&g, &tok, &name)?,
-            ai00_engine::kolibri::ARCH => ai00_engine::kolibri::chat::serve(&g, &tok, &name)?,
-            ai00_engine::gigachat4::ARCH => ai00_engine::gigachat4::chat::serve(&g, &tok, &name)?,
-            ai00_engine::raon::ARCH => ai00_engine::raon::chat::serve(&g, &tok, &name)?,
-            ai00_engine::nemochonk::ARCH => ai00_engine::nemochonk::chat::serve(&g, &tok, &name, nemo_mtp.as_ref(), nemo_k, engine.sampler(), engine.seed, engine.thinking_budget, engine.think_default)?,
-            ai00_engine::muse_glimmer::ARCH => ai00_engine::muse_glimmer::serve(&g, &tok, &name, mmproj, engine.draft_model.clone(), engine.think_default)?,
-            ai00_engine::rwkv7::ARCH => ai00_engine::rwkv7::chat::serve(&g, &tok, &name, engine.sampler(), engine.seed)?,
-            _ => ai00_engine::inkling2::chat::serve(&g, &tok, &name, ai00_engine::inkling2::chat::Inkling2Opts {
-                max_ctx: 0, sampler: engine.sampler(), seed: engine.seed, thinking_budget: engine.thinking_budget, think_default: engine.think_default,
-                mmproj, draft_model: engine.draft_model.clone(), ngram_cfg: engine.ngram_config()? })?,
-        })
+        if arch == ai00_engine::rwkv7::ARCH {
+            // One shared state serves single-stream chat (slot 0) and the RWKV Lab's batched grid (up to `slots` streams).
+            let slots = std::env::var("STRATA_RWKV_SLOTS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(16).clamp(2, 64);
+            Runner::Rwkv(Box::new(ai00_engine::rwkv7::chat::RwkvChat::new(&g, engine.sampler(), engine.seed, slots)?))
+        } else {
+            Runner::Own(match arch {
+                "gemma4" => ai00_engine::gemma4::serve(&g, &tok, &name, mmproj.as_deref())?,
+                "glm5-next" => ai00_engine::glm::serve(&g, &tok, &name)?,
+                "deepseek41" => { engine.ds_threads(); ai00_engine::deepseek::chat::serve_images(&g, &tok, &name, mmproj)? }
+                ai00_engine::hy4::ARCH => ai00_engine::hy4::chat::serve(&g, &tok, &name)?,
+                ai00_engine::kolibri::ARCH => ai00_engine::kolibri::chat::serve(&g, &tok, &name)?,
+                ai00_engine::gigachat4::ARCH => ai00_engine::gigachat4::chat::serve(&g, &tok, &name)?,
+                ai00_engine::raon::ARCH => ai00_engine::raon::chat::serve(&g, &tok, &name)?,
+                ai00_engine::nemochonk::ARCH => ai00_engine::nemochonk::chat::serve(&g, &tok, &name, nemo_mtp.as_ref(), nemo_k, engine.sampler(), engine.seed, engine.thinking_budget, engine.think_default)?,
+                ai00_engine::muse_glimmer::ARCH => ai00_engine::muse_glimmer::serve(&g, &tok, &name, mmproj, engine.draft_model.clone(), engine.think_default)?,
+                _ => ai00_engine::inkling2::chat::serve(&g, &tok, &name, ai00_engine::inkling2::chat::Inkling2Opts {
+                    max_ctx: 0, sampler: engine.sampler(), seed: engine.seed, thinking_budget: engine.thinking_budget, think_default: engine.think_default,
+                    mmproj, draft_model: engine.draft_model.clone(), ngram_cfg: engine.ngram_config()? })?,
+            })
+        }
     } else {
         aux_g = open_mtp_gguf(engine.aux_model_path())?;
         m = engine.load_text_model(&g, aux_g.as_ref())?;
@@ -6617,10 +6622,11 @@ fn serve_model(target: &ModelTarget, mut engine: Engine, s: &Serving, w: &mut Op
         st.finish_request();
         (st.backend, st.device, st.ctx, st.slots) = match &r {
             Runner::Gpu(g) => (g.gpu.name().into(), g.parts().map(|p| p.gpu.device()).collect::<Vec<_>>().join(" + "), engine.ctx, g.slots()),
+            Runner::Rwkv(rk) => { let d = ai00_engine::deepseek::mat::dev_stats(); (d.as_ref().map_or("cpu", |d| d.0).into(), d.map(|d| d.1).unwrap_or_default(), rk.max_ctx(), rk.slots()) }
             Runner::Own(_) => { let d = ai00_engine::deepseek::mat::dev_stats(); (d.as_ref().map_or("cpu", |d| d.0).into(), d.map(|d| d.1).unwrap_or_default(), ai00_engine::ctx_limit(st.ctx_train.unwrap_or(0) as usize), 1) }
             _ => ("cpu".into(), String::new(), engine.ctx, 1),
         };
-        st.own = matches!(r, Runner::Own(_));
+        st.own = matches!(r, Runner::Own(_) | Runner::Rwkv(_));
         gpu_stats(&r, &mut st);
     }
     let mut l = Loaded { r, tok: &tok, tpl: if _own.is_some() { Template::Xml } else { tpl }, jinja: jinja.as_ref(), name: name.clone(), target: target.clone() };
@@ -6642,7 +6648,7 @@ fn serve_model(target: &ModelTarget, mut engine: Engine, s: &Serving, w: &mut Op
     let (own_drafts, ctx) = {
         let mut st = s.stats.lock().unwrap();
         let ctx = st.ctx;
-        let d = matches!(l.r, Runner::Own(_)).then(|| st.draft_kind.zip(st.drafts)).flatten();
+        let d = matches!(l.r, Runner::Own(_) | Runner::Rwkv(_)).then(|| st.draft_kind.zip(st.drafts)).flatten();
         st.unload(None);
         (d, ctx)
     };
@@ -6658,7 +6664,7 @@ fn serve_model(target: &ModelTarget, mut engine: Engine, s: &Serving, w: &mut Op
 fn gpu_stats(r: &Runner, s: &mut serve::Stats) {
     match r {
         Runner::Gpu(g) => { gpu_model_stats(g, s); publish_slots(g, s); }
-        Runner::Own(_) => s.vram = ai00_engine::deepseek::mat::dev_stats().and_then(|d| d.2),
+        Runner::Own(_) | Runner::Rwkv(_) => s.vram = ai00_engine::deepseek::mat::dev_stats().and_then(|d| d.2),
         _ => {}
     }
 }
@@ -6815,7 +6821,7 @@ use ai00_engine::serve::PAGE;
 
 /// The Messages API needs the main engine: for another model the request gets a 400, and true is returned.
 fn anthropic_refused(w: &mut TcpStream, r: &Runner) -> bool {
-    let own = matches!(r, Runner::Own(_));
+    let own = matches!(r, Runner::Own(_) | Runner::Rwkv(_));
     if own { serve::send(w, "400 Bad Request", "application/json", r#"{"error":{"message":"the Messages API is not available for this model; use /v1/chat/completions","type":"invalid_request_error"}}"#); }
     own
 }
@@ -7239,6 +7245,71 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
             });
             send(&mut w, "200 OK", info)
         }
+        // RWKV Lab: whether the loaded model is RWKV-7 and how many batched streams its state holds.
+        ("GET", "/api/rwkv/info") => {
+            let info = match l.as_deref() {
+                Some(Loaded { r: Runner::Rwkv(rk), name, .. }) => json!({"ready": true, "model": name, "slots": rk.slots(), "max_ctx": rk.max_ctx()}),
+                _ => json!({"ready": false, "model": "", "slots": 0, "max_ctx": 0}),
+            };
+            send(&mut w, "200 OK", info)
+        }
+        // One raw prompt decoded as `batch_size` independent streams sharing each batched RWKV forward (SSE).
+        ("POST", "/api/rwkv/parallel") => {
+            let Some(l) = l else { return send(&mut w, "503 Service Unavailable", json!({"error": {"message": "no model loaded", "type": "server_error"}})); };
+            let tok = l.tok;
+            let name = l.name.clone();
+            let Runner::Rwkv(rk) = &mut l.r else {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "RWKV 大并发需要当前已加载 RWKV-7 模型（请先在「模型管理」加载 RWKV-7 GGUF）", "type": "invalid_request_error"}}));
+            };
+            let mut req = match ai00_engine::rwkv7::chat::LabRequest::parse(&body) {
+                Ok(v) => v,
+                Err(err) => return send(&mut w, "400 Bad Request", json!({"error": {"message": format!("{err:#}"), "type": "invalid_request_error"}})),
+            };
+            if rk.slots() < 2 {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": "RWKV 大并发需要 CUDA GPU 前向（当前为 CPU 回退，只能单流）", "type": "invalid_request_error"}}));
+            }
+            let ids = match tok.encode(&req.prompt) {
+                Ok(ids) if !ids.is_empty() => ids,
+                Ok(_) => return send(&mut w, "400 Bad Request", json!({"error": {"message": "prompt encoded to zero tokens", "type": "invalid_request_error"}})),
+                Err(err) => return send(&mut w, "400 Bad Request", json!({"error": {"message": format!("{err:#}"), "type": "invalid_request_error"}})),
+            };
+            let max_ctx = rk.max_ctx();
+            if ids.len() >= max_ctx {
+                return send(&mut w, "400 Bad Request", json!({"error": {"message": serve::too_long(ids.len(), max_ctx), "type": "invalid_request_error"}}));
+            }
+            req.batch_size = req.batch_size.min(rk.slots());
+            req.max_tokens = req.max_tokens.min(max_ctx - ids.len()).max(1);
+            let key_name = if who.name.is_empty() { "open" } else { who.name.as_str() };
+            say!("request {i}: POST /api/rwkv/parallel key={key_name} model={name} prompt={} tok batch={} max={}",
+                ids.len(), req.batch_size, req.max_tokens);
+            let head = serve::sse_head(&w);
+            if let Err(err) = write!(&mut w, "{head}") { return Err(err.into()); }
+            s.stats.lock().unwrap().busy += 1;
+            let res = rk.lab_stream(&mut w, tok, &name, &req, &ids);
+            let mut st = s.stats.lock().unwrap();
+            st.busy -= 1;
+            match res {
+                Ok(sum) => {
+                    let total_tokens: usize = sum.tokens.iter().sum();
+                    let tps = if sum.elapsed_s > 0.0 { total_tokens as f64 / sum.elapsed_s } else { 0.0 };
+                    let ms_per_step = if sum.steps > 0 { sum.elapsed_s * 1e3 / sum.steps as f64 } else { 0.0 };
+                    say!("rwkv lab: batch={} prompt={} tok -> {} tok in {:.2} s (prefill {:.2} s), aggregate {:.1} tok/s, {} steps ({:.1} ms/step){}",
+                        sum.batch, sum.prompt_tokens, total_tokens, sum.elapsed_s, sum.prefill_s, tps, sum.steps, ms_per_step,
+                        if sum.aborted { ", aborted" } else { "" });
+                    let finish = if sum.aborted { "abort" } else { "stop" };
+                    let last = serve::Last { at: created, model: name, system_tokens: 0, cached_tokens: 0,
+                        prompt_tokens: sum.prompt_tokens, completion_tokens: total_tokens, prefill_ms: sum.prefill_s * 1e3,
+                        decode_ms: sum.elapsed_s * 1e3, finish: finish.into() };
+                    st.record(last);
+                    Ok(())
+                }
+                Err(err) => {
+                    say!("request {i}: rwkv lab: {err:#}");
+                    let _ = write!(w, "data: {}\n\ndata: [DONE]\n\n", json!({"type": "error", "message": format!("{err:#}")}));
+                    Ok(())
+                }
+            }
+        }
         // The console's curated GGUF library: the repo catalog (library/gguf.json) plus user favorites stored in
         // `ai00-library.json` under the models folder.
         ("GET", "/api/library") => {
@@ -7384,7 +7455,7 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                 "threads": e.threads.unwrap_or(0),
                 "mmproj_used":l.as_ref().and_then(|l| e.mmproj_for(&l.target.path)).map(|p| p.display().to_string()),
                 // false: a GPU model with no calibration file (the page offers to calibrate it).
-                "calibrated": l.as_ref().filter(|l| e.gpu && !matches!(l.r, Runner::Own(_))).map(|l| calibration_path(&l.target.path, &s.stats.lock().unwrap().backend, &e.device).exists())});
+                "calibrated": l.as_ref().filter(|l| e.gpu && !matches!(l.r, Runner::Own(_) | Runner::Rwkv(_))).map(|l| calibration_path(&l.target.path, &s.stats.lock().unwrap().backend, &e.device).exists())});
             send(&mut w, "200 OK", json!({"dir": s.dir, "models": models, "options": options, "reasoning_effort": efforts}))
         }
         ("POST", "/api/inspect") => {
@@ -7866,13 +7937,17 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                 if let Err(err) = serve::Usage::add(&usage_file(), key_name, last) { say!("stats: {err:#}"); }
             };
             // A model outside the main engine answers the request itself (it fails before it writes).
-            if let Runner::Own(chat) = r {
+            if matches!(r, Runner::Own(_) | Runner::Rwkv(_)) {
                 req.head_sent = head_sent;
                 if s.max_tokens < usize::MAX { req.max_tokens = Some(req.max_tokens.unwrap_or(s.max_tokens).min(s.max_tokens)); }
                 say!("request {i}: {method} {p} key={key_name} model={name} messages={} stream={} tools={}", req.messages.len(), req.stream, req.tools.len());
                 s.stats.lock().unwrap().busy += 1;
                 let t = Instant::now();
-                let res = chat(&mut w, &req);
+                let res = match r {
+                    Runner::Own(chat) => chat(&mut w, &req),
+                    Runner::Rwkv(rk) => rk.chat(&mut w, tok, name, &req),
+                    _ => unreachable!(),
+                };
                 let total_ms = t.elapsed().as_secs_f64() * 1e3;
                 let mut st = s.stats.lock().unwrap();
                 st.busy -= 1;

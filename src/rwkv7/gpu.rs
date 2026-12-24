@@ -55,6 +55,8 @@ struct Off {
 
 pub struct Rwkv7Gpu {
     part: usize,
+    /// Layers in the state buffer (one contiguous span per layer).
+    n_layer: usize,
     c: usize,
     h: usize,
     n: usize,
@@ -98,7 +100,9 @@ impl Rwkv7Gpu {
     /// Build the device state for `layers` and `head` on the GPU that holds them. `None` when the
     /// path is disabled (`STRATA_RWKV_GPU=0`), the backend has no RWKV kernels, the matrices are
     /// not all on one GPU, or the buffers do not fit: the caller falls back to the CPU forward.
-    pub fn new(cfg: &Config, layers: &[Layer], head: &Mat, out_norm_w: &[f32], out_norm_b: &[f32], slots: usize) -> Option<Self> {
+    /// `allow_f16_state` keeps the batched f16 state layout when `slots > 1`; a server instance shared with
+    /// single-stream chat clears it so the non-slot prefill kernels can feed slot 0.
+    pub fn new(cfg: &Config, layers: &[Layer], head: &Mat, out_norm_w: &[f32], out_norm_b: &[f32], slots: usize, allow_f16_state: bool) -> Option<Self> {
         if std::env::var("STRATA_RWKV_GPU").is_ok_and(|v| v == "0") {
             return None;
         }
@@ -275,7 +279,8 @@ impl Rwkv7Gpu {
         let params = be.alloc(total * 4).ok()?;
         be.put::<f32>(&host_params, &params, 0).ok()?;
         let rnn = h * n * n;
-        let state_f16 = slots > 1
+        let state_f16 = allow_f16_state
+            && slots > 1
             && n == 64
             && c % 4 == 0
             && (8 * c + 2 * rnn) % 16 == 0
@@ -288,6 +293,7 @@ impl Rwkv7Gpu {
         be.memset(&acc).ok()?;
         Some(Self {
             part,
+            n_layer: layers.len(),
             c,
             h,
             n,
@@ -311,6 +317,32 @@ impl Rwkv7Gpu {
 
     /// Concurrent sequences the state holds.
     pub fn slots(&self) -> usize { self.slots }
+
+    /// Copy slot 0's recurrent state into slots `1..slots`: a prompt prefilled once in slot 0 seeds every stream
+    /// of a batched generation.
+    pub fn copy_slot0_to(&self, slots: usize) -> Result<()> {
+        ensure!(slots <= self.slots, "rwkv7: {slots} slots for {} states", self.slots);
+        if slots <= 1 { return Ok(()); }
+        let lock = dev::get().context("rwkv7: GPU not open")?;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let p = guard.parts.get(self.part).context("rwkv7: GPU part gone")?;
+        let be: &dyn Backend = &*p.be;
+        let rnn = self.h * self.n * self.n;
+        let layer_state = 2 * self.c + rnn;
+        let f16_layer = 8 * self.c + 2 * rnn;
+        for li in 0..self.n_layer {
+            if self.state_f16 {
+                let span = self.slots * f16_layer;
+                let src = li * span;
+                for s in 1..slots { be.dtod(&self.state, src, &self.state, src + s * f16_layer, f16_layer)?; }
+            } else {
+                let span = self.slots * layer_state * 4;
+                let src = li * span;
+                for s in 1..slots { be.dtod(&self.state, src, &self.state, src + s * layer_state * 4, layer_state * 4)?; }
+            }
+        }
+        Ok(())
+    }
 
     /// Zero the recurrent state and the mean-hidden accumulator.
     pub fn reset(&self) -> Result<()> {
