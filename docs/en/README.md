@@ -52,6 +52,7 @@ Dedicated VRAM and scheduling optimizations for Mixture-of-Experts models (exper
 - **GLM-5.3-Flash** (`unsloth/GLM-5.3-Flash-GGUF`)
 - **Gemma 4 26B-A4B IT** (`unsloth/gemma-4-26B-A4B-it-GGUF`)
 - **MiniCPM5 15B-A2.5B** (`openbmb/MiniCPM5-15B-A2.5B-GGUF`)
+- **Mistral 5 Nano (NemoChonk 95B-A7B)** (`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`, 95.2B total / 6.7B active, 1M context, low / high / max reasoning effort)
 
 It also supports newer models from Qwen3.8-Flash-Next onward (e.g. Qwen3.8-Flash-Next, Qwen3.8-27B) and the RWKV-7 family (full G1 lineup 0.1B–13.3B). The built-in library only lists repositories the engine primarily supports and that have been verified.
 

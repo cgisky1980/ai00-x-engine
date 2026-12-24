@@ -9,9 +9,9 @@ The engine loads GGUF models natively by architecture (`general.architecture`):
 | Category | Family | Notes |
 |---|---|---|
 | **RWKV-7** | `rwkv7` (full G1 lineup 0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B, 3B G1M, ...) | CPU/GPU forward, batched decode (Q8_0 / Q4_K / Q5_K / Q6_K on int8 Tensor Core IMMA), hidden/emotion features (`features` / `hidden`), `bench-rwkv` benchmarks |
-| **MoE experts** | **Qwen4 35B-A3B**, **DeepSeek-V4.1-Flash-1214**, **GLM-5.3-Flash**, **Gemma 4 26B-A4B IT**, **MiniCPM5 15B-A2.5B** | Expert cache, CPU/GPU hybrid expert placement, fixed expert budget, multi-GPU expert cache split |
+| **MoE experts** | **Qwen4 35B-A3B**, **DeepSeek-V4.1-Flash-1214**, **GLM-5.3-Flash**, **Gemma 4 26B-A4B IT**, **MiniCPM5 15B-A2.5B**, **Mistral 5 Nano (NemoChonk 95B-A7B)** | Expert cache, CPU/GPU hybrid expert placement, fixed expert budget, multi-GPU expert cache split; NemoChonk uses three residual streams + GDP linear attention + a 512-expert latent MoE |
 | **Qwen3.8 series** | Qwen3.8-Flash-Next, Qwen3.8-27B | Newer models from Qwen3.8-Flash-Next onward; hybrid / dense |
-| **Other supported architectures** | Qwen3 / Qwen3-MoE / Qwen3-VL, Gemma 4, GLM-5-next, DeepSeek-V4.1, GigaChat 4, Hy4-flash, Inkling 2, Kolibri 1.1, NemoChonk Nano, Raon-1 mini, Muse Glimmer, Kazet, ... | See `OWN_ARCHS` in `src/config.rs` and each model module |
+| **Other supported architectures** | Qwen3 / Qwen3-MoE / Qwen3-VL, Gemma 4, GLM-5-next, DeepSeek-V4.1, GigaChat 4, Hy4-flash, Inkling 2, Kolibri 1.1, Raon-1 mini, Muse Glimmer, Kazet, ... | See `OWN_ARCHS` in `src/config.rs` and each model module |
 | **Speech** | **Qwen3-ASR 0.6B** (Q8_0 + mmproj), **Qwen3-TTS 1.7B** (`qwen3_tts_talker.Q4_K_M.gguf` / `qwen3_tts_predictor.Q4_K_M.gguf` / `qwen3_assets.Q4_K_M.gguf` + shared mtmd / tokenizer / 952 voices) | `asr` / `tts` subcommands |
 | **Embeddings / multimodal** | EmbeddingGemma 2 + Gemma4V (`embed`), vision models + `--mmproj` | `/v1/embeddings`, vision chat |
 
@@ -26,6 +26,7 @@ Requirements:
 | Use case | Recommended | Notes |
 |---|---|---|
 | MoE (Qwen4 / DeepSeek-V4.1 / GLM-5.3 / Gemma 4 / MiniCPM5) | `UD-Q4_K_M` or `UD-Q4_K_XL` | Unsloth dynamic quants; multi-shard files download as a group |
+| Mistral 5 Nano (NemoChonk 95B-A7B) | `UD-Q2_K_XL` / `UD-IQ2_XXS` (CUDA) | The 2/3-bit quants do not keep the original MXFP4 experts, so they run on CUDA; `UD-Q4_K_XL` / `UD-Q8_K_XL` keep MXFP4 experts and need Vulkan/HIP or the CPU path (`STRATA_DS_GPU=0`). 1M context: lower `--ctx` (e.g. 32768) to fit VRAM |
 | RWKV-7 G1 0.1B (router / JEV emotion head) | `Q8_0` | The library lists `Q4_K_M` / `Q8_0`; Q4_K_M dropped to 7/8 emotion top-1 in tests while Q8_0 scored 8/8, so pick Q8_0 for routing and emotion features |
 | RWKV-7 G1d / G1n full lineup (0.1B–13.3B) | `Q4_K_M` (default pick) / `Q8_0` (accuracy) | 0.1B / 0.4B are G1d (self-maintained in `cgisky/ai00-x-gguf · rwkv-g1-gguf/`), 1.5B–13.3B are G1n (official GGUF repos `shoumenchougou/RWKV7-G1n-*`); every size ships `Q4_K_M` / `Q8_0`, 7.2B / 13.3B also in `Q6_K`; after K-IMMA, Q4_K_M reaches ~97% of Q8_0 at B=256 while using ~42% less weight memory |
 | RWKV-7 G1n 2.9B | `Q4_K_M` (fastest single stream) / `Q8_0` (accuracy) | Mainstream balanced size for local chat, writing and roleplay |
@@ -36,7 +37,7 @@ Requirements:
 
 ## 3. Built-in GGUF library (LLM Library)
 
-The catalog lives in [library/gguf.json](../../library/gguf.json) in this repository (embedded at compile time as `serve::LIBRARY`). It lists only verified repositories primarily supported by this engine and drops everything older than Qwen3.8-Flash-Next. Current entries (13), grouped by `sections`: **RWKV-7 G1 series first** (full 0.1B–13.3B lineup, G1d / G1n, `Q4_K_M` / `Q8_0` each plus `Q6_K` for 7.2B / 13.3B) → **Embedding Models** (EmbeddingGemma 2) → **MoE Models** → **Other LLMs**:
+The catalog lives in [library/gguf.json](../../library/gguf.json) in this repository (embedded at compile time as `serve::LIBRARY`). It lists only verified repositories primarily supported by this engine and drops everything older than Qwen3.8-Flash-Next. Current entries (14), grouped by `sections`: **RWKV-7 G1 series first** (full 0.1B–13.3B lineup, G1d / G1n, `Q4_K_M` / `Q8_0` each plus `Q6_K` for 7.2B / 13.3B) → **Embedding Models** (EmbeddingGemma 2) → **MoE Models** → **Other LLMs**:
 
 | # | Section | Model | Repository | Recommended quant | Available quants | Recommended VRAM / RAM | Tags |
 |---:|---|---|---|---:|---|---|---|
@@ -52,7 +53,8 @@ The catalog lives in [library/gguf.json](../../library/gguf.json) in this reposi
 | 10 | MoE | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 256 GB (24 GB + expert offload) | MoE,中文,Agent |
 | 11 | MoE | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB (16 GB works) | MoE,Gemma 4,通用 |
 | 12 | MoE | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | `Q4_K_M` | 12 GB / 16 GB | MoE,官方,轻量高吞吐 |
-| 13 | Other LLMs | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB (24 GB + expert offload) | 旗舰,Agent,长上下文 |
+| 13 | MoE | **Mistral 5 Nano (NemoChonk 95B-A7B)** | `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` | `UD-Q2_K_XL` | `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 64 GB (32–48 GB RAM + expert offload; UD-IQ2_XXS ≈ 25 GiB) | MoE, Mistral 5, NemoChonk, 1M Context, Reasoning Effort |
+| 14 | Other LLMs | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB (24 GB + expert offload) | 旗舰,Agent,长上下文 |
 
 > RWKV-7 G1 comes in two groups: 1.5B / 2.9B / 7.2B / 13.3B use the official GGUF collection `shoumenchougou/rwkv7-gxx-gguf` (**G1n**, `shoumenchougou/RWKV7-G1n-*-GGUF`, ctx 65536); 0.1B / 0.4B are **G1d** (ctx 8192), self-maintained in the Ai00-X official repository `cgisky/ai00-x-gguf` under `rwkv-g1-gguf/` (source BlinkDL/rwkv7-g1 G1d, generated with the latest rwkv-pth-to-gguf + gguf 0.19.0); every size ships `Q4_K_M` / `Q8_0`, with `Q6_K` additionally for 7.2B / 13.3B (the official repos also ship Q5_K_M / FP16, but library cards list only the curated quants). "View GGUF files" orders the repository files with the recommended quant first.
 >
@@ -60,7 +62,9 @@ The catalog lives in [library/gguf.json](../../library/gguf.json) in this reposi
 >
 > The **EmbeddingGemma 2** model comes from Unsloth's official GGUF repository `unsloth/embeddinggemma-2-GGUF` (`UD-Q4_K_XL` / `Q8_0`; multimodal image embeddings additionally use `mmproj-Q8_0.gguf` from the same repo); `ai00-engine embed` serves the OpenAI-shaped `/v1/embeddings` API (default `127.0.0.1:8093`).
 >
-> Recommendations cover model weights plus a typical KV cache; MoE models can run with less VRAM via CPU/GPU expert offload (the table's VRAM assumes that, with full-GPU suggestions in parentheses). Console library cards show each entry's recommended VRAM / RAM. Sizes are based on the actual shards of the recommended quant in each HF repo (Qwen4 UD-Q4_K_M ≈ 32.8 GiB, Gemma 4 UD-Q4_K_M ≈ 16 GiB, MiniCPM5 Q4_K_M ≈ 8.7 GiB, Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB, GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB, Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB, DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB, RWKV-7 G1 Q4_K_M: 0.1B ≈ 133 MB / 0.4B ≈ 301 MB / 1.5B ≈ 0.99 GB / 2.9B ≈ 1.88 GB / 7.2B ≈ 4.51 GB / 13.3B ≈ 8.39 GB).
+> **Mistral 5 Nano (NemoChonk 95B-A7B)** comes from the Unsloth GGUF repository `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` (upstream `mistralai/NemoChonk-Nano-95B-A7B-Preview`: 95.2B total / 6.7B active, 1M context, reasoning effort `low` / `high` / `max` with default `high`, recommended sampling `temp=1.0, top_p=1.0, min_p=0.005`). The engine loads it natively on its own `nemochonk` path (three residual streams, GDP linear attention + sparse attention with a lightning indexer, 512-expert latent MoE + 1 shared expert, Tekken tokenizer) with streaming chat, separated reasoning (`reasoning_content`), tool calling and low/high/max reasoning effort; image input (`--mmproj`) and the separate MTP draft file are not wired up yet. Note that `UD-Q4_K_XL` / `UD-Q8_K_XL` keep the original MXFP4 experts, and the CUDA backend has no MXFP4 kernels, so on CUDA choose `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL`; the 1M context allocates K/V and recurrent state by `--ctx`, so pick a size that fits VRAM (e.g. 16384–32768).
+>
+> Recommendations cover model weights plus a typical KV cache; MoE models can run with less VRAM via CPU/GPU expert offload (the table's VRAM assumes that, with full-GPU suggestions in parentheses). Console library cards show each entry's recommended VRAM / RAM. Sizes are based on the actual shards of the recommended quant in each HF repo (Qwen4 UD-Q4_K_M ≈ 32.8 GiB, Gemma 4 UD-Q4_K_M ≈ 16 GiB, MiniCPM5 Q4_K_M ≈ 8.7 GiB, Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB, GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB, Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB, DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB, Mistral 5 Nano UD-Q2_K_XL ≈ 35.7 GiB / UD-IQ2_XXS ≈ 24.9 GiB, RWKV-7 G1 Q4_K_M: 0.1B ≈ 133 MB / 0.4B ≈ 301 MB / 1.5B ≈ 0.99 GB / 2.9B ≈ 1.88 GB / 7.2B ≈ 4.51 GB / 13.3B ≈ 8.39 GB).
 
 Top-level category metadata and entry schema:
 

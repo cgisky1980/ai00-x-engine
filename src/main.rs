@@ -7152,13 +7152,15 @@ fn model_caps(p: &Path) -> serde_json::Value {
             || g.meta.keys().any(|k| k.starts_with("dflash.") || k.starts_with("eagle3."))
     });
     let ctx_train = head.as_ref().and_then(|g| g.meta.get(&format!("{arch}.context_length")).and_then(|v| v.as_u64()));
-    // RWKV keeps its own context/threads and ignores KV format, margin, cache and drafts; the other own-arch
-    // paths keep KV/margin/threads (through `ds_env`) but take no per-load MTP.
+    // RWKV keeps its own context/threads and ignores KV format, margin, cache and drafts; NemoChonk also has its
+    // own f16 K/V + recurrent state and ignores the KV format; the other own-arch paths keep KV/margin/threads
+    // (through `ds_env`) but take no per-load MTP.
     let rwkv = arch == ai00_engine::rwkv7::ARCH;
+    let nemo = arch == ai00_engine::nemochonk::ARCH;
     serde_json::json!({
         "arch": arch, "has_mtp": has_mtp, "ctx_train": ctx_train,
         "caps": {
-            "ctx": true, "kv": !rwkv, "mtp": !own && has_mtp, "vram_margin": !rwkv,
+            "ctx": true, "kv": !rwkv && !nemo, "mtp": !own && has_mtp, "vram_margin": !rwkv,
             "cache_ram": !own && !rwkv, "threads": !rwkv,
         },
     })
@@ -7324,11 +7326,13 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
             let models: Vec<_> = s.models().into_iter().map(|(id, target, n)| {
                 let p = &target.path;
                 let unloaded = asleep.as_ref().is_some_and(|(a, _)| a.same(&target));
-                let image = match e.aux.iter().find(|(k, _)| same_file(k, p)).and_then(|(_, a)| a.0.as_ref()) {
-                    Some(m) => m.as_os_str() != "none",
-                    None => s.engine_for(&target, e).mmproj_for(p).is_some(),
-                };
                 let engine = s.engine_for(&target, e);
+                // NemoChonk's chat path refuses images, so a sibling mmproj must not advertise vision.
+                let image = Gguf::arch(p).is_some_and(|a| a != ai00_engine::nemochonk::ARCH)
+                    && match e.aux.iter().find(|(k, _)| same_file(k, p)).and_then(|(_, a)| a.0.as_ref()) {
+                        Some(m) => m.as_os_str() != "none",
+                        None => engine.mmproj_for(p).is_some(),
+                    };
                 let calibrations: Vec<_> = ["cuda", "hip", "vulkan"].into_iter()
                     .filter(|b| engine.backend.as_deref().is_none_or(|selected| selected == *b))
                     .filter(|b| calibration_path(p, b, &engine.device).is_file()).collect();

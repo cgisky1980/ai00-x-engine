@@ -9,9 +9,9 @@
 | 类别 | 模型族 | 说明 |
 |---|---|---|
 | **RWKV-7** | `rwkv7`（G1 全系列 0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B、3B G1M 等） | CPU/GPU 前向、批量解码（Q8_0 / Q4_K / Q5_K / Q6_K 走 int8 Tensor Core IMMA）、隐藏/情绪特征（`features` / `hidden`）、`bench-rwkv` 基准 |
-| **MoE 专家模型** | **Qwen4 35B-A3B**、**DeepSeek-V4.1-Flash-1214**、**GLM-5.3-Flash**、**Gemma 4 26B-A4B IT**、**MiniCPM5 15B-A2.5B** | 专家缓存、CPU/GPU 混合专家放置、固定专家预算、多卡专家缓存切分 |
+| **MoE 专家模型** | **Qwen4 35B-A3B**、**DeepSeek-V4.1-Flash-1214**、**GLM-5.3-Flash**、**Gemma 4 26B-A4B IT**、**MiniCPM5 15B-A2.5B**、**Mistral 5 Nano（NemoChonk 95B-A7B）** | 专家缓存、CPU/GPU 混合专家放置、固定专家预算、多卡专家缓存切分；NemoChonk 采用三残差流 + GDP 线性注意力 + 512 专家潜空间 MoE |
 | **Qwen3.8 系列** | Qwen3.8-Flash-Next、Qwen3.8-27B | Qwen3.8-Flash-Next 之后的新款；混合/稠密架构 |
-| **其它支持的架构** | Qwen3 / Qwen3-MoE / Qwen3-VL、Gemma 4、GLM-5-next、DeepSeek-V4.1、GigaChat 4、Hy4-flash、Inkling 2、Kolibri 1.1、NemoChonk Nano、Raon-1 mini、Muse Glimmer、Kazet 等 | 具体见 `src/config.rs` 的 `OWN_ARCHS` 与各模型模块 |
+| **其它支持的架构** | Qwen3 / Qwen3-MoE / Qwen3-VL、Gemma 4、GLM-5-next、DeepSeek-V4.1、GigaChat 4、Hy4-flash、Inkling 2、Kolibri 1.1、Raon-1 mini、Muse Glimmer、Kazet 等 | 具体见 `src/config.rs` 的 `OWN_ARCHS` 与各模型模块 |
 | **语音** | **Qwen3-ASR 0.6B**（Q8_0 + mmproj）、**Qwen3-TTS 1.7B**（`qwen3_tts_talker.Q4_K_M.gguf` / `qwen3_tts_predictor.Q4_K_M.gguf` / `qwen3_assets.Q4_K_M.gguf` + shared mtmd / tokenizer / 952 音色） | `asr` / `tts` 子命令 |
 | **嵌入 / 多模态** | EmbeddingGemma 2 + Gemma4V（`embed`），视觉模型 + `--mmproj` | `/v1/embeddings`、视觉对话 |
 
@@ -26,6 +26,7 @@
 | 场景 | 推荐量化 | 说明 |
 |---|---|---|
 | MoE（Qwen4 / DeepSeek-V4.1 / GLM-5.3 / Gemma 4 / MiniCPM5） | `UD-Q4_K_M` 或 `UD-Q4_K_XL` | Unsloth 动态量化；多分片文件会自动整组下载 |
+| Mistral 5 Nano（NemoChonk 95B-A7B） | `UD-Q2_K_XL` / `UD-IQ2_XXS`（CUDA） | 2/3-bit 量化不保留原始 MXFP4 专家，CUDA 可直接运行；`UD-Q4_K_XL` / `UD-Q8_K_XL` 保留 MXFP4 专家，需 Vulkan/HIP 或 CPU 路径（`STRATA_DS_GPU=0`）。1M 上下文，按显存调低 `--ctx`（如 32768） |
 | RWKV-7 G1 0.1B（router / JEV 情绪头） | `Q8_0` | 模型库收录 `Q4_K_M` / `Q8_0`；实测 Q4_K_M 8 条情绪测试 top-1 掉到 7/8，Q8_0 为 8/8，路由与情绪特征建议 Q8_0 |
 | RWKV-7 G1d / G1n 全系列（0.1B–13.3B） | `Q4_K_M`（默认推荐）/ `Q8_0`（精度优先） | 0.1B / 0.4B 为 G1d（Ai00-X 自维护 `cgisky/ai00-x-gguf · rwkv-g1-gguf/`），1.5B–13.3B 为 G1n（官方 GGUF 仓库 `shoumenchougou/RWKV7-G1n-*`）；每个尺寸均提供 `Q4_K_M` / `Q8_0`，7.2B / 13.3B 另含 `Q6_K`；K-IMMA 优化后 Q4_K_M B=256 达到 Q8_0 的 ~97%，权重省 ~42% |
 | RWKV-7 G1n 2.9B | `Q4_K_M`（单流最快）/ `Q8_0`（精度优先） | 主力均衡尺寸，适合本地对话、写作与角色扮演 |
@@ -36,7 +37,7 @@
 
 ## 3. 内置 GGUF 模型库（大模型库）
 
-内置目录由仓库内 [library/gguf.json](../../library/gguf.json) 维护（`serve::LIBRARY` 编译期内嵌），仅收录经过验证、本引擎主要支持的仓库；Qwen3.8-Flash-Next 之前的旧款不再列出。当前共 13 条，按 `sections` 分组：**RWKV-7 G1 系列优先**（0.1B–13.3B 全尺寸，G1d / G1n，各含 `Q4_K_M` / `Q8_0`，7.2B / 13.3B 另含 `Q6_K`）→ **向量模型**（EmbeddingGemma 2）→ **MoE 专家模型** → **其他大模型**：
+内置目录由仓库内 [library/gguf.json](../../library/gguf.json) 维护（`serve::LIBRARY` 编译期内嵌），仅收录经过验证、本引擎主要支持的仓库；Qwen3.8-Flash-Next 之前的旧款不再列出。当前共 14 条，按 `sections` 分组：**RWKV-7 G1 系列优先**（0.1B–13.3B 全尺寸，G1d / G1n，各含 `Q4_K_M` / `Q8_0`，7.2B / 13.3B 另含 `Q6_K`）→ **向量模型**（EmbeddingGemma 2）→ **MoE 专家模型** → **其他大模型**：
 
 | # | 分类 | 模型 | 仓库 | 推荐量化 | 可用量化 | 推荐显存 / 内存 | 标签 |
 |---:|---|---|---|---:|---|---|---|
@@ -52,7 +53,8 @@
 | 10 | MoE | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 256 GB（24 GB + 专家卸载） | MoE、中文、Agent |
 | 11 | MoE | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB（16 GB 可运行） | MoE、Gemma 4、通用 |
 | 12 | MoE | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | `Q4_K_M` | 12 GB / 16 GB | MoE、官方、轻量高吞吐 |
-| 13 | 其他大模型 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB（24 GB + 专家卸载） | 旗舰、Agent、长上下文 |
+| 13 | MoE | **Mistral 5 Nano (NemoChonk 95B-A7B)** | `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` | `UD-Q2_K_XL` | `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 64 GB（32–48 GB 内存 + 专家卸载；UD-IQ2_XXS 约 25 GiB） | MoE、Mistral 5、NemoChonk、1M 上下文、推理强度 |
+| 14 | 其他大模型 | Qwen3.8-Flash-Next | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB（24 GB + 专家卸载） | 旗舰、Agent、长上下文 |
 
 > RWKV-7 G1 六个尺寸：1.5B / 2.9B / 7.2B / 13.3B 取自官方 GGUF 合集 `shoumenchougou/rwkv7-gxx-gguf` 的 **G1n** 仓库（`shoumenchougou/RWKV7-G1n-*-GGUF`，ctx 65536）；0.1B / 0.4B 为 **G1d**（ctx 8192），由 Ai00-X 官方仓库 `cgisky/ai00-x-gguf` 的 `rwkv-g1-gguf/` 自维护（源权重 BlinkDL/rwkv7-g1 的 G1d，用最新 rwkv-pth-to-gguf + gguf 0.19.0 生成）；每个尺寸提供 `Q4_K_M` / `Q8_0`，7.2B / 13.3B 另含 `Q6_K`（官方仓库还提供 Q5_K_M / FP16，模型库卡片只列精选量化）；点击「查看 GGUF 文件」可按推荐量化优先选择具体文件下载。
 >
@@ -60,7 +62,9 @@
 >
 > 向量模型 **EmbeddingGemma 2** 取自 Unsloth 官方 GGUF 仓库 `unsloth/embeddinggemma-2-GGUF`（`UD-Q4_K_XL` / `Q8_0`，图像多模态嵌入另配仓内 `mmproj-Q8_0.gguf`），由 `ai00-engine embed` 提供 OpenAI 形状 `/v1/embeddings` 接口（默认 `127.0.0.1:8093`）。
 >
-> 推荐配置为包含模型权重 + 常规 KV 缓存的推荐值；MoE 模型可配合 CPU/GPU 专家卸载在更小显存运行，表中显存已考虑该场景，备注给出全量 GPU 建议。Console 模型库卡片会直接显示每项的推荐显存/内存。文件大小据对应 Hugging Face 仓库推荐量化实际分片统计（Qwen4 UD-Q4_K_M ≈ 32.8 GiB、Gemma 4 UD-Q4_K_M ≈ 16 GiB、MiniCPM5 Q4_K_M ≈ 8.7 GiB、Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB、GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB、Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB、DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB、RWKV-7 G1 Q4_K_M：0.1B ≈ 133 MB / 0.4B ≈ 301 MB / 1.5B ≈ 0.99 GB / 2.9B ≈ 1.88 GB / 7.2B ≈ 4.51 GB / 13.3B ≈ 8.39 GB）。
+> **Mistral 5 Nano（NemoChonk 95B-A7B）** 取自 Unsloth GGUF 仓库 `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`（上游 `mistralai/NemoChonk-Nano-95B-A7B-Preview`，95.2B 总参数 / 6.7B 激活，1M 上下文，推理强度 `low` / `high` / `max` 默认 `high`，推荐采样 `temp=1.0, top_p=1.0, min_p=0.005`）。本引擎以独立 `nemochonk` 路径原生加载（三残差流、GDP 线性注意力 + 带闪电索引的稀疏注意力、512 专家潜空间 MoE + 1 共享专家、Tekken 分词器），支持流式对话、思考过程拆分（`reasoning_content`）、工具调用与 low/high/max 三档推理强度；图像输入（`--mmproj`）与独立 MTP 草稿文件暂未接入。注意 `UD-Q4_K_XL` / `UD-Q8_K_XL` 保留原始 MXFP4 专家，当前 CUDA 后端无 MXFP4 kernel，CUDA 下请选择 `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL`；1M 上下文与 KV / 递归状态按 `--ctx` 分配，建议按显存设置（如 16384–32768）。
+>
+> 推荐配置为包含模型权重 + 常规 KV 缓存的推荐值；MoE 模型可配合 CPU/GPU 专家卸载在更小显存运行，表中显存已考虑该场景，备注给出全量 GPU 建议。Console 模型库卡片会直接显示每项的推荐显存/内存。文件大小据对应 Hugging Face 仓库推荐量化实际分片统计（Qwen4 UD-Q4_K_M ≈ 32.8 GiB、Gemma 4 UD-Q4_K_M ≈ 16 GiB、MiniCPM5 Q4_K_M ≈ 8.7 GiB、Qwen3.8-27B UD-Q4_K_M ≈ 15.8 GiB、GLM-5.3-Flash UD-Q4_K_XL ≈ 186 GiB、Qwen3.8-Flash-Next UD-Q4_K_XL ≈ 104 GiB、DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL ≈ 472 GiB、Mistral 5 Nano UD-Q2_K_XL ≈ 35.7 GiB / UD-IQ2_XXS ≈ 24.9 GiB、RWKV-7 G1 Q4_K_M：0.1B ≈ 133 MB / 0.4B ≈ 301 MB / 1.5B ≈ 0.99 GB / 2.9B ≈ 1.88 GB / 7.2B ≈ 4.51 GB / 13.3B ≈ 8.39 GB）。
 
 顶层分类元数据与条目字段：
 

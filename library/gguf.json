@@ -410,6 +410,46 @@
       "official": false
     },
     {
+      "id": "unsloth-nemochonk-nano-95b-a7b",
+      "name": "Mistral 5 Nano (NemoChonk 95B-A7B)",
+      "repo": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+      "provider": "Unsloth",
+      "family": "Mistral 5",
+      "params": "95B-A7B",
+      "quant": "UD-Q2_K_XL",
+      "quants": [
+        "UD-IQ2_XXS",
+        "UD-Q2_K_XL",
+        "UD-IQ3_XXS",
+        "UD-Q3_K_XL",
+        "UD-Q4_K_XL",
+        "UD-Q8_K_XL"
+      ],
+      "moe": true,
+      "vram_gb": 24,
+      "ram_gb": 64,
+      "hardware_note": "UD-Q2_K_XL 约 35.7 GiB：推荐 32–48 GB 内存，24 GB 显存配合 CPU 专家卸载；UD-IQ2_XXS 约 24.9 GiB（32 GB 内存级，建议缩短 ctx）。UD-Q4_K_XL / UD-Q8_K_XL 保留原始 MXFP4 专家，CUDA 后端请选 2/3-bit 量化（或改用 Vulkan/HIP）。",
+      "hardware_note_en": "UD-Q2_K_XL is ~35.7 GiB: 32–48 GB RAM recommended, runs with 24 GB VRAM using CPU expert offload; UD-IQ2_XXS is ~24.9 GiB (32 GB RAM class, use a shorter ctx). UD-Q4_K_XL / UD-Q8_K_XL keep the original MXFP4 experts, so pick the 2/3-bit quants on CUDA (or use Vulkan/HIP).",
+      "tags": [
+        "MoE",
+        "Mistral 5",
+        "NemoChonk",
+        "1M 上下文",
+        "推理强度"
+      ],
+      "tags_en": [
+        "MoE",
+        "Mistral 5",
+        "NemoChonk",
+        "1M Context",
+        "Reasoning Effort"
+      ],
+      "description": "Mistral 5 Nano Preview（NemoChonk-Nano-95B-A7B，95.2B 总参数 / 6.7B 激活，1M 上下文）的 Unsloth 动态 GGUF；本引擎原生支持 nemochonk 架构（三残差流、GDP 线性注意力 + 稀疏注意力 + 512 专家潜空间 MoE，CPU/GPU 混合专家），支持 low / high / max 三档推理强度与工具调用；暂不支持图像输入。",
+      "description_en": "Unsloth dynamic GGUF of Mistral 5 Nano Preview (NemoChonk-Nano-95B-A7B, 95.2B total / 6.7B active, 1M context). The engine natively supports the nemochonk architecture (three residual streams, GDP linear attention + sparse attention + 512-expert latent MoE, CPU/GPU hybrid experts), with low / high / max reasoning effort and tool calling; image input is not supported yet.",
+      "section": "moe",
+      "official": false
+    },
+    {
       "id": "unsloth-qwen3.8-flash-next",
       "name": "Qwen3.8-Flash-Next",
       "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",

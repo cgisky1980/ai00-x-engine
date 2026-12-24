@@ -52,6 +52,7 @@
 - **GLM-5.3-Flash**（`unsloth/GLM-5.3-Flash-GGUF`）
 - **Gemma 4 26B-A4B IT**（`unsloth/gemma-4-26B-A4B-it-GGUF`）
 - **MiniCPM5 15B-A2.5B**（`openbmb/MiniCPM5-15B-A2.5B-GGUF`）
+- **Mistral 5 Nano（NemoChonk 95B-A7B）**（`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`，95.2B 总参数 / 6.7B 激活，1M 上下文，low / high / max 推理强度）
 
 同时支持 Qwen3.8-Flash-Next、Qwen3.8-27B 等 Qwen3.8-Flash-Next 及之后的新款模型与 RWKV-7 系列（G1 全系列 0.1B–13.3B）；内置模型库只收录本引擎主要支持、经过验证的仓库。
 

@@ -1002,6 +1002,7 @@ const EN = {
   '留空表示沿用服务端当前默认值；ctx 越大 KV 占用越高，显存不足时可降低 ctx 或改用 q8/q4。': 'Leave a field empty to keep the server default; larger ctx uses more KV memory — lower ctx or use q8/q4 when VRAM is tight.',
   '当前模型走独立推理路径：仅 ctx 生效；不支持 MTP、n-gram、KV 缓存格式、vram_margin、cache_ram、threads（服务端会忽略这些参数）。': 'This model uses its own inference path: only ctx applies; MTP, n-gram, KV cache format, vram_margin, cache_ram and threads are not supported (ignored by the server).',
   '（此模型未检测到 MTP/DFlash 头，MTP 不可用）': ' (no MTP/DFlash head found for this model; MTP unavailable)',
+  '留空表示沿用服务端当前默认值；ctx 越大缓存占用越高，显存不足时可降低 ctx。': 'Leave a field empty to keep the server default; larger ctx uses more cache memory — lower ctx when VRAM is tight.',
   '卸载': 'Unload', '未发现已下载模型': 'No downloaded models', '选择已下载模型…': 'Choose a downloaded model…',
   '读取模型信息失败：': 'Cannot inspect model: ',
   '正在加载模型…首次编译 CUDA 内核可能需要 1–2 分钟，请稍候。': 'Loading model… the first CUDA kernel compile may take 1–2 minutes, please wait.',
@@ -1920,7 +1921,9 @@ function openLoadDialog(target) {
     hint.textContent = T('当前模型走独立推理路径：仅 ctx 生效；不支持 MTP、n-gram、KV 缓存格式、vram_margin、cache_ram、threads（服务端会忽略这些参数）。',
       'This model uses its own inference path: only ctx applies; MTP, n-gram, KV cache format, vram_margin, cache_ram and threads are not supported (ignored by the server).');
   } else {
-    hint.textContent = T('留空表示沿用服务端当前默认值；ctx 越大 KV 占用越高，显存不足时可降低 ctx 或改用 q8/q4。', 'Leave a field empty to keep the server default; larger ctx uses more KV memory — lower ctx or use q8/q4 when VRAM is tight.')
+    hint.textContent = (c.kv
+      ? T('留空表示沿用服务端当前默认值；ctx 越大 KV 占用越高，显存不足时可降低 ctx 或改用 q8/q4。', 'Leave a field empty to keep the server default; larger ctx uses more KV memory — lower ctx or use q8/q4 when VRAM is tight.')
+      : T('留空表示沿用服务端当前默认值；ctx 越大缓存占用越高，显存不足时可降低 ctx。', 'Leave a field empty to keep the server default; larger ctx uses more cache memory — lower ctx when VRAM is tight.'))
       + (c.mtp ? '' : T('（此模型未检测到 MTP/DFlash 头，MTP 不可用）', ' (no MTP/DFlash head found for this model; MTP unavailable)'));
   }
   fillLoadFields({ ...modelLoadDefaults(target), ...(loadOpMap()[key] || {}) });
