@@ -428,24 +428,26 @@
       "moe": true,
       "vram_gb": 24,
       "ram_gb": 64,
-      "hardware_note": "UD-Q2_K_XL 约 35.7 GiB：推荐 32–48 GB 内存，24 GB 显存配合 CPU 专家卸载；UD-IQ2_XXS 约 24.9 GiB（32 GB 内存级，建议缩短 ctx）。UD-Q4_K_XL / UD-Q8_K_XL 保留原始 MXFP4 专家，CUDA 后端请选 2/3-bit 量化（或改用 Vulkan/HIP）。",
-      "hardware_note_en": "UD-Q2_K_XL is ~35.7 GiB: 32–48 GB RAM recommended, runs with 24 GB VRAM using CPU expert offload; UD-IQ2_XXS is ~24.9 GiB (32 GB RAM class, use a shorter ctx). UD-Q4_K_XL / UD-Q8_K_XL keep the original MXFP4 experts, so pick the 2/3-bit quants on CUDA (or use Vulkan/HIP).",
+      "hardware_note": "UD-Q2_K_XL 约 35.7 GiB：推荐 32–48 GB 内存，24 GB 显存配合 CPU 专家卸载；UD-IQ2_XXS 约 24.9 GiB（32 GB 内存级，建议缩短 ctx）。UD-Q4_K_XL / UD-Q8_K_XL 保留原始 MXFP4 专家，CUDA 后端请选 2/3-bit 量化（或改用 Vulkan/HIP）。另有独立 MTP 草稿头 mtp-NemoChonk-…-Q8_0.gguf（约 3.3 GiB），同目录放置后加载选项 MTP ≥ 2（或 --mtp-model）可开启推测解码；22 GB 显存部分专家卸载场景下草稿接受率约 45–50%，但解码受内存带宽限制，实测可能慢于普通快速解码。",
+      "hardware_note_en": "UD-Q2_K_XL is ~35.7 GiB: 32–48 GB RAM recommended, runs with 24 GB VRAM using CPU expert offload; UD-IQ2_XXS is ~24.9 GiB (32 GB RAM class, use a shorter ctx). UD-Q4_K_XL / UD-Q8_K_XL keep the original MXFP4 experts, so pick the 2/3-bit quants on CUDA (or use Vulkan/HIP). A separate MTP draft head mtp-NemoChonk-…-Q8_0.gguf (~3.3 GiB) enables speculative decoding when placed next to the model and the load option MTP >= 2 (or --mtp-model) is used; with partial expert offload on 22 GB VRAM the draft acceptance is ~45–50%, but decoding is memory-bandwidth bound and can be slower than plain fast decoding.",
       "tags": [
         "MoE",
         "Mistral 5",
         "NemoChonk",
         "1M 上下文",
-        "推理强度"
+        "推理强度",
+        "MTP 推测"
       ],
       "tags_en": [
         "MoE",
         "Mistral 5",
         "NemoChonk",
         "1M Context",
-        "Reasoning Effort"
+        "Reasoning Effort",
+        "MTP Spec"
       ],
-      "description": "Mistral 5 Nano Preview（NemoChonk-Nano-95B-A7B，95.2B 总参数 / 6.7B 激活，1M 上下文）的 Unsloth 动态 GGUF；本引擎原生支持 nemochonk 架构（三残差流、GDP 线性注意力 + 稀疏注意力 + 512 专家潜空间 MoE，CPU/GPU 混合专家），支持 low / high / max 三档推理强度与工具调用；暂不支持图像输入。",
-      "description_en": "Unsloth dynamic GGUF of Mistral 5 Nano Preview (NemoChonk-Nano-95B-A7B, 95.2B total / 6.7B active, 1M context). The engine natively supports the nemochonk architecture (three residual streams, GDP linear attention + sparse attention + 512-expert latent MoE, CPU/GPU hybrid experts), with low / high / max reasoning effort and tool calling; image input is not supported yet.",
+      "description": "Mistral 5 Nano Preview（NemoChonk-Nano-95B-A7B，95.2B 总参数 / 6.7B 激活，1M 上下文）的 Unsloth 动态 GGUF；本引擎原生支持 nemochonk 架构（三残差流、GDP 线性注意力 + 稀疏注意力 + 512 专家潜空间 MoE，CPU/GPU 混合专家），支持 low / high / max 三档推理强度与工具调用；支持独立 MTP 草稿头推测解码（opt-in）；暂不支持图像输入。",
+      "description_en": "Unsloth dynamic GGUF of Mistral 5 Nano Preview (NemoChonk-Nano-95B-A7B, 95.2B total / 6.7B active, 1M context). The engine natively supports the nemochonk architecture (three residual streams, GDP linear attention + sparse attention + 512-expert latent MoE, CPU/GPU hybrid experts), with low / high / max reasoning effort and tool calling, and optional speculative decoding with the separate MTP draft head; image input is not supported yet.",
       "section": "moe",
       "official": false
     },

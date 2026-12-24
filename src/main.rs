@@ -738,9 +738,12 @@ impl Engine {
         if !self.rpc.is_empty() && g.get("general.architecture").ok().and_then(|v| v.as_str()).is_some_and(|a| ai00_engine::config::OWN_ARCHS.contains(&a)) {
             anyhow::bail!("--rpc needs a Qwen-family model");
         }
+        let arch = g.get("general.architecture").ok().and_then(|v| v.as_str()).map(str::to_owned);
+        let nemo = arch.as_deref() == Some(ai00_engine::nemochonk::ARCH);
         // A model without an MTP head takes the head file next to it, unless a draft file is given or `--mtp 0`.
-        if self.gpu && self.aux_model_path().is_none() && self.mtp != Some(0) && !model_has_mtp(&g, false)
-            && g.get("general.architecture").ok().and_then(|v| v.as_str()).is_some_and(|a| !ai00_engine::config::OWN_ARCHS.contains(&a))
+        // NemoChonk's MTP head is a separate GGUF (`mtp-*.gguf`) used by its own-path speculation.
+        if (self.gpu || nemo) && self.aux_model_path().is_none() && self.mtp != Some(0) && !model_has_mtp(&g, false)
+            && arch.as_deref().is_some_and(|a| !ai00_engine::config::OWN_ARCHS.contains(&a) || nemo)
             && let Some(p) = find_mtp_head(path, &g) {
             say!("MTP head: {}", p.display());
             self.mtp_model = Some(p);
@@ -1311,6 +1314,12 @@ impl Engine {
         // Inkling 2 drafts with a DSpark file (`--draft-model`) and with n-grams (`--spec-type`); it has no MTP head.
         if ai00_engine::inkling2::is_arch(arch) {
             if mtp { say!("warning: '{arch}' models have no MTP drafts: --mtp and --mtp-model are ignored"); }
+        } else if arch == ai00_engine::nemochonk::ARCH {
+            if self.draft_model.is_some() { say!("warning: '{arch}' models draft only with a separate MTP head GGUF: --draft-model is ignored"); }
+            if self.spec_type != "none" { say!("warning: '{arch}' models do not support --spec-type: ignored"); }
+            if mtp && self.mtp_model.is_none() {
+                say!("warning: '{arch}' models need an MTP head GGUF next to the model or --mtp-model; decoding without drafts");
+            }
         } else if mtp || self.draft_model.is_some() || self.spec_type != "none" {
             say!("warning: '{arch}' models decode without drafts: --mtp, --mtp-model, --draft-model and --spec-type are ignored");
         }
@@ -6561,9 +6570,20 @@ fn serve_model(target: &ModelTarget, mut engine: Engine, s: &Serving, w: &mut Op
     engine.own_reserve(&g);
     // Declared before the model, so it is dropped after it.
     let _own = ai00_engine::config::OWN_ARCHS.contains(&arch).then(OwnState::new);
-    let (aux_g, m);
+    let (aux_g, nemo_mtp, m);
     let mut r = if _own.is_some() {
         let mmproj = engine.mmproj_for(model);
+        // NemoChonk's MTP head is a separate GGUF and speculation is opt-in: an auto-discovered head is used only with
+        // `--mtp N` (N >= 2), `--mtp-model`, or `STRATA_NEMO_MTP=1`; the shared preset's `mtp = 1` keeps plain decoding.
+        let nemo_spec_on = arch == ai00_engine::nemochonk::ARCH && engine.mtp != Some(0)
+            && (engine.mtp.unwrap_or(0) >= 2 || !engine.mtp_auto || std::env::var_os("STRATA_NEMO_MTP").is_some());
+        if arch == ai00_engine::nemochonk::ARCH && engine.mtp_model.is_some() && !nemo_spec_on {
+            say!("NemoChonk MTP head: set --mtp N (N >= 2), --mtp-model or STRATA_NEMO_MTP=1 to draft with it");
+        }
+        nemo_mtp = if nemo_spec_on {
+            open_mtp_gguf(engine.aux_model_path())?
+        } else { None };
+        let nemo_k = if nemo_mtp.is_some() { engine.mtp.filter(|&n| n > 0).unwrap_or(1) } else { 0 };
         Runner::Own(match arch {
             "gemma4" => ai00_engine::gemma4::serve(&g, &tok, &name, mmproj.as_deref())?,
             "glm5-next" => ai00_engine::glm::serve(&g, &tok, &name)?,
@@ -6572,7 +6592,7 @@ fn serve_model(target: &ModelTarget, mut engine: Engine, s: &Serving, w: &mut Op
             ai00_engine::kolibri::ARCH => ai00_engine::kolibri::chat::serve(&g, &tok, &name)?,
             ai00_engine::gigachat4::ARCH => ai00_engine::gigachat4::chat::serve(&g, &tok, &name)?,
             ai00_engine::raon::ARCH => ai00_engine::raon::chat::serve(&g, &tok, &name)?,
-            ai00_engine::nemochonk::ARCH => ai00_engine::nemochonk::chat::serve(&g, &tok, &name, engine.sampler(), engine.seed, engine.thinking_budget, engine.think_default)?,
+            ai00_engine::nemochonk::ARCH => ai00_engine::nemochonk::chat::serve(&g, &tok, &name, nemo_mtp.as_ref(), nemo_k, engine.sampler(), engine.seed, engine.thinking_budget, engine.think_default)?,
             ai00_engine::muse_glimmer::ARCH => ai00_engine::muse_glimmer::serve(&g, &tok, &name, mmproj, engine.draft_model.clone(), engine.think_default)?,
             ai00_engine::rwkv7::ARCH => ai00_engine::rwkv7::chat::serve(&g, &tok, &name, engine.sampler(), engine.seed)?,
             _ => ai00_engine::inkling2::chat::serve(&g, &tok, &name, ai00_engine::inkling2::chat::Inkling2Opts {
@@ -7147,20 +7167,20 @@ fn model_caps(p: &Path) -> serde_json::Value {
     let arch = Gguf::arch(p).unwrap_or_default();
     let head = Gguf::head(p).ok();
     let own = ai00_engine::config::OWN_ARCHS.contains(&arch.as_str());
+    let nemo = arch == ai00_engine::nemochonk::ARCH;
     let has_mtp = head.as_ref().is_some_and(|g| {
         g.meta.get(&format!("{arch}.nextn_predict_layers")).and_then(|v| v.as_u64()).unwrap_or(0) > 0
             || g.meta.keys().any(|k| k.starts_with("dflash.") || k.starts_with("eagle3."))
-    });
+    }) || (nemo && head.as_ref().is_some_and(|g| find_mtp_head(p, g).is_some()));
     let ctx_train = head.as_ref().and_then(|g| g.meta.get(&format!("{arch}.context_length")).and_then(|v| v.as_u64()));
     // RWKV keeps its own context/threads and ignores KV format, margin, cache and drafts; NemoChonk also has its
-    // own f16 K/V + recurrent state and ignores the KV format; the other own-arch paths keep KV/margin/threads
-    // (through `ds_env`) but take no per-load MTP.
+    // own f16 K/V + recurrent state and ignores the KV format, but drafts with a separate MTP head GGUF; the other
+    // own-arch paths keep KV/margin/threads (through `ds_env`) but take no per-load MTP.
     let rwkv = arch == ai00_engine::rwkv7::ARCH;
-    let nemo = arch == ai00_engine::nemochonk::ARCH;
     serde_json::json!({
         "arch": arch, "has_mtp": has_mtp, "ctx_train": ctx_train,
         "caps": {
-            "ctx": true, "kv": !rwkv && !nemo, "mtp": !own && has_mtp, "vram_margin": !rwkv,
+            "ctx": true, "kv": !rwkv && !nemo, "mtp": (!own || nemo) && has_mtp, "vram_margin": !rwkv,
             "cache_ram": !own && !rwkv, "threads": !rwkv,
         },
     })

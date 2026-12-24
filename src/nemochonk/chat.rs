@@ -3,6 +3,7 @@
 //! recurrent state kept across requests while the new prompt extends them.
 //! Tool calls (`[TOOL_CALLS]name[ARGS]{..}`) go out as OpenAI `tool_calls`, `tool_choice` is enforced; images are refused.
 use super::forward::NemoModel;
+use super::mtp::{NemoDraft, NemoSpec};
 use crate::{chat::{Json, Msg}, gguf::Gguf, ops::Sampler, tokenizer::Tokenizer};
 use anyhow::{Context, Result, bail, ensure};
 use std::io::{BufRead, Write};
@@ -13,7 +14,16 @@ const EOS_TEXT: &str = "</s>";
 const CALLS: &str = "[TOOL_CALLS]";
 const ARGS: &str = "[ARGS]";
 
-pub use crate::deepseek::chat::gpu_defaults;
+/// GPU on by default (as the other own paths), and NemoChonk's CUDA fused MoE/attention path (`STRATA_NEMO_FAST=1`)
+/// unless the caller turns it off explicitly. The environment variable set before the model opens is read by
+/// `NemoModel::new` and the forward.
+pub fn gpu_defaults() {
+    crate::deepseek::chat::gpu_defaults();
+    if std::env::var_os("STRATA_NEMO_FAST").is_none() {
+        // SAFETY: called before the model is opened and no worker threads read the variable yet.
+        unsafe { std::env::set_var("STRATA_NEMO_FAST", "1") };
+    }
+}
 
 /// The levels the template knows; it raises on any other (`effort` maps the API's levels onto these).
 pub const EFFORTS: [&str; 3] = ["low", "high", "max"];
@@ -239,30 +249,108 @@ fn think_or_grammar(smp: &mut Sampler, tok: &Tokenizer, think_open: bool) {
     }
 }
 
+/// Whether speculative decoding can run for this request without changing sampling semantics: no grammar, no phased
+/// temperature, and no forced tokens (thinking budget / `tool_choice`); a plain banned-token mask is fine.
+fn spec_eligible(smp: &Sampler, steer: &Steer) -> bool {
+    smp.limit.is_none() && smp.think_temp.is_none() && smp.answer_temp.is_none()
+        && steer.call.is_none() && steer.budget == 0 && steer.queue.is_empty() && steer.args.is_none()
+}
+
 /// Samples up to `n` tokens after `logits`, stepping each through the model, with what `steer` forces; `piece` gets
 /// each new piece of text with its part (see `Parts`) and returns false to stop. Returns the tokens and whether the
-/// model ended the reply itself (EOS).
-fn decode(m: &mut NemoModel, tok: &Tokenizer, smp: &mut Sampler, steer: &mut Steer, mut logits: Vec<f32>, n: usize, mut piece: impl FnMut(Part, &str) -> bool) -> (Vec<u32>, bool) {
+/// model ended the reply itself (EOS). With `spec`, MTP speculation drafts and verifies batches through `spec`.
+fn decode(m: &mut NemoModel, tok: &Tokenizer, smp: &mut Sampler, steer: &mut Steer, logits: Vec<f32>, n: usize,
+          spec: Option<&mut NemoSpec>, mut piece: impl FnMut(Part, &str) -> bool) -> Result<(Vec<u32>, bool)> {
     let eos = tok.eos_ids();
     let base = smp.temp;
     let (mut parts, mut out) = (Parts::new(tok), vec![]);
     if steer.think_open { (parts.part, parts.first) = (Part::Think, false); }
     think_or_grammar(smp, tok, steer.think_open);
+    if let Some(sp) = spec {
+        let mut ahead: Option<u32> = None;
+        let mut first_logits = Some(logits);
+        let mut step_i = 0usize;
+        let mut stopped = false;
+        let debug = std::env::var_os("STRATA_NEMO_MTP_DEBUG").is_some();
+        while out.len() < n {
+            let t_round = std::time::Instant::now();
+            let next = match ahead.take() {
+                Some(t) => t,
+                None => {
+                    let mut l = first_logits.take().context("nemochonk spec: logits")?;
+                    let forced = steer.next(step_i, parts.part, &mut l);
+                    step_i += 1;
+                    match forced {
+                        Some(t) => { smp.note(t as usize); t }
+                        None => smp.pick(&l).unwrap_or_else(|_| crate::ops::argmax(&l)) as u32,
+                    }
+                }
+            };
+            if eos.contains(&next) { stopped = true; break; }
+            let room = n - out.len();
+            let kcap = sp.k.min(room.saturating_sub(1));
+            let mut v = sp.propose_verify(m, next, kcap)?;
+            let t_draft = t_round.elapsed();
+            if let Some(b) = steer.ban {
+                for row in &mut v.logits { if let Some(x) = row.get_mut(b as usize) { *x = f32::NEG_INFINITY; } }
+            }
+            let md = v.toks.len() - 1;
+            let mut acc = 0usize;
+            let next_tok = loop {
+                let row = &mut v.logits[acc];
+                if acc == md { break smp.pick_mut(row)? as u32; }
+                let d = v.toks[acc + 1] as usize;
+                let rej = if smp.temp <= 0.0 {
+                    let x = smp.pick_mut(row)?;
+                    (x != d).then_some(x)
+                } else {
+                    smp.accept_mut(row, d)?
+                };
+                match rej { None => acc += 1, Some(x) => break x as u32 }
+            };
+            let accepted_len = acc + 1;
+            sp.proposed += md;
+            sp.accepted += acc;
+            let eos_at = v.toks[..accepted_len].iter().position(|&t| eos.contains(&t));
+            let emit_len = eos_at.unwrap_or(accepted_len);
+            let t_commit = std::time::Instant::now();
+            sp.commit(m, &v, emit_len.max(1))?;
+            if debug {
+                eprintln!("nemochonk mtp: toks {:?} accepted {acc}/{md} next {next_tok} draft+verify {:.0} ms commit {:.0} ms total {:.0} ms",
+                    &v.toks, t_draft.as_secs_f64() * 1e3, t_commit.elapsed().as_secs_f64() * 1e3, t_round.elapsed().as_secs_f64() * 1e3);
+            }
+            let mut piece_stop = false;
+            for &t in &v.toks[..emit_len] {
+                out.push(t);
+                crate::term::decoded(1);
+                let was = parts.part;
+                if !parts.push(tok, t, &mut piece) { piece_stop = true; break; }
+                steer.took(t, was, parts.part, smp);
+            }
+            if piece_stop { stopped = false; break; }
+            if eos_at.is_some() { stopped = true; break; }
+            if out.len() >= n { break; }
+            ahead = Some(next_tok);
+        }
+        sp.finish(m)?;
+        return Ok((out, stopped));
+    }
+    let mut logits = logits;
     for i in 0..n {
         if smp.think_temp.is_some() || smp.answer_temp.is_some() { smp.temp = smp.phase_temp(parts.part == Part::Think, base); }
         let next = match steer.next(i, parts.part, &mut logits) {
             Some(t) => { smp.note(t as usize); t }
             None => smp.pick(&logits).unwrap_or_else(|_| crate::ops::argmax(&logits)) as u32,
         };
-        if eos.contains(&next) { return (out, true); }
+        if eos.contains(&next) { return Ok((out, true)); }
         out.push(next);
         crate::term::decoded(1);
         let was = parts.part;
-        if !parts.push(tok, next, &mut piece) { return (out, false); }
+        if !parts.push(tok, next, &mut piece) { return Ok((out, false)); }
         steer.took(next, was, parts.part, smp);
         if i + 1 < n { logits = m.step(next); }
     }
-    (out, false)
+    Ok((out, false))
 }
 
 fn show(s: &str) -> bool {
@@ -281,7 +369,7 @@ pub fn generate(g: &Gguf, prompt: &str, n: usize, mut smp: Sampler) -> Result<()
     if std::env::var_os("STRATA_DS_TRACE").is_some() { crate::say!("prompt tokens: {ids:?}"); }
     let logits = m.prefill(&ids);
     // A raw prompt: the text of every part is printed, the marker tokens ([THINK] first, [/THINK], [TOOL_CALLS]) are not.
-    let (out, _) = decode(&mut m, &tok, &mut smp, &mut Steer::default(), logits, n.min(max_ctx - ids.len()), |_, s| show(s));
+    let (out, _) = decode(&mut m, &tok, &mut smp, &mut Steer::default(), logits, n.min(max_ctx - ids.len()), None, |_, s| show(s))?;
     if std::env::var_os("STRATA_DS_TRACE").is_some() { crate::say!("\noutput tokens: {out:?}"); }
     println!();
     Ok(())
@@ -320,7 +408,7 @@ pub fn chat(g: &Gguf, system: Option<String>, n: usize, effort: &str, smp: Sampl
         let left = max_ctx - m.toks.len();
         // A fresh sampler a turn (the penalties count this reply only), the random state going on from the last one.
         let (mut turn, mut last) = (Sampler { rng, ..smp.clone() }, Part::Text);
-        decode(&mut m, &tok, &mut turn, &mut Steer::new(&tok, budget), logits, n.min(left), |p, s| {
+        decode(&mut m, &tok, &mut turn, &mut Steer::new(&tok, budget), logits, n.min(left), None, |p, s| {
             if p != last {
                 let on = crate::term::out();
                 print!("{}", match (last, p) {
@@ -331,7 +419,7 @@ pub fn chat(g: &Gguf, system: Option<String>, n: usize, effort: &str, smp: Sampl
                 last = p;
             }
             show(s)
-        });
+        })?;
         rng = turn.rng;
         if last == Part::Think { print!("{}", if crate::term::out() { "]\x1b[0m" } else { "]" }); }
         println!();
@@ -368,10 +456,14 @@ fn request_sampler(smp: &Sampler, q: &crate::serve::ChatRequest, tok: &Tokenizer
 /// `[/THINK]` arrives as `reasoning_content`, `[TOOL_CALLS]` as `tool_calls`; images are refused. The recurrent state and the
 /// K/V cannot be cut back, so the cache is reused only when the new prompt starts with every token fed so far, else
 /// the model starts over.
-pub fn serve<'a>(g: &'a Gguf, tok: &'a Tokenizer, name: &'a str, smp: Sampler, seed: Option<u64>, budget: usize, think_default: bool) -> Result<crate::serve::Own<'a>> {
+pub fn serve<'a>(g: &'a Gguf, tok: &'a Tokenizer, name: &'a str, draft: Option<&'a Gguf>, mtp_drafts: usize, smp: Sampler, seed: Option<u64>, budget: usize, think_default: bool) -> Result<crate::serve::Own<'a>> {
     use serde_json::json;
     gpu_defaults();
     let mut m = NemoModel::new(g)?;
+    let mut spec = match draft {
+        Some(dg) if mtp_drafts > 0 => Some(NemoSpec::new(NemoDraft::new(dg).context("load NemoChonk MTP draft head")?, mtp_drafts.clamp(1, 8))),
+        _ => None,
+    };
     crate::serve::warm_up(tok, |ids| { m.prefill(ids); m.reset(); })?;
     let max_ctx = m.cfg.n_ctx;
     // numbers the call ids of a request, so they differ across the turns of a conversation
@@ -385,9 +477,30 @@ pub fn serve<'a>(g: &'a Gguf, tok: &'a Tokenizer, name: &'a str, smp: Sampler, s
         let ids = tok.encode(&text).ok().filter(|i| !i.is_empty()).context("cannot encode prompt")?;
         ensure!(ids.len() < max_ctx, "{}", crate::serve::too_long(ids.len(), max_ctx));
         let t = std::time::Instant::now();
-        let keep = if m.toks.len() < ids.len() && ids.starts_with(&m.toks) { m.toks.len() } else { m.reset(); 0 };
-        if q.stream && !q.head_sent { let _ = write!(c, "{}", crate::serve::sse_head(c)); }
-        let logits = crate::serve::alive(c, q.stream, || m.prefill(&ids[keep..]));
+        let use_spec = spec.is_some() && spec_eligible(&smp, &steer);
+        let keep;
+        let logits;
+        if use_spec {
+            let sp = spec.as_mut().unwrap();
+            let can_keep = m.toks.len() < ids.len() && ids.starts_with(&m.toks)
+                && !sp.dirty && sp.draft_pos == m.toks.len() && !m.toks.is_empty() && m.last_hidden.len() == m.cfg.n_embd;
+            keep = if can_keep { m.toks.len() } else { m.reset(); sp.reset_draft(); 0 };
+            let prev_hidden = if keep > 0 { Some(m.last_hidden.clone()) } else { None };
+            if q.stream && !q.head_sent { let _ = write!(c, "{}", crate::serve::sse_head(c)); }
+            let (l, hidden_rows) = crate::serve::alive(c, q.stream, || m.prefill_rows(&ids[keep..]));
+            if keep == 0 {
+                let zero = vec![0f32; m.cfg.n_embd];
+                sp.prime_fresh(&m, &ids, &hidden_rows, &zero)?;
+            } else {
+                sp.prime_suffix(&m, &ids[keep..], &hidden_rows, keep, prev_hidden.as_deref().unwrap())?;
+            }
+            logits = l;
+        } else {
+            if let Some(sp) = spec.as_mut() { sp.dirty = true; }
+            keep = if m.toks.len() < ids.len() && ids.starts_with(&m.toks) { m.toks.len() } else { m.reset(); 0 };
+            if q.stream && !q.head_sent { let _ = write!(c, "{}", crate::serve::sse_head(c)); }
+            logits = crate::serve::alive(c, q.stream, || m.prefill(&ids[keep..]));
+        }
         let prefill_s = t.elapsed().as_secs_f64();
         let n = q.max_tokens.unwrap_or(usize::MAX).min(max_ctx - ids.len());
         let chunk = |d: serde_json::Value, fin: Option<&str>| json!({"object": "chat.completion.chunk", "model": name, "choices": [{"index": 0, "delta": d, "finish_reason": fin}]});
@@ -395,7 +508,7 @@ pub fn serve<'a>(g: &'a Gguf, tok: &'a Tokenizer, name: &'a str, smp: Sampler, s
         let mut alive = std::time::Instant::now();
         let tools = q.tool_calls && !q.tools.is_empty();
         let (mut reasoning, mut bodies) = (String::new(), Vec::<String>::new());
-        let (out, stopped) = decode(&mut m, tok, &mut smp, &mut steer, logits, n, |p, s| match p {
+        let decoded = decode(&mut m, tok, &mut smp, &mut steer, logits, n, if use_spec { spec.as_mut() } else { None }, |p, s| match p {
             Part::Think => {
                 reasoning += s;
                 !q.stream || write!(c, "data: {}\n\n", chunk(json!({"reasoning_content": s}), None)).is_ok()
@@ -410,6 +523,10 @@ pub fn serve<'a>(g: &'a Gguf, tok: &'a Tokenizer, name: &'a str, smp: Sampler, s
                 (!q.stream || if t.is_empty() { crate::serve::held(c, &mut alive) } else { write!(c, "data: {}\n\n", chunk(json!({"content": t}), None)).is_ok() }) && !hold.stopped
             }
         });
+        let (out, stopped) = match decoded {
+            Ok(x) => x,
+            Err(e) => { if let Some(sp) = spec.as_mut() { sp.dirty = true; } return Err(e); }
+        };
         let calls = if tools { parse_calls(&bodies, &q.tools, q.parallel_tool_calls) } else { None };
         // calls that do not parse (or were not asked for) stay in the answer as the model wrote them
         let mut tail = String::new();
@@ -423,7 +540,8 @@ pub fn serve<'a>(g: &'a Gguf, tok: &'a Tokenizer, name: &'a str, smp: Sampler, s
                 c
             }).collect()
         };
-        let d = crate::serve::Done { prompt: ids.len(), cached: keep, completion: out.len(), prefill_s, finish: done, drafts: None };
+        let drafts = if use_spec { spec.as_ref().filter(|sp| sp.proposed > 0).map(|sp| ("mtp", sp.proposed, sp.accepted)) } else { None };
+        let d = crate::serve::Done { prompt: ids.len(), cached: keep, completion: out.len(), prefill_s, finish: done, drafts };
         let timings = d.timings(t);
         let usage = json!({"prompt_tokens": ids.len(), "completion_tokens": out.len(), "total_tokens": ids.len() + out.len(), "prompt_tokens_details": {"cached_tokens": keep}});
         if q.stream {

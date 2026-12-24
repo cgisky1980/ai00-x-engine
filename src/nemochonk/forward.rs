@@ -15,14 +15,14 @@ use half::f16;
 use rayon::prelude::*;
 
 /// Weights of one residual-stream read and write.
-struct Hc {
-    read: Vec<f32>,
-    write: Vec<f32>,
+pub(super) struct Hc {
+    pub(super) read: Vec<f32>,
+    pub(super) write: Vec<f32>,
     /// `mix[out * 3 + in]`.
-    mix: Vec<f32>,
+    pub(super) mix: Vec<f32>,
 }
 
-enum Mixer<'a> {
+pub(super) enum Mixer<'a> {
     Gdp { q: Mat<'a>, k: Mat<'a>, v: Mat<'a>, o: Mat<'a>, gate: Mat<'a>, alpha: Mat<'a>, beta: Mat<'a>,
           /// `conv[channel * 4 + tap]`.
           conv: Vec<f32>, a: Vec<f32>, dt_b: Vec<f32>, norm: Vec<f32> },
@@ -31,37 +31,40 @@ enum Mixer<'a> {
            q_norm: (Vec<f32>, Vec<f32>), k_norm: (Vec<f32>, Vec<f32>) },
 }
 
-enum Ffn<'a> {
+pub(super) enum Ffn<'a> {
     Dense { up: Mat<'a>, down: Mat<'a> },
     Moe { read_route: Vec<f32>, pre_norm: Vec<f32>, gate_inp: Mat<'a>, bias: Vec<f32>, lat_down: Mat<'a>, lat_up: Mat<'a>,
           routed_norm: Vec<f32>, up_exps: Mat<'a>, down_exps: Mat<'a>, up_sh: Mat<'a>, down_sh: Mat<'a> },
 }
 
-struct Layer<'a> {
+pub(super) struct Layer<'a> {
     attn_norm: Vec<f32>,
     hc_attn: Hc,
-    mixer: Mixer<'a>,
+    pub(super) mixer: Mixer<'a>,
     /// FFN norm and stream weights; None on a layer without an FFN.
     ffn: Option<(Vec<f32>, Hc, Ffn<'a>)>,
 }
 
 /// Recurrent state of one layer: the last three inputs of the conv, and the delta-net state per head.
 #[derive(Default, Clone)]
-struct Rec {
+pub(super) struct Rec {
     conv: Vec<f32>,
     state: Vec<f32>,
 }
 
 /// K, V and indexer keys of an attention layer, one row per position.
 #[derive(Default, Clone)]
-struct Kv {
-    k: Vec<f32>,
-    v: Vec<f32>,
-    idx: Vec<f32>,
+pub(super) struct Kv {
+    pub(super) k: Vec<f32>,
+    pub(super) v: Vec<f32>,
+    pub(super) idx: Vec<f32>,
     // Device mirror for sparse attention. Reset and device-to-host transitions
     // replace the whole Kv, so a new sequence cannot reuse stale rows.
-    sparse: Option<crate::deepseek::mat::dev::NemoSparse>,
+    pub(super) sparse: Option<crate::deepseek::mat::dev::NemoSparse>,
 }
+
+/// Recurrent state and cache positions to roll a verification batch back to (`save_snapshot`).
+pub(super) struct Snapshot { toks_len: usize, kv_rows: Vec<usize>, rec: Vec<Rec> }
 
 pub struct NemoModel<'a> {
     pub cfg: NemoConfig,
@@ -73,6 +76,8 @@ pub struct NemoModel<'a> {
     rec: Vec<Rec>,
     kv: Vec<Kv>,
     pub toks: Vec<u32>,
+    /// Post-head-read hidden state of the last token processed with logits (the input of an MTP draft step).
+    pub last_hidden: Vec<f32>,
     pub trace: bool,
     /// CUDA can keep the squared activation between GEMMs on device, with different
     /// rounding from the old host path. Choose once when loading the model.
@@ -99,7 +104,7 @@ pub struct NemoModel<'a> {
 }
 
 /// A small tensor as f32 values, read from the host map (a GPU copy of it would never be used).
-fn vec_f32(g: &Gguf, name: &str) -> Result<Vec<f32>> {
+pub(super) fn vec_f32(g: &Gguf, name: &str) -> Result<Vec<f32>> {
     let m = Mat::load_host(g, name)?;
     let mut v = vec![0f32; m.rows * m.cols];
     for r in 0..m.rows { m.row_into(r, &mut v[r * m.cols..(r + 1) * m.cols]); }
@@ -116,7 +121,7 @@ fn gpu_ok(ty: crate::quant::GgmlType, backend: &str, expert: bool) -> bool {
 /// A weight type without kernels on the open backend (MXFP4 on CUDA, F16 experts) is an error: the expert paths
 /// would hand it to the GPU anyway. A BF16 matrix on the FP8 grid (`repack_fp8`) is loaded as its MXFP8 repack, whose
 /// bytes go to `packs`.
-fn load<'a>(g: &'a Gguf, name: &str, packs: &std::cell::RefCell<Packs>) -> Result<Mat<'a>> {
+pub(super) fn load<'a>(g: &'a Gguf, name: &str, packs: &std::cell::RefCell<Packs>) -> Result<Mat<'a>> {
     let mut m = Mat::load_host(g, name)?;
     let heap = if let Some(b) = repack_fp8(name, &m) {
         let mut p = packs.borrow_mut();
@@ -129,7 +134,10 @@ fn load<'a>(g: &'a Gguf, name: &str, packs: &std::cell::RefCell<Packs>) -> Resul
         true
     } else { false };
     if let Some((backend, ..)) = crate::deepseek::mat::dev_info() {
-        anyhow::ensure!(gpu_ok(m.ty, backend, name.contains("_exps")),
+        // Routed experts without kernels on the open backend (MXFP4 on CUDA, F16 experts) stay host-only and run on
+        // the CPU; other weights still have to be supported.
+        let host_expert = name.contains("_exps") && !m.ty.gpu(backend);
+        anyhow::ensure!(host_expert || gpu_ok(m.ty, backend, name.contains("_exps")),
             "{name} is {}, which has no {backend} kernels (STRATA_DS_GPU=0 runs the model on the CPU)", m.ty.name());
     }
     if !name.contains("_exps") {
@@ -143,7 +151,7 @@ fn load<'a>(g: &'a Gguf, name: &str, packs: &std::cell::RefCell<Packs>) -> Resul
 
 /// The MXFP8 repacks of a model's load and their sizes (`load`).
 #[derive(Default)]
-struct Packs { boxes: Vec<Box<[u8]>>, bf16: usize, fp8: usize }
+pub(super) struct Packs { boxes: Vec<Box<[u8]>>, bf16: usize, fp8: usize }
 
 /// A BF16 matrix outside the routed experts whose values all lie on an FP8 grid (each block of 32 along a row an E4M3
 /// value times one power of two, as weights dequantised from block-scaled FP8 are) comes back as MXFP8: the same values
@@ -316,6 +324,7 @@ impl<'a> NemoModel<'a> {
             layers,
             cfg,
             toks: vec![],
+            last_hidden: vec![],
             trace: std::env::var("STRATA_DS_TRACE").is_ok(),
             device_moe: crate::deepseek::mat::dev_info().is_some_and(|(backend, ..)| {
                 backend != "cuda" || fast() || std::env::var("STRATA_NEMO_CUDA_MOE").as_deref() == Ok("1")
@@ -339,6 +348,7 @@ impl<'a> NemoModel<'a> {
         self.dev_rows = 0;
         for k in &mut self.kv { *k = Kv::default(); }
         self.toks.clear();
+        self.last_hidden.clear();
     }
 
     /// Dump or print `v`, token-major (`llama.cpp` layout), when tracing is on.
@@ -609,6 +619,64 @@ impl<'a> NemoModel<'a> {
     }
 
     fn forward_inner(&mut self, toks: &[u32], want: bool) -> Vec<f32> {
+        self.forward_work(toks, want, false, false).0
+    }
+
+    /// Prompt `toks` with the hidden rows (post head-read/out-norm) of every token, the last chunk's logits.
+    pub fn prefill_rows(&mut self, toks: &[u32]) -> (Vec<f32>, Vec<Vec<f32>>) {
+        let chunk: usize = std::env::var("STRATA_NEMO_CHUNK").ok().and_then(|v| v.parse().ok()).unwrap_or(if self.dumping() { usize::MAX } else { 1024 });
+        let (mut logits, mut hidden) = (vec![], Vec::with_capacity(toks.len()));
+        let mut done = 0;
+        while done < toks.len() {
+            let n = (toks.len() - done).min(chunk.max(1));
+            let last = done + n == toks.len();
+            let (l, h, _) = self.forward_work(&toks[done..done + n], last, true, false);
+            hidden.extend(h);
+            if last { logits = l; }
+            done += n;
+            if !last { crate::term::prefilled(n); }
+        }
+        (logits, hidden)
+    }
+
+    /// One verification batch: logits and hidden row of every token, in order.
+    pub fn verify_batch(&mut self, toks: &[u32]) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
+        let (_, hidden, logits) = self.forward_work(toks, false, true, true);
+        (logits, hidden)
+    }
+
+    pub(super) fn save_snapshot(&mut self) -> Snapshot {
+        self.kv_to_host();
+        self.rec_to_host();
+        Snapshot {
+            toks_len: self.toks.len(),
+            kv_rows: self.kv.iter().map(|k| k.k.len() / self.cfg.head_dim).collect(),
+            rec: self.rec.clone(),
+        }
+    }
+
+    /// Put the model back into `snap` (attention caches are truncated by position; no device mirror survives).
+    pub(super) fn restore_snapshot(&mut self, snap: &Snapshot) {
+        self.rec = snap.rec.clone();
+        self.on_device = false;
+        self.kv_dev = false;
+        self.dev_rows = 0;
+        self.toks.truncate(snap.toks_len);
+        for (k, &rows) in self.kv.iter_mut().zip(&snap.kv_rows) {
+            k.k.truncate(rows * self.cfg.head_dim);
+            k.v.truncate(rows * self.cfg.head_dim);
+            k.idx.truncate(rows * self.cfg.idx_dim);
+            k.sparse = None;
+        }
+        self.last_hidden.clear();
+    }
+
+    /// Run `toks` only to advance the state (rollback replay; no head).
+    pub(super) fn replay_state(&mut self, toks: &[u32]) {
+        if !toks.is_empty() { let _ = self.forward_work(toks, false, false, false); }
+    }
+
+    fn forward_work(&mut self, toks: &[u32], want: bool, all_rows: bool, all_logits: bool) -> (Vec<f32>, Vec<Vec<f32>>, Vec<Vec<f32>>) {
         let t0 = std::time::Instant::now();
         let (n, nt) = (self.cfg.n_embd, toks.len());
         let p0 = self.toks.len();
@@ -620,10 +688,10 @@ impl<'a> NemoModel<'a> {
         // A prompt chunk: the recurrent layers run on the GPU too, their state staying there.
         if nt > 1 && !dump && !self.force_host && std::env::var_os("STRATA_NEMO_NOGDPCHUNK").is_none() { self.open_gdev(); }
         let gpu_chunk = nt > 1 && !dump && !self.force_host && !self.gdev.is_empty() && std::env::var_os("STRATA_NEMO_NOGDPCHUNK").is_none();
-        if gpu_gdp && self.ndev.is_some() && p0 < super::dev::CTX {
+        if !all_rows && gpu_gdp && self.ndev.is_some() && p0 < super::dev::CTX {
             self.rec_to_device();
             self.kv_to_device(p0);
-            return self.forward_dev(toks[0], want, p0, t0);
+            return (self.forward_dev(toks[0], want, p0, t0), vec![], vec![]);
         }
         self.kv_to_host();
         if gpu_gdp || gpu_chunk { self.rec_to_device(); } else { self.rec_to_host(); }
@@ -679,13 +747,30 @@ impl<'a> NemoModel<'a> {
             if self.force_host { self.chk.push(xs[0].clone()); }
         }
         let mut logits = vec![];
-        if want {
+        let mut hidden_rows = vec![];
+        let mut logits_rows = vec![];
+        if all_rows {
+            hidden_rows = self.read(&xs, &self.head_read, &self.out_norm);
+            if let Some(last) = hidden_rows.last() {
+                self.last_hidden = last.clone();
+                if self.dumping() { self.tr("result_norm", -1, last); }
+            }
+            if all_logits {
+                let flat = matvec_rows(&self.out_w, &rows_of(&hidden_rows));
+                let nv = self.out_w.rows;
+                logits_rows = flat.chunks_exact(nv).map(|c| c.to_vec()).collect();
+                if want && let Some(l) = logits_rows.last() { logits = l.clone(); }
+            } else if want && let Some(last) = hidden_rows.last() {
+                logits = vec![0f32; self.out_w.rows];
+                self.out_w.matvec(last, &mut logits);
+            }
+        } else if want {
             let last = &xs[nt - 1..];
-            let mut cur = self.read(last, &self.head_read, &self.out_norm).pop().unwrap();
+            let cur = self.read(last, &self.head_read, &self.out_norm).pop().unwrap();
+            self.last_hidden = cur.clone();
             self.tr("result_norm", -1, &cur);
             logits = vec![0f32; self.out_w.rows];
             self.out_w.matvec(&cur, &mut logits);
-            cur.clear();
         }
         if std::env::var_os("STRATA_DS_PROF").is_some() {
             use std::sync::atomic::Ordering::Relaxed;
@@ -696,7 +781,7 @@ impl<'a> NemoModel<'a> {
             { let t = &crate::deepseek::mat::RELU2_T; eprintln!("  relu2 call: host setup {:.1} ms, queue {:.1} ms, wait+readback {:.1} ms", t[0].swap(0, Relaxed) as f64 / 1e6, t[1].swap(0, Relaxed) as f64 / 1e6, t[2].swap(0, Relaxed) as f64 / 1e6); }
             eprintln!("  recurrent cores {:.1} ms, attention {:.1} ms, experts in VRAM {} of {}, admitted {}", CORE_NS.swap(0, Relaxed) as f64 / 1e6, ATT_NS.swap(0, Relaxed) as f64 / 1e6, HITS[0].swap(0, Relaxed), HITS[1].swap(0, Relaxed), ADMITS.swap(0, Relaxed));
         }
-        logits
+        (logits, hidden_rows, logits_rows)
     }
 
     /// One token with the streams on the GPU (`dev.rs`): the mixers queue without a readback; each layer's FFN runs on the host
@@ -876,7 +961,13 @@ impl<'a> NemoModel<'a> {
     /// Attention layer: one K/V head, no positions, over the keys the indexer picks (all of them while the context is
     /// no longer than `top_k`).
     fn attention(&self, il: usize, curs: &[Vec<f32>], p0: usize, kv: &mut Kv) -> Vec<Vec<f32>> {
-        let Mixer::Attn { q, k, v, o, idx_k, idx_q, idx_w, q_norm, k_norm } = &self.layers[il].mixer else { unreachable!() };
+        let Mixer::Attn { .. } = &self.layers[il].mixer else { unreachable!() };
+        self.attention_mixer(il, &self.layers[il].mixer, curs, p0, kv)
+    }
+
+    /// `attention` for a mixer given directly (the MTP draft layer reuses it).
+    pub(super) fn attention_mixer(&self, il: usize, mixer: &Mixer, curs: &[Vec<f32>], p0: usize, kv: &mut Kv) -> Vec<Vec<f32>> {
+        let Mixer::Attn { q, k, v, o, idx_k, idx_q, idx_w, q_norm, k_norm } = mixer else { unreachable!() };
         let cfg = &self.cfg;
         let (nh, hd, nt) = (cfg.n_head, cfg.head_dim, curs.len());
         let (ih, id) = (cfg.idx_heads, cfg.idx_dim);
@@ -1157,7 +1248,13 @@ impl<'a> NemoModel<'a> {
 
     /// Latent MoE: routing on `routed`, experts on its 768-wide projection, the shared expert on `curs`.
     fn moe(&self, il: usize, curs: &[Vec<f32>], routed: &[Vec<f32>]) -> Vec<Vec<f32>> {
-        let Some((_, _, Ffn::Moe { gate_inp, bias, lat_down, up_exps, down_exps, up_sh, down_sh, .. })) = &self.layers[il].ffn else { unreachable!() };
+        let Some((_, _, ffn)) = &self.layers[il].ffn else { unreachable!() };
+        self.moe_ffn(il, ffn, curs, routed)
+    }
+
+    /// `moe` for an FFN given directly (the MTP draft layer reuses it).
+    pub(super) fn moe_ffn<'b>(&self, il: usize, ffn: &Ffn<'b>, curs: &[Vec<f32>], routed: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        let Ffn::Moe { gate_inp, bias, lat_down, up_exps, down_exps, up_sh, down_sh, .. } = ffn else { unreachable!() };
         let cfg = &self.cfg;
         let (ne, nl, nt) = (cfg.n_expert, cfg.latent, curs.len());
         let rs = rows_of(routed);
@@ -1227,7 +1324,9 @@ impl<'a> NemoModel<'a> {
             for (k, &(e, _)) in sel.iter().enumerate() { by_e.entry(e).or_default().push((t, k)); }
         }
         ROUTE_NS.fetch_add(t_route.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        let big = nt >= gpu_moe_min() && crate::deepseek::mat::dev_info().is_some();
+        // Experts of a type the open backend has no kernels for (MXFP4 on CUDA) stay on the host and run on the CPU.
+        let gpu_experts = crate::deepseek::mat::dev_info().is_none_or(|(backend, ..)| up_exps.ty.gpu(backend));
+        let big = nt >= gpu_moe_min() && crate::deepseek::mat::dev_info().is_some() && gpu_experts;
         let (sums, shared): (Vec<Vec<f32>>, Vec<f32>) = if big {
             self.moe_experts_chunk(&by_e, &sels, &lat, &sh_act, up_exps, down_exps, down_sh, pre_shared)
         } else {
@@ -1235,17 +1334,23 @@ impl<'a> NemoModel<'a> {
             // others on the CPU from the mapped file, both at once. `expert_opt(.., false)` fills free expert-cache room
             // and never evicts.
             let mut exs: Vec<(usize, &Vec<(usize, usize)>, Mat, Mat)> = by_e.iter()
-                .map(|(&e, uses)| (e, uses, up_exps.expert_opt(e, ne, false), down_exps.expert_opt(e, ne, false))).collect();
+                .map(|(&e, uses)| if gpu_experts {
+                    (e, uses, up_exps.expert_opt(e, ne, false), down_exps.expert_opt(e, ne, false))
+                } else {
+                    (e, uses, up_exps.expert_host(e, ne), down_exps.expert_host(e, ne))
+                }).collect();
             let resident = |x: &(usize, &Vec<(usize, usize)>, Mat, Mat)| x.2.gpu.is_some() && x.3.gpu.is_some();
             HITS[0].fetch_add(exs.iter().filter(|x| resident(x)).count() as u64, std::sync::atomic::Ordering::Relaxed);
             HITS[1].fetch_add(exs.len() as u64, std::sync::atomic::Ordering::Relaxed);
             // The cache follows what the text routes to: the most used of the experts that missed may take the slots of
             // a less used resident one (`Dev::admit`, one expert a layer at most). `STRATA_NEMO_NOADMIT=1` turns it off.
-            if std::env::var_os("STRATA_NEMO_NOADMIT").is_none() && let Some(d) = crate::deepseek::mat::dev::get() {
+            if gpu_experts && std::env::var_os("STRATA_NEMO_NOADMIT").is_none() && let Some(d) = crate::deepseek::mat::dev::get() {
                 let mut d = d.lock().unwrap();
-                let mat = |m: Mat<'a>| (m.data, m.ty, m.rows, m.cols, m.scale);
                 let miss: Vec<usize> = (0..exs.len()).filter(|&i| !resident(&exs[i])).collect();
-                let cands: Vec<_> = miss.iter().map(|&i| [mat(exs[i].2), mat(exs[i].3)]).collect();
+                let cands: Vec<_> = miss.iter().map(|&i| {
+                    let (u, d) = (&exs[i].2, &exs[i].3);
+                    [(u.data, u.ty, u.rows, u.cols, u.scale), (d.data, d.ty, d.rows, d.cols, d.scale)]
+                }).collect();
                 if let Some(c) = d.admit(&cands) {
                     let x = &mut exs[miss[c]];
                     for m in [&mut x.2, &mut x.3] { m.gpu = d.ex.get(&(m.data.as_ptr() as usize)).map(|&p| d.exs[p].0); }
@@ -1292,7 +1397,7 @@ impl<'a> NemoModel<'a> {
                     a.sort_by_key(|x| x.0);
                     for &(k, d) in a.iter() { let w = sels[t][k].1; for j in 0..nl { sums[t][j] += w * d[j]; } }
                 }
-                return self.moe_finish(il, sums, shared, nt);
+                return self.moe_finish(ffn, sums, shared, nt);
             }
             // The shared expert's down rides in the round trip of the routed downs.
             let gpu_side = || -> (Vec<Vec<f32>>, Vec<f32>) {
@@ -1344,12 +1449,12 @@ impl<'a> NemoModel<'a> {
         }).collect();
         (sums, shared)
         };
-        self.moe_finish(il, sums, shared, nt)
+        self.moe_finish(ffn, sums, shared, nt)
     }
 
     /// The latent sums of a MoE layer: normed, projected back up, and the shared expert's rows added.
-    fn moe_finish(&self, il: usize, sums: Vec<Vec<f32>>, shared: Vec<f32>, nt: usize) -> Vec<Vec<f32>> {
-        let Some((_, _, Ffn::Moe { lat_up, routed_norm, down_sh, .. })) = &self.layers[il].ffn else { unreachable!() };
+    fn moe_finish(&self, ffn: &Ffn, sums: Vec<Vec<f32>>, shared: Vec<f32>, nt: usize) -> Vec<Vec<f32>> {
+        let Ffn::Moe { lat_up, routed_norm, down_sh, .. } = ffn else { unreachable!() };
         let (cfg, nl) = (&self.cfg, self.cfg.latent);
         debug_assert_eq!(sums.len(), nt);
         let mut latent: Vec<Vec<f32>> = sums.iter().map(|sum| {

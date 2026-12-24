@@ -8,6 +8,7 @@
 pub mod chat;
 mod dev;
 pub mod forward;
+pub mod mtp;
 
 use crate::gguf::Gguf;
 use anyhow::{Context, ensure};
