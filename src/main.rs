@@ -7141,6 +7141,29 @@ fn audio_start(s: &Serving, kind: &str, gpu: bool) -> anyhow::Result<serde_json:
     }
 }
 
+/// What the console's load dialog needs to know about a model file: its architecture, whether it has a draft
+/// head, its trained context length, and which `/api/load` options this architecture applies.
+fn model_caps(p: &Path) -> serde_json::Value {
+    let arch = Gguf::arch(p).unwrap_or_default();
+    let head = Gguf::head(p).ok();
+    let own = ai00_engine::config::OWN_ARCHS.contains(&arch.as_str());
+    let has_mtp = head.as_ref().is_some_and(|g| {
+        g.meta.get(&format!("{arch}.nextn_predict_layers")).and_then(|v| v.as_u64()).unwrap_or(0) > 0
+            || g.meta.keys().any(|k| k.starts_with("dflash.") || k.starts_with("eagle3."))
+    });
+    let ctx_train = head.as_ref().and_then(|g| g.meta.get(&format!("{arch}.context_length")).and_then(|v| v.as_u64()));
+    // RWKV keeps its own context/threads and ignores KV format, margin, cache and drafts; the other own-arch
+    // paths keep KV/margin/threads (through `ds_env`) but take no per-load MTP.
+    let rwkv = arch == ai00_engine::rwkv7::ARCH;
+    serde_json::json!({
+        "arch": arch, "has_mtp": has_mtp, "ctx_train": ctx_train,
+        "caps": {
+            "ctx": true, "kv": !rwkv, "mtp": !own && has_mtp, "vram_margin": !rwkv,
+            "cache_ram": !own && !rwkv, "threads": !rwkv,
+        },
+    })
+}
+
 fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Loaded>, e: &Engine, s: &Serving, i: usize,
     next: &mut Option<Action>) -> anyhow::Result<()> {
     // The response head of a streamed chat that waited in the queue may be out already: then a refusal is one
@@ -7309,8 +7332,12 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                 let calibrations: Vec<_> = ["cuda", "hip", "vulkan"].into_iter()
                     .filter(|b| engine.backend.as_deref().is_none_or(|selected| selected == *b))
                     .filter(|b| calibration_path(p, b, &engine.device).is_file()).collect();
-                json!({"id": id, "bytes": n, "image": image, "calibrations": calibrations,
-                    "loaded": l.as_ref().is_some_and(|l| l.target.same(&target)) || unloaded, "unloaded": unloaded})
+                let mut row = json!({"id": id, "bytes": n, "image": image, "calibrations": calibrations,
+                    "loaded": l.as_ref().is_some_and(|l| l.target.same(&target)) || unloaded, "unloaded": unloaded});
+                if let Some(o) = row.as_object_mut() && let serde_json::Value::Object(extra) = model_caps(p) {
+                    o.extend(extra);
+                }
+                row
             }).collect();
             // The values in effect: with a model loaded, `chunk` and `mtp` include its calibration.
             let dynamic_on = match l.as_ref().map(|l| &l.r) {
@@ -7335,6 +7362,14 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                 // false: a GPU model with no calibration file (the page offers to calibrate it).
                 "calibrated": l.as_ref().filter(|l| e.gpu && !matches!(l.r, Runner::Own(_))).map(|l| calibration_path(&l.target.path, &s.stats.lock().unwrap().backend, &e.device).exists())});
             send(&mut w, "200 OK", json!({"dir": s.dir, "models": models, "options": options, "reasoning_effort": efforts}))
+        }
+        ("POST", "/api/inspect") => {
+            let v = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+            let path = v["path"].as_str().map(str::trim).unwrap_or_default();
+            if path.is_empty() { return send(&mut w, "400 Bad Request", json!({"error": {"message": "path is required", "type": "invalid_request_error"}})); }
+            let p = PathBuf::from(path);
+            if let Err(err) = gguf_file(&p) { return send(&mut w, "400 Bad Request", json!({"error": {"message": format!("{err:#}"), "type": "invalid_request_error"}})); }
+            send(&mut w, "200 OK", model_caps(&p))
         }
         // Answered once the model has loaded (or failed to).
         ("POST", "/api/load") => {

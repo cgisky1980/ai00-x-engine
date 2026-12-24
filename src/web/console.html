@@ -265,7 +265,8 @@ a { color: inherit; text-decoration: none; }
 
 .chat-card { display: flex; flex-direction: column; min-height: 620px; padding: 0; overflow: hidden; }
 .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 46%, transparent); flex-wrap: wrap; }
-.chat-head-left { display: flex; align-items: center; gap: 10px; }
+.chat-head-left { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.chat-head .chat-model-select { width: auto; max-width: 260px; height: 30px; padding: 0 8px; font-size: 11.5px; }
 .chat-head-right { display: flex; align-items: center; gap: 8px; }
 .chat-head .input { width: 82px; padding: 6px 8px; height: 30px; text-align: right; font-family: var(--mono); font-size: 11.5px; }
 .chat-head label { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
@@ -716,6 +717,8 @@ a { color: inherit; text-decoration: none; }
           <div class="chat-head">
             <div class="chat-head-left">
               <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5A8.5 8.5 0 0 1 21 11.5z"/></svg></span>对话测试</div>
+              <select class="select chat-model-select" id="chatModelSelect" title="切换已下载模型"></select>
+              <button class="btn small ghost" id="chatUnloadBtn" type="button" title="卸载当前模型">卸载</button>
               <span class="badge accent" id="chatModelBadge">未加载模型</span>
             </div>
             <div class="chat-head-right">
@@ -932,8 +935,8 @@ a { color: inherit; text-decoration: none; }
     <h3 id="loadModalTitle">加载模型参数</h3>
     <p class="modal-sub" id="loadModalModel"></p>
     <div class="modal-grid">
-      <div class="field"><label for="loadCtx">上下文 ctx（tokens）</label><input class="input mono" id="loadCtx" type="number" min="256" max="1048576" step="256" placeholder="例如 32768"></div>
-      <div class="field"><label for="loadKv">KV 缓存格式</label><select class="select mono" id="loadKv">
+      <div class="field" id="fieldLoadCtx"><label for="loadCtx">上下文 ctx（tokens）</label><input class="input mono" id="loadCtx" type="number" min="256" max="1048576" step="256" placeholder="例如 32768"></div>
+      <div class="field" id="fieldLoadKv"><label for="loadKv">KV 缓存格式</label><select class="select mono" id="loadKv">
         <option value="">保持默认</option>
         <option value="f16">f16</option>
         <option value="q8">q8</option>
@@ -943,10 +946,10 @@ a { color: inherit; text-decoration: none; }
         <option value="turbo3">turbo3</option>
         <option value="turbo2">turbo2</option>
       </select></div>
-      <div class="field"><label for="loadMtp">MTP 草稿数（0 关闭）</label><input class="input mono" id="loadMtp" type="number" min="0" max="8" step="1"></div>
-      <div class="field"><label for="loadVramMargin">显存余量 vram_margin（MB）</label><input class="input mono" id="loadVramMargin" type="number" min="0" max="1048576" step="64" placeholder="自动"></div>
-      <div class="field"><label for="loadCacheRam">缓存内存 cache_ram（MB）</label><input class="input mono" id="loadCacheRam" type="number" min="0" max="1048576" step="256"></div>
-      <div class="field"><label for="loadThreads">CPU 线程 threads（0 自动）</label><input class="input mono" id="loadThreads" type="number" min="0" max="1024" step="1"></div>
+      <div class="field" id="fieldLoadMtp"><label for="loadMtp">MTP 草稿数（0 关闭）</label><input class="input mono" id="loadMtp" type="number" min="0" max="8" step="1"></div>
+      <div class="field" id="fieldLoadVram"><label for="loadVramMargin">显存余量 vram_margin（MB）</label><input class="input mono" id="loadVramMargin" type="number" min="0" max="1048576" step="64" placeholder="自动"></div>
+      <div class="field" id="fieldLoadCache"><label for="loadCacheRam">缓存内存 cache_ram（MB）</label><input class="input mono" id="loadCacheRam" type="number" min="0" max="1048576" step="256"></div>
+      <div class="field" id="fieldLoadThreads"><label for="loadThreads">CPU 线程 threads（0 自动）</label><input class="input mono" id="loadThreads" type="number" min="0" max="1024" step="1"></div>
     </div>
     <p class="hint" style="margin-top:12px" id="loadModalHint">留空表示沿用服务端当前默认值；ctx 越大 KV 占用越高，显存不足时可降低 ctx 或改用 q8/q4。</p>
     <div class="modal-actions">
@@ -996,6 +999,10 @@ const EN = {
   '缓存内存 cache_ram（MB）': 'Cache RAM cache_ram (MB)', 'CPU 线程 threads（0 自动）': 'CPU threads threads (0 = auto)',
   '保持默认': 'Server default', '恢复默认': 'Reset', '加载': 'Load', '取消': 'Cancel',
   '留空表示沿用服务端当前默认值；ctx 越大 KV 占用越高，显存不足时可降低 ctx 或改用 q8/q4。': 'Leave a field empty to keep the server default; larger ctx uses more KV memory — lower ctx or use q8/q4 when VRAM is tight.',
+  '当前模型走独立推理路径：仅 ctx 生效；不支持 MTP、n-gram、KV 缓存格式、vram_margin、cache_ram、threads（服务端会忽略这些参数）。': 'This model uses its own inference path: only ctx applies; MTP, n-gram, KV cache format, vram_margin, cache_ram and threads are not supported (ignored by the server).',
+  '（此模型未检测到 MTP/DFlash 头，MTP 不可用）': ' (no MTP/DFlash head found for this model; MTP unavailable)',
+  '卸载': 'Unload', '未发现已下载模型': 'No downloaded models', '选择已下载模型…': 'Choose a downloaded model…',
+  '读取模型信息失败：': 'Cannot inspect model: ',
   '复制': 'Copy', '重新生成': 'Regenerate', '系统提示词（可选）': 'System prompt (optional)', '填入系统提示': 'Fill system prompt',
   '连接中…': 'Connecting…', '刷新': 'Refresh', '运行中': 'Running', '空闲': 'Idle', '未连接': 'Disconnected',
   '未加载模型': 'No model loaded', '在「模型管理」中选择一个 GGUF 模型': 'Pick a GGUF model in Models',
@@ -1061,7 +1068,7 @@ const EN_ATTR = {
   '输入测试提示词，Enter 发送，Shift+Enter 换行…': 'Type a test prompt; Enter to send, Shift+Enter for a new line…',
   '模型的思考强度（reasoning_effort）': 'Model reasoning effort (reasoning_effort)',
   '流式输出（SSE）': 'Streaming output (SSE)',
-  '自动': 'auto', '例如 32768': 'e.g. 32768',
+  '自动': 'auto', '例如 32768': 'e.g. 32768', '切换已下载模型': 'Switch downloaded model', '卸载当前模型': 'Unload current model',
   'C:\\models\\rwkv7.gguf': 'C:\\models\\rwkv7.gguf',
   'unsloth/Qwen4-35B-A3B-GGUF': 'unsloth/Qwen4-35B-A3B-GGUF',
   '名称 / 描述 / 方言': 'name / description / dialect',
@@ -1825,7 +1832,7 @@ function renderModels() {
       ? `<button class="btn small danger" type="button" data-model-delete="${esc(m.id)}" ${loadedNow ? `disabled title="${T('该模型正在运行，请先卸载后再删除', 'This model is running; unload it before deleting')}"` : `title="${T('删除本地 GGUF 文件', 'Delete the local GGUF file')}"`}>${T('删除', 'Delete')}</button>`
       : '';
     const loadBtn = loadedNow
-      ? `<button class="btn small" type="button" disabled>${T('已加载', 'Loaded')}</button>`
+      ? `<button class="btn small" type="button" data-unload="1">${T('卸载模型', 'Unload model')}</button>`
       : `<button class="btn small primary" type="button" data-load="${esc(m.id)}">${T('加载模型', 'Load model')}</button>`;
     return `<div class="model-row ${loadedNow ? 'loaded' : ''}">
       <div class="model-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg></div>
@@ -1855,6 +1862,23 @@ function serverLoadDefaults() {
     cache_ram: o.cache_ram ?? '', threads: o.threads ?? '',
   };
 }
+function loadCaps(target) {
+  const c = target.caps || {};
+  return {
+    ctx: c.ctx !== false, kv: c.kv !== false, mtp: c.mtp !== false, vram_margin: c.vram_margin !== false,
+    cache_ram: c.cache_ram !== false, threads: c.threads !== false,
+  };
+}
+function modelLoadDefaults(target) {
+  const o = serverLoadDefaults();
+  const c = loadCaps(target);
+  let ctx = o.ctx;
+  if (target.ctxTrain && (!ctx || Number(ctx) > Number(target.ctxTrain))) ctx = target.ctxTrain;
+  return {
+    ctx: c.ctx ? ctx : '', kv: c.kv ? o.kv : '', mtp: c.mtp ? o.mtp : '',
+    vram_margin: c.vram_margin ? o.vram_margin : '', cache_ram: c.cache_ram ? o.cache_ram : '', threads: c.threads ? o.threads : '',
+  };
+}
 function fillLoadFields(opts) {
   $('#loadCtx').value = opts.ctx ?? '';
   const kv = $('#loadKv'), want = opts.kv == null ? '' : String(opts.kv);
@@ -1869,9 +1893,25 @@ function openLoadDialog(target) {
   if (state.busy) return;
   pendingLoad = target;
   const key = target.path || target.id;
+  const c = loadCaps(target);
   $('#loadModalTitle').textContent = T('加载模型参数', 'Load model options');
-  $('#loadModalModel').textContent = key;
-  fillLoadFields({ ...serverLoadDefaults(), ...(loadOpMap()[key] || {}) });
+  $('#loadModalModel').textContent = key + (target.arch ? ` · ${target.arch}` : '');
+  $('#fieldLoadCtx').hidden = !c.ctx;
+  $('#fieldLoadKv').hidden = !c.kv;
+  $('#fieldLoadMtp').hidden = !c.mtp;
+  $('#fieldLoadVram').hidden = !c.vram_margin;
+  $('#fieldLoadCache').hidden = !c.cache_ram;
+  $('#fieldLoadThreads').hidden = !c.threads;
+  const hint = $('#loadModalHint');
+  const onlyCtx = c.ctx && !c.kv && !c.mtp && !c.vram_margin && !c.cache_ram && !c.threads;
+  if (onlyCtx) {
+    hint.textContent = T('当前模型走独立推理路径：仅 ctx 生效；不支持 MTP、n-gram、KV 缓存格式、vram_margin、cache_ram、threads（服务端会忽略这些参数）。',
+      'This model uses its own inference path: only ctx applies; MTP, n-gram, KV cache format, vram_margin, cache_ram and threads are not supported (ignored by the server).');
+  } else {
+    hint.textContent = T('留空表示沿用服务端当前默认值；ctx 越大 KV 占用越高，显存不足时可降低 ctx 或改用 q8/q4。', 'Leave a field empty to keep the server default; larger ctx uses more KV memory — lower ctx or use q8/q4 when VRAM is tight.')
+      + (c.mtp ? '' : T('（此模型未检测到 MTP/DFlash 头，MTP 不可用）', ' (no MTP/DFlash head found for this model; MTP unavailable)'));
+  }
+  fillLoadFields({ ...modelLoadDefaults(target), ...(loadOpMap()[key] || {}) });
   $('#loadModal').hidden = false;
   setTimeout(() => $('#loadCtx').focus(), 30);
 }
@@ -1889,17 +1929,28 @@ function readLoadOptions() {
     return n;
   };
   const opts = {};
-  const ctx = num('#loadCtx', 'ctx', 256, 1048576); if (ctx === null) return null;
-  if (ctx !== undefined) opts.ctx = ctx;
-  const kv = $('#loadKv').value; if (kv) opts.kv = kv;
-  const mtp = num('#loadMtp', 'MTP', 0, 8); if (mtp === null) return null;
-  if (mtp !== undefined) opts.mtp = mtp;
-  const vm = num('#loadVramMargin', 'vram_margin', 0, 1048576); if (vm === null) return null;
-  if (vm !== undefined) opts.vram_margin = vm;
-  const cr = num('#loadCacheRam', 'cache_ram', 0, 1048576); if (cr === null) return null;
-  if (cr !== undefined) opts.cache_ram = cr;
-  const th = num('#loadThreads', 'threads', 0, 1024); if (th === null) return null;
-  if (th !== undefined) opts.threads = th;
+  const c = loadCaps(pendingLoad || {});
+  if (c.ctx) {
+    const ctx = num('#loadCtx', 'ctx', 256, 1048576); if (ctx === null) return null;
+    if (ctx !== undefined) opts.ctx = ctx;
+  }
+  if (c.kv) { const kv = $('#loadKv').value; if (kv) opts.kv = kv; }
+  if (c.mtp) {
+    const mtp = num('#loadMtp', 'MTP', 0, 8); if (mtp === null) return null;
+    if (mtp !== undefined) opts.mtp = mtp;
+  }
+  if (c.vram_margin) {
+    const vm = num('#loadVramMargin', 'vram_margin', 0, 1048576); if (vm === null) return null;
+    if (vm !== undefined) opts.vram_margin = vm;
+  }
+  if (c.cache_ram) {
+    const cr = num('#loadCacheRam', 'cache_ram', 0, 1048576); if (cr === null) return null;
+    if (cr !== undefined) opts.cache_ram = cr;
+  }
+  if (c.threads) {
+    const th = num('#loadThreads', 'threads', 0, 1024); if (th === null) return null;
+    if (th !== undefined) opts.threads = th;
+  }
   return opts;
 }
 async function performLoad(target, options) {
@@ -1924,11 +1975,17 @@ function confirmLoadDialog() {
   closeLoadDialog();
   performLoad(target, opts);
 }
-function loadModel(id) { openLoadDialog({ id }); }
-function loadPath() {
+function loadModel(id) {
+  const m = (state.md?.models || []).find(x => x.id === id) || { id };
+  openLoadDialog({ id, arch: m.arch || '', ctxTrain: m.ctx_train, caps: m.caps });
+}
+async function loadPath() {
   const path = $('#modelPathInput').value.trim();
   if (!path) { toast(T('请输入 GGUF 文件完整路径', 'Enter the full GGUF file path'), true); return; }
-  openLoadDialog({ path });
+  try {
+    const info = await api('/api/inspect', { path });
+    openLoadDialog({ path, arch: info.arch || '', ctxTrain: info.ctx_train, caps: info.caps });
+  } catch (e) { toast(T('读取模型信息失败：', 'Cannot inspect model: ') + e.message, true); }
 }
 async function unloadModel() {
   if (!state.eng?.loaded || state.busy) return;
@@ -2161,6 +2218,19 @@ function renderPlaygroundHeader() {
   const badge = $('#chatModelBadge'); if (!badge) return;
   const loaded = state.loaded ? modelLabel(state.loaded) : '';
   badge.textContent = loaded || T('未加载模型', 'No model loaded');
+  const sel = $('#chatModelSelect');
+  if (sel) {
+    const models = state.md?.models || [];
+    const cur = (models.find(m => m.loaded) || {}).id || '';
+    sel.innerHTML = (!models.length
+      ? `<option value="">${T('未发现已下载模型', 'No downloaded models')}</option>`
+      : (cur ? '' : `<option value="">${T('选择已下载模型…', 'Choose a downloaded model…')}</option>`)
+        + models.map(m => `<option value="${esc(m.id)}">${esc(basename(m.id).replace(/\.gguf$/i, ''))}${m.loaded ? ' ✓' : ''}</option>`).join(''));
+    sel.value = cur;
+    sel.disabled = state.busy || !models.length;
+  }
+  const ub = $('#chatUnloadBtn');
+  if (ub) ub.disabled = state.busy || !state.loaded;
 }
 function renderThinkOptions() {
   const sel = $('#chatThink'); if (!sel) return;
@@ -2497,6 +2567,7 @@ document.addEventListener('click', e => {
   if (del) { if (!del.disabled) deleteModel(del.dataset.modelDelete); return; }
   const load = e.target.closest('[data-load]');
   if (load) { loadModel(load.dataset.load); return; }
+  if (e.target.closest('[data-unload]')) { unloadModel(); return; }
   const sug = e.target.closest('[data-sug]');
   if (sug) { $('#chatInput').value = sug.dataset.sug; autosize($('#chatInput')); $('#chatInput').focus(); return; }
   const copyMsg = e.target.closest('[data-copy-msg]');
@@ -2547,11 +2618,18 @@ $('#refreshBtn').onclick = refresh;
 $('#ovGoModels').onclick = () => go('models');
 $('#ovChatBtn').onclick = () => go('playground');
 $('#ovUnloadBtn').onclick = unloadModel;
+$('#chatUnloadBtn').onclick = unloadModel;
+$('#chatModelSelect').addEventListener('change', e => {
+  const id = e.target.value;
+  const cur = (state.md?.models || []).find(m => m.loaded)?.id || '';
+  e.target.value = cur;
+  if (id && id !== cur) loadModel(id);
+});
 $('#modelsRefresh').onclick = refresh;
 $('#loadPathBtn').onclick = loadPath;
 $('#loadModalOk').onclick = confirmLoadDialog;
 $('#loadModalCancel').onclick = closeLoadDialog;
-$('#loadModalReset').onclick = () => { if (pendingLoad) fillLoadFields(serverLoadDefaults()); };
+$('#loadModalReset').onclick = () => { if (pendingLoad) fillLoadFields(modelLoadDefaults(pendingLoad)); };
 $('#loadModal').addEventListener('click', e => { if (e.target === $('#loadModal')) closeLoadDialog(); });
 document.addEventListener('keydown', e => {
   if ($('#loadModal').hidden) return;
