@@ -127,6 +127,7 @@ jobs:
     needs: [version, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           pattern: bundle-*
@@ -144,4 +145,4 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" dist/* --verify-tag --generate-notes --title "Ai00-X Engine $TAG"
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Ai00-X Engine $TAG"
