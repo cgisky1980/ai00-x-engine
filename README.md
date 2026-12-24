@@ -17,6 +17,7 @@
 
 - 核心特性（RWKV-7 / MoE / ASR·TTS / 推理速度）：[中文](docs/zh/README.md) · [English](docs/en/README.md)
 - 构建与运行：`cargo build --release` → `ai00-engine`（默认 Web Console `http://127.0.0.1:8080/`）
+- 默认启动参数：[serve.preset.toml](serve.preset.toml)（GPU + MTP 1 + n-gram 推测解码 + ctx 256k + q8 KV）；`ai00-engine serve` 自动读取，或双击 `start-serve.cmd` 启动
 - 内置 GGUF 模型库：[library/gguf.json](library/gguf.json)（RWKV-7 G1d / G1n 全系列 0.1B–13.3B、向量模型、MoE 与其他大模型）
 - 内置语音模型库：[library/audio.json](library/audio.json)（Qwen3-ASR / Qwen3-TTS 与 952 个精选音色）
 - 第三方声明：[NOTICE.md](NOTICE.md)（Apache-2.0 / MIT 见 [LICENSE-APACHE](LICENSE-APACHE)、[LICENSE-MIT](LICENSE-MIT)）
