@@ -448,6 +448,16 @@ pub fn held(c: &mut impl std::io::Write, last: &mut std::time::Instant) -> bool 
 pub const PAGE: &str = include_str!("web/index.html");
 /// The Ai00-X Engine management/test console served at `/`.
 pub const CONSOLE: &str = include_str!("web/console.html");
+/// Page HTML for a development override directory (`AI00_ENGINE_WEB_DIR`, e.g. `src/web`), so web edits show on
+/// refresh without rebuilding the engine; falls back to the embedded page.
+pub fn web_page(name: &str, embedded: &'static str) -> std::borrow::Cow<'static, str> {
+    if let Some(dir) = std::env::var_os("AI00_ENGINE_WEB_DIR")
+        && let Ok(s) = std::fs::read_to_string(std::path::Path::new(&dir).join(name))
+    {
+        return s.into();
+    }
+    embedded.into()
+}
 /// The curated Ai00-X GGUF model library served by `/api/library` (maintained in `library/gguf.json`).
 pub const LIBRARY: &str = include_str!("../library/gguf.json");
 /// The curated Ai00-X voice (ASR/TTS) model library served by `/api/audio/library` (`library/audio.json`).

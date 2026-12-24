@@ -4003,7 +4003,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                             return;
                         }
                         Ok(r) if r.method == "GET" && (r.path == "/" || r.path == "/chat") && !no_webui && (k.read().unwrap().any() || serve::host_ok(&r.host, &a, &allowed)) => {
-                            let page = if r.path == "/chat" { PAGE } else { serve::CONSOLE };
+                            let page = if r.path == "/chat" { serve::web_page("index.html", PAGE) } else { serve::web_page("console.html", serve::CONSOLE) };
                             let _ = write!(&c, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{page}", page.len(), cors = serve::cors(&c));
                             oc.fetch_sub(1, Relaxed);
                             return;

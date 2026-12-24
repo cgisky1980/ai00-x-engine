@@ -51,9 +51,10 @@ zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
 
 [profile.release]
 opt-level = 3
-debug = 1
-codegen-units = 1
+debug = 0
+codegen-units = 16
 lto = "thin"
+incremental = true
 
 [profile.test]
 opt-level = 3

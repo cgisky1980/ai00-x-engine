@@ -278,8 +278,7 @@ a { color: inherit; text-decoration: none; }
 .suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
 .suggestion { border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); border-radius: var(--pill); padding: 6px 11px; font-size: 11.5px; transition: border-color .16s ease, color .16s ease, background .16s ease; }
 .suggestion:hover { border-color: var(--accent-line); color: var(--accent-text); background: var(--accent-soft); }
-.msg { display: flex; gap: 10px; max-width: 88%; animation: msgIn .22s ease both; }
-@keyframes msgIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+.msg { display: flex; gap: 10px; max-width: 88%; }
 .msg.user { align-self: flex-end; flex-direction: row-reverse; }
 .msg-avatar { width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; flex: none; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 600; }
 .msg.assistant .msg-avatar { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
@@ -2078,7 +2077,49 @@ function chatParts(m) {
 }
 function scheduleChatRender() {
   if (chatRenderTimer) return;
-  chatRenderTimer = setTimeout(() => { chatRenderTimer = null; renderChat(); }, 30);
+  chatRenderTimer = setTimeout(() => { chatRenderTimer = null; renderStreamingChat(); }, 30);
+}
+function renderStreamingChat() {
+  const log = $('#chatLog'); if (!log) return;
+  const idx = state.messages.length - 1;
+  const m = state.messages[idx];
+  if (!m || m.role !== 'assistant' || !m.pending) return;
+  const body = log.querySelector(`.msg[data-mi="${idx}"] .msg-body`);
+  if (!body) { renderChat(); return; }
+  const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+  const parts = chatParts(m);
+  if (!parts.think && !parts.content) return;
+  let d = body.querySelector(':scope > details.chat-think');
+  if (parts.think) {
+    if (!d) {
+      d = document.createElement('details');
+      d.className = 'chat-think';
+      d.open = !parts.content;
+      d.innerHTML = '<summary></summary><div class="think-body"></div>';
+      body.prepend(d);
+    }
+    const thinking = !parts.content;
+    d.classList.toggle('live', thinking);
+    d.querySelector('summary').textContent = thinking ? T('思考中…', 'Thinking…') : T('思考过程', 'Thinking');
+    const t = d.querySelector('.think-body');
+    if (t.textContent !== parts.think) {
+      if (!parts.think.startsWith(t.textContent)) t.textContent = parts.think;
+      else t.append(parts.think.slice(t.textContent.length));
+      const end = t.scrollHeight - t.scrollTop - t.clientHeight < 8;
+      if (end) t.scrollTop = t.scrollHeight;
+    }
+  }
+  let bubble = body.querySelector(':scope > .msg-bubble');
+  if (!bubble && parts.content) {
+    bubble = document.createElement('div');
+    body.append(bubble);
+  }
+  if (bubble && parts.content) {
+    bubble.className = 'msg-bubble doc-body live';
+    const html = mdToHtml(parts.content);
+    if (bubble.__lastHtml !== html) { bubble.innerHTML = html; bubble.__lastHtml = html; }
+  }
+  if (stick) log.scrollTop = log.scrollHeight;
 }
 function renderChat() {
   const log = $('#chatLog');
@@ -2099,11 +2140,11 @@ function renderChat() {
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   log.innerHTML = state.messages.map((m, idx) => {
     if (m.role === 'user') {
-      return `<div class="msg user"><div class="msg-avatar">${T('你', 'You')}</div><div class="msg-body"><div class="msg-bubble">${esc(m.content)}</div></div></div>`;
+      return `<div class="msg user" data-mi="${idx}"><div class="msg-avatar">${T('你', 'You')}</div><div class="msg-body"><div class="msg-bubble">${esc(m.content)}</div></div></div>`;
     }
     const parts = chatParts(m);
     if (m.pending && !parts.content && !parts.think) {
-      return `<div class="msg assistant"><div class="msg-avatar">AX</div><div class="msg-body"><div class="msg-bubble"><span class="typing"><i></i><i></i><i></i></span></div></div></div>`;
+      return `<div class="msg assistant" data-mi="${idx}"><div class="msg-avatar">AX</div><div class="msg-body"><div class="msg-bubble"><span class="typing"><i></i><i></i><i></i></span></div></div></div>`;
     }
     const isLast = idx === state.messages.length - 1 && !m.pending;
     const liveThink = m.pending && !parts.content;
@@ -2123,7 +2164,7 @@ function renderChat() {
     if (m.stopped) meta.push(T('已停止', 'stopped'));
     const metaHtml = meta.length ? `<div class="msg-meta">${meta.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : '';
     const tools = m.pending ? '' : `<div class="msg-tools"><button class="btn small ghost" type="button" data-copy-msg="${idx}">${T('复制', 'Copy')}</button>${isLast && !m.error ? `<button class="btn small ghost" type="button" data-retry="1">${T('重新生成', 'Regenerate')}</button>` : ''}</div>`;
-    return `<div class="msg assistant${m.error ? ' error' : ''}"><div class="msg-avatar">AX</div><div class="msg-body">${thinkHtml}${bubble}${metaHtml}${tools}</div></div>`;
+    return `<div class="msg assistant${m.error ? ' error' : ''}" data-mi="${idx}"><div class="msg-avatar">AX</div><div class="msg-body">${thinkHtml}${bubble}${metaHtml}${tools}</div></div>`;
   }).join('');
   if (stick) log.scrollTop = log.scrollHeight;
 }
