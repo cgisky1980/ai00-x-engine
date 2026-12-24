@@ -353,6 +353,24 @@ a { color: inherit; text-decoration: none; }
 .msg-bubble.live::after { content: '▍'; color: var(--accent); animation: blink 1.1s infinite ease-in-out; }
 .msg-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .msg-tools .btn { height: 24px; padding: 0 8px; font-size: 11px; }
+.chat-preview { margin-top: 10px; width: min(720px, 64vw); max-width: 100%; border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; background: var(--surface); box-shadow: var(--shadow-soft); }
+.msg.assistant:has(.chat-preview) { max-width: 94%; width: 94%; }
+.msg.assistant:has(.chat-preview) .msg-body { flex: 1; min-width: 0; }
+.msg.assistant:has(.chat-preview) .chat-preview { width: 100%; max-width: 820px; }
+.chat-preview-head { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; background: #101916; color: #f1f8f2; font: 500 11px/1 var(--mono); }
+.chat-preview-title { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.chat-preview-title .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.chat-preview-meta { flex: 1; min-width: 0; color: #a9bdb1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-preview-expand { height: 22px; padding: 0 8px; border: 1px solid rgba(232, 246, 237, .25); border-radius: 6px; background: transparent; color: #f1f8f2; font: 500 10.5px/1 var(--mono); cursor: pointer; flex: none; }
+.chat-preview-expand:hover { border-color: var(--accent); color: var(--accent); }
+.chat-preview-expand[hidden] { display: none !important; }
+.chat-preview-body { position: relative; height: 380px; background: #fff; }
+.chat-preview-body iframe { display: block; width: 100%; height: 100%; border: 0; background: #fff; pointer-events: none; }
+.chat-preview-loading { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, #101916 88%, transparent); color: #c3d2c7; font: 500 12px/1.5 var(--mono); letter-spacing: .02em; padding: 12px; text-align: center; pointer-events: none; }
+.chat-preview-loading[hidden] { display: none !important; }
+.chat-preview-zoom { position: absolute; inset: 0; border: 0; padding: 0; background: transparent; cursor: zoom-in; display: block; }
+.chat-preview-zoom:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.chat-preview-zoom[hidden] { display: none !important; }
 .typing { display: inline-flex; gap: 4px; align-items: center; padding: 3px 0; }
 .typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); animation: blink 1.1s infinite ease-in-out; }
 .typing i:nth-child(2) { animation-delay: .15s; }
@@ -2409,6 +2427,89 @@ function chatParts(m) {
   if (p.think) think = think ? (think.replace(/\s+$/, '') + '\n' + p.think) : p.think;
   return { think, content: p.content };
 }
+/* HTML / SVG preview inside Playground replies (fenced blocks or raw documents). */
+function extractDocFromCode(code, langName) {
+  if (!code) return null;
+  const htmlOk = !langName || ['html', 'htm', 'xml', 'svg'].includes(langName);
+  const lower = code.toLowerCase();
+  if (htmlOk) {
+    let start = lower.indexOf('<!doctype html');
+    if (start < 0) {
+      const h = /(?:^|\n)\s*(<html\b)/i.exec(code);
+      if (h) start = h.index + h[0].indexOf('<html');
+    }
+    if (start >= 0) {
+      const end = lower.indexOf('</html>', start);
+      return { page: code.slice(start, end >= 0 ? end + 7 : code.length).trim(), isSvg: false };
+    }
+  }
+  const svgOk = !langName || ['svg', 'html', 'htm', 'xml'].includes(langName);
+  if (svgOk) {
+    const svg = /(?:^|\n)\s*(?:<\?xml[^>]*>\s*)?(<svg\b[^>]*>)/i.exec(code);
+    if (svg) {
+      const from = code.slice(svg.index + svg[0].indexOf('<svg'));
+      const end = /<\/svg\s*>/i.exec(from);
+      return { page: from.slice(0, end ? end.index + end[0].length : from.length).trim(), isSvg: true };
+    }
+  }
+  return null;
+}
+function chatPreviewDoc(text) {
+  if (!text) return null;
+  const fenceRe = /```([a-zA-Z0-9_-]*)[^\S\r\n]*\r?\n([\s\S]*?)(?:```|$)/g;
+  let m;
+  while ((m = fenceRe.exec(text))) {
+    const d = extractDocFromCode(m[2], (m[1] || '').toLowerCase());
+    if (d) return { ...d, bodyReady: d.isSvg || /<body[\s>]/i.test(d.page) };
+  }
+  const stripped = text.replace(/```[\s\S]*?(?:```|$)/g, '');
+  const d = extractDocFromCode(stripped, '');
+  return d ? { ...d, bodyReady: d.isSvg || /<body[\s>]/i.test(d.page) } : null;
+}
+function syncChatPreview(body, content, streaming) {
+  if (!body) return;
+  const doc = chatPreviewDoc(content || '');
+  const show = doc && (doc.bodyReady || streaming);
+  let el = body.querySelector(':scope > .chat-preview');
+  if (!show) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'chat-preview';
+    el.setAttribute('data-no-i18n', '');
+    el.innerHTML = '<div class="chat-preview-head"><span class="chat-preview-title"><span class="dot"></span><span class="chat-preview-kind"></span></span><span class="chat-preview-meta"></span><button class="chat-preview-expand" type="button"></button></div>'
+      + '<div class="chat-preview-body"><iframe sandbox="allow-scripts allow-forms allow-popups" title="Preview"></iframe><div class="chat-preview-loading"></div><button class="chat-preview-zoom" type="button"></button></div>';
+    const anchor = body.querySelector(':scope > .msg-meta, :scope > .msg-tools');
+    body.insertBefore(el, anchor || null);
+    el._lastPage = ''; el._lastAt = 0; el._bodyReady = false; el._page = ''; el._isSvg = false;
+  }
+  const iframe = el.querySelector('iframe'), loading = el.querySelector('.chat-preview-loading');
+  const zoom = el.querySelector('.chat-preview-zoom'), expand = el.querySelector('.chat-preview-expand');
+  const kindEl = el.querySelector('.chat-preview-kind'), metaEl = el.querySelector('.chat-preview-meta');
+  const now = performance.now();
+  const readyChanged = doc.bodyReady && !el._bodyReady;
+  el._bodyReady = doc.bodyReady; el._page = doc.page; el._isSvg = doc.isSvg;
+  const title = doc.isSvg ? T('SVG 预览', 'SVG preview') : T('HTML 预览', 'HTML preview');
+  if (kindEl.textContent !== title) kindEl.textContent = title;
+  const bytes = new TextEncoder().encode(doc.page).length;
+  metaEl.textContent = `${bytes.toLocaleString('en-US')} B${doc.bodyReady ? '' : ' · ' + T('等待 <body>', 'waiting for <body>')}`;
+  const zoomLabel = T('点击预览放大', 'Click preview to enlarge');
+  zoom.title = zoomLabel; zoom.setAttribute('aria-label', zoomLabel);
+  expand.textContent = '↗ ' + T('放大', 'Expand'); expand.title = zoomLabel;
+  loading.hidden = doc.bodyReady;
+  if (!doc.bodyReady) loading.textContent = streaming ? T('正在生成页面（等待 <body>）…', 'Generating page (waiting for <body>)…') : T('未生成完整 <body>', 'No complete <body>');
+  zoom.hidden = !doc.bodyReady; expand.hidden = !doc.bodyReady;
+  if (doc.page !== el._lastPage && (!streaming || readyChanged || now - el._lastAt >= 500)) {
+    el._lastPage = doc.page; el._lastAt = now;
+    iframe.srcdoc = wrapLabPage(doc.page);
+  }
+  const open = () => {
+    if (!el._bodyReady || !el._lastPage) return;
+    const size = new TextEncoder().encode(el._lastPage).length.toLocaleString('en-US');
+    openPreviewModal(`${T('预览', 'Preview')} · ${el._isSvg ? 'SVG' : 'HTML'}`, `${size} B · ${T('可交互预览', 'interactive preview')}`, wrapLabPage(el._lastPage));
+  };
+  zoom.onclick = open;
+  expand.onclick = open;
+}
 function scheduleChatRender() {
   if (chatRenderTimer) return;
   chatRenderTimer = setTimeout(() => { chatRenderTimer = null; renderStreamingChat(); }, 30);
@@ -2453,6 +2554,7 @@ function renderStreamingChat() {
     const html = mdToHtml(parts.content);
     if (bubble.__lastHtml !== html) { bubble.innerHTML = html; bubble.__lastHtml = html; }
   }
+  if (parts.content) syncChatPreview(body, parts.content, true);
   if (stick) log.scrollTop = log.scrollHeight;
 }
 function renderChat() {
@@ -2462,11 +2564,12 @@ function renderChat() {
     log.innerHTML = `<div class="chat-empty">
       <div class="orb"><svg viewBox="0 0 24 24" fill="none"><defs><mask id="ling-mask-3"><rect width="24" height="24" fill="white"/><circle cx="12" cy="12" r="8.5" fill="black"/></mask></defs><g stroke="currentColor" stroke-width="3.4" stroke-linecap="round" mask="url(#ling-mask-3)"><line x1="3" y1="3" x2="21" y2="21"/><line x1="21" y1="3" x2="3" y2="21"/></g><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.6"/><circle cx="8.5" cy="12" r="1.5" fill="currentColor"/><circle cx="15.5" cy="12" r="1.5" fill="currentColor"/></svg></div>
       <h3>${T('开始测试模型回复', 'Start testing model replies')}</h3>
-      <p>${T('直接请求当前加载模型的 OpenAI 兼容接口，支持流式输出，显示真实延迟、decode / prefill 吞吐、token 数与模型思考过程。', 'Calls the loaded model through the OpenAI-compatible API with streaming, and shows real latency, decode / prefill throughput, token counts and the model\'s thinking.')}</p>
+      <p>${T('直接请求当前加载模型的 OpenAI 兼容接口，支持流式输出，显示真实延迟、decode / prefill 吞吐、token 数与模型思考过程；回复中的 HTML / SVG 代码块会自动渲染实时预览。', 'Calls the loaded model through the OpenAI-compatible API with streaming, and shows real latency, decode / prefill throughput, token counts and the model\'s thinking; HTML / SVG blocks in replies get a live rendered preview.')}</p>
       <div class="suggestions">
         <button class="suggestion" type="button" data-sug="${T('请用三句话介绍一下长城。', 'Introduce the Great Wall in three sentences.')}">${T('介绍长城', 'About the Great Wall')}</button>
         <button class="suggestion" type="button" data-sug="${T('用 Python 写一个快速排序，并解释思路。', 'Write quicksort in Python and explain the idea.')}">${T('写段代码', 'Write code')}</button>
         <button class="suggestion" type="button" data-sug="${T('解释一下 LLM 推理里的 KV Cache 是什么。', 'Explain what the KV cache is in LLM inference.')}">${T('解释概念', 'Explain a concept')}</button>
+        <button class="suggestion" type="button" data-sug="${T('请用单文件 HTML/CSS/JS 写一个霓虹风格的贪吃蛇小游戏，直接输出完整代码。', 'Write a single-file HTML/CSS/JS neon-style Snake game; output the complete code directly.')}">${T('生成网页', 'Generate HTML page')}</button>
       </div>
     </div>`;
     return;
@@ -2500,6 +2603,13 @@ function renderChat() {
     const tools = m.pending ? '' : `<div class="msg-tools"><button class="btn small ghost" type="button" data-copy-msg="${idx}">${T('复制', 'Copy')}</button>${isLast && !m.error ? `<button class="btn small ghost" type="button" data-retry="1">${T('重新生成', 'Regenerate')}</button>` : ''}</div>`;
     return `<div class="msg assistant${m.error ? ' error' : ''}" data-mi="${idx}"><div class="msg-avatar">AX</div><div class="msg-body">${thinkHtml}${bubble}${metaHtml}${tools}</div></div>`;
   }).join('');
+  $$('#chatLog .msg.assistant').forEach(node => {
+    const idx = Number(node.dataset.mi);
+    const m = state.messages[idx];
+    if (!m || m.role !== 'assistant' || m.error) return;
+    const body = node.querySelector('.msg-body');
+    if (body) syncChatPreview(body, chatParts(m).content, !!m.pending);
+  });
   if (stick) log.scrollTop = log.scrollHeight;
 }
 async function sendChat() {
@@ -2820,31 +2930,32 @@ function renderLabDirty(force) {
       slot.iframe.srcdoc = doc;
       if (labState.expanded === slot.index) {
         const frame = $('#labModalFrame'); if (frame) frame.srcdoc = doc;
-        updateLabModalMeta(slot);
+        const meta = $('#labModalMeta'); if (meta) meta.textContent = labPreviewMeta(slot);
       }
     }
   }
 }
-function updateLabModalMeta(slot) {
-  const meta = $('#labModalMeta'); if (!meta) return;
-  meta.textContent = `${slot.tokens} tokens · ${slot.bytes.toLocaleString('en-US')} B · ${T('可交互预览', 'interactive preview')}`;
+function labPreviewMeta(slot) {
+  return `${slot.tokens} tokens · ${slot.bytes.toLocaleString('en-US')} B · ${T('可交互预览', 'interactive preview')}`;
 }
-function openLabPreview(i) {
-  const slot = labState.slots[i]; if (!slot || !slot.lastPage || !slot.bodyReady) return;
+function openPreviewModal(title, meta, doc) {
   const modal = $('#labModal'), frame = $('#labModalFrame'); if (!modal || !frame) return;
-  const title = `${T('预览', 'Preview')} #${i + 1}`;
   $('#labModalTitle').textContent = title;
+  const metaEl = $('#labModalMeta'); if (metaEl) metaEl.textContent = meta;
   frame.title = title;
-  updateLabModalMeta(slot);
-  frame.srcdoc = wrapLabPage(slot.lastPage);
+  frame.srcdoc = doc;
   modal.hidden = false;
-  labState.expanded = i;
 }
-function closeLabPreview() {
+function closePreviewModal() {
   const modal = $('#labModal'), frame = $('#labModalFrame');
   if (modal) modal.hidden = true;
   if (frame) frame.srcdoc = '';
   labState.expanded = -1;
+}
+function openLabPreview(i) {
+  const slot = labState.slots[i]; if (!slot || !slot.lastPage || !slot.bodyReady) return;
+  openPreviewModal(`${T('预览', 'Preview')} #${i + 1}`, labPreviewMeta(slot), wrapLabPage(slot.lastPage));
+  labState.expanded = i;
 }
 function setLabStat(sel, text) { const el = $(sel); if (el) el.textContent = text; }
 function updateLabStats(ev) {
@@ -2959,7 +3070,7 @@ async function startLab() {
   };
   $('#labBatch').value = String(batch); $('#labMax').value = String(maxTokens);
   labState.prompt = prompt; labState.batch = batch;
-  closeLabPreview();
+  closePreviewModal();
   resetLabGrid(batch);
   setLabStat('#labTps', '–'); setLabStat('#labConc', `${batch} / ${batch}`); setLabStat('#labTokens', '0');
   setLabStat('#labElapsed', '–'); setLabStat('#labStep', '–'); setLabStat('#labPromptTok', '–');
@@ -3140,7 +3251,7 @@ $('#loadModalCancel').onclick = closeLoadDialog;
 $('#loadModalReset').onclick = () => { if (pendingLoad) fillLoadFields(modelLoadDefaults(pendingLoad)); };
 $('#loadModal').addEventListener('click', e => { if (e.target === $('#loadModal')) closeLoadDialog(); });
 document.addEventListener('keydown', e => {
-  if (!$('#labModal').hidden && e.key === 'Escape') { e.preventDefault(); closeLabPreview(); return; }
+  if (!$('#labModal').hidden && e.key === 'Escape') { e.preventDefault(); closePreviewModal(); return; }
   if ($('#loadModal').hidden) return;
   if (e.key === 'Escape') { e.preventDefault(); closeLoadDialog(); }
   else if (e.key === 'Enter' && !e.isComposing && e.target.matches('input, select')) { e.preventDefault(); confirmLoadDialog(); }
@@ -3163,8 +3274,8 @@ $('#labStop').onclick = stopLab;
 $('#labGoModels').onclick = () => go('models');
 $('#labScale').addEventListener('input', applyLabScaleAll);
 $('#labScale').addEventListener('change', applyLabScaleAll);
-$('#labModalClose').onclick = closeLabPreview;
-$('#labModal').addEventListener('click', e => { if (e.target === $('#labModal')) closeLabPreview(); });
+$('#labModalClose').onclick = closePreviewModal;
+$('#labModal').addEventListener('click', e => { if (e.target === $('#labModal')) closePreviewModal(); });
 $('#libSearch').addEventListener('input', e => { state.libQuery = e.target.value; renderLibrary(); });
 $('#modelSearch').addEventListener('input', e => { state.modelQuery = e.target.value; renderModels(); });
 $('#libRefresh').onclick = refresh;
