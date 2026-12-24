@@ -2,7 +2,7 @@
 //! streaming or JSON, prompt-state reuse when the request extends the previous sequence.
 
 use super::Rwkv7Model;
-use crate::chat::{Hold, Jinja, Msg};
+use crate::chat::{Hold, Jinja, Msg, Think};
 use crate::gguf::Gguf;
 use crate::ops::{Sampler, dry_breakers, seed as rng_seed};
 use crate::tokenizer::Tokenizer;
@@ -29,6 +29,41 @@ fn fallback_render(msgs: &[Msg]) -> String {
     s
 }
 
+/// The prompt ends with `<think`; the model first emits `>` to finish the tag, which is not reasoning text.
+fn strip_lead_gt(mut s: String, pending: &mut bool) -> String {
+    if *pending && !s.is_empty() {
+        *pending = false;
+        if let Some(rest) = s.strip_prefix('>') { s = rest.to_string(); }
+    }
+    s
+}
+
+/// RWKV-7 FLA templates control thinking through the prompt suffix: `<think` opens a reasoning block and
+/// `<think></think>` answers directly. The template ends inside the block; close it when thinking is off.
+fn apply_think_suffix(text: &mut String, think_on: bool) {
+    if think_on {
+        for tail in ["></think>", "></think"] {
+            if text.ends_with(tail) {
+                text.truncate(text.len() - tail.len());
+                break;
+            }
+        }
+        return;
+    }
+    if text.ends_with("<think></think>") {
+        return;
+    }
+    if text.ends_with("<think></think") {
+        text.push('>');
+    } else if text.ends_with("<think>") {
+        text.push_str("</think>");
+    } else if text.ends_with("<think") {
+        text.push_str("></think>");
+    } else {
+        text.push_str("<think></think>");
+    }
+}
+
 /// The chat of `ai00-engine serve` for RWKV-7 GGUF files: one request at a time, JSON or SSE.
 /// The prompt comes from the GGUF's `tokenizer.chat_template`; sampling follows the request's
 /// OpenAI fields (greedy when temperature is 0, the default).
@@ -51,10 +86,12 @@ pub fn serve<'a>(
         None => None,
     };
     Ok(Box::new(move |c: &mut std::net::TcpStream, q: &crate::serve::ChatRequest| {
-        let text = match &jinja {
-            Some(j) => j.render(&q.messages, &q.tools, q.think.unwrap_or(false), q.preserve_thinking.unwrap_or(false), None, true)?,
+        let think_on = q.think != Some(false);
+        let mut text = match &jinja {
+            Some(j) => j.render(&q.messages, &q.tools, think_on, q.preserve_thinking.unwrap_or(false), None, true)?,
             None => fallback_render(&q.messages),
         };
+        apply_think_suffix(&mut text, think_on);
         let ids = tok.encode(&text).context("cannot encode prompt")?;
         anyhow::ensure!(!ids.is_empty(), "empty prompt");
         anyhow::ensure!(ids.len() < max_ctx, "{}", crate::serve::too_long(ids.len(), max_ctx));
@@ -100,6 +137,8 @@ pub fn serve<'a>(
             json!({"object": "chat.completion.chunk", "model": name, "choices": [{"index": 0, "delta": d, "finish_reason": fin}]})
         };
         let mut hold = Hold::new(false, q.stop.clone());
+        let mut think = Think::new(think_on);
+        let mut strip_gt = think_on;
         let mut out: Vec<u32> = Vec::new();
         let mut shown = 0usize;
         let mut alive = std::time::Instant::now();
@@ -121,9 +160,12 @@ pub fn serve<'a>(
                 let t = hold.push(piece);
                 if q.stream {
                     if !t.is_empty() {
-                        if write!(c, "data: {}\n\n", chunk(json!({"content": t}), None)).is_err() {
-                            break;
-                        }
+                        let (r, a) = think.feed(&t);
+                        let r = strip_lead_gt(r, &mut strip_gt);
+                        let mut ok = true;
+                        if !r.is_empty() && write!(c, "data: {}\n\n", chunk(json!({"reasoning_content": r}), None)).is_err() { ok = false; }
+                        if ok && !a.is_empty() && write!(c, "data: {}\n\n", chunk(json!({"content": a}), None)).is_err() { ok = false; }
+                        if !ok { break; }
                     } else {
                         let _ = crate::serve::held(c, &mut alive);
                     }
@@ -149,17 +191,29 @@ pub fn serve<'a>(
         let timings = d.timings(t);
         let usage = json!({"prompt_tokens": ids.len(), "completion_tokens": out.len(), "total_tokens": ids.len() + out.len(),
             "prompt_tokens_details": {"cached_tokens": keep}});
+        let (mut reasoning, mut answer) = think.feed(if q.stream { hold.rest() } else { &hold.text });
+        let (r, a) = think.finish();
+        reasoning.push_str(&r);
+        answer.push_str(&a);
         if q.stream {
-            if !hold.rest().is_empty() {
-                let _ = write!(c, "data: {}\n\n", chunk(json!({"content": hold.rest()}), None));
-            }
+            let reasoning = strip_lead_gt(reasoning, &mut strip_gt);
+            if !reasoning.is_empty() { let _ = write!(c, "data: {}\n\n", chunk(json!({"reasoning_content": reasoning}), None)); }
+            if !answer.is_empty() { let _ = write!(c, "data: {}\n\n", chunk(json!({"content": answer}), None)); }
             let mut last = chunk(json!({}), Some(done));
             last["usage"] = usage;
             last["timings"] = timings;
             let _ = write!(c, "data: {last}\n\ndata: [DONE]\n\n");
         } else {
+            if think_on {
+                if let Some(rest) = reasoning.strip_prefix('>') { reasoning = rest.to_string(); }
+            }
+            let message = if reasoning.is_empty() {
+                json!({"role": "assistant", "content": answer})
+            } else {
+                json!({"role": "assistant", "content": answer, "reasoning_content": reasoning})
+            };
             let b = json!({"object": "chat.completion", "model": name,
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": hold.text}, "finish_reason": done}],
+                "choices": [{"index": 0, "message": message, "finish_reason": done}],
                 "usage": usage, "timings": timings});
             crate::serve::send(c, "200 OK", "application/json", &b.to_string());
         }
