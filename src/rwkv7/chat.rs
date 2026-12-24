@@ -307,8 +307,9 @@ impl<'a> RwkvChat<'a> {
                 s.top_p = req.top_p;
                 s.presence = req.presence_penalty;
                 s.frequency = req.frequency_penalty;
-                // Like the official HTML grid demo, penalties look at the whole reply instead of a short window.
-                s.last_n = -1;
+                // Penalties look at the recent window (like the standard sampler); over the whole reply the linear
+                // frequency penalty accumulates on structural HTML tokens (spaces, `<`, quotes) and derails long pages.
+                s.last_n = 64;
                 s.rng = rng_seed(Some(seed0.wrapping_add(i as u64)));
                 s
             }).collect();

@@ -296,6 +296,22 @@ a { color: inherit; text-decoration: none; }
 .rwkv-prev-frame iframe { display: block; border: 0; width: 100%; height: 190px; background: #fff; transform-origin: top left; }
 .rwkv-prev-raw { flex: 1; min-height: 0; margin: 0; padding: 7px 8px; background: #fafafa; color: #101a13; font: 10.5px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; overflow: auto; display: flex; flex-direction: column-reverse; }
 .rwkv-prev.has-page .rwkv-prev-raw { border-top: 1px solid #101916; max-height: 92px; }
+.rwkv-prev-frame iframe { pointer-events: none; }
+.rwkv-prev-loading { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, #101916 88%, transparent); color: #b9c9bd; font: 500 11px/1.4 var(--mono); letter-spacing: .04em; pointer-events: none; text-align: center; padding: 10px; }
+.rwkv-prev-loading[hidden] { display: none !important; }
+.rwkv-prev-zoom { position: absolute; inset: 0; border: 0; padding: 0; background: transparent; cursor: zoom-in; display: block; }
+.rwkv-prev-zoom[hidden] { display: none !important; }
+.rwkv-prev-zoom:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.rwkv-prev-expand { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 1px solid rgba(232, 246, 237, .28); border-radius: 5px; background: transparent; color: #f1f8f2; font: 600 11px/1 var(--mono); cursor: zoom-in; flex: none; }
+.rwkv-prev-expand:hover { border-color: var(--accent); color: var(--accent); }
+.rwkv-prev-expand[hidden] { display: none !important; }
+.lab-modal { z-index: 80; }
+.lab-modal-card { width: min(1280px, 95vw); height: min(900px, 92vh); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.lab-modal-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 60%, var(--surface)); flex: none; }
+.lab-modal-head strong { font-size: 13px; }
+.lab-modal-meta { flex: 1; min-width: 0; color: var(--muted); font: 11px/1.4 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lab-modal-body { flex: 1; min-height: 0; background: #fff; }
+.lab-modal-body iframe { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
 
 .chat-card { display: flex; flex-direction: column; min-height: 620px; padding: 0; overflow: hidden; }
 .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 46%, transparent); flex-wrap: wrap; }
@@ -1044,6 +1060,16 @@ a { color: inherit; text-decoration: none; }
   </div>
 </div>
 <div class="toast" id="toast"></div>
+<div class="modal-backdrop lab-modal" id="labModal" hidden>
+  <div class="lab-modal-card" role="dialog" aria-modal="true" aria-labelledby="labModalTitle">
+    <div class="lab-modal-head">
+      <strong id="labModalTitle">预览</strong>
+      <span class="lab-modal-meta" id="labModalMeta"></span>
+      <button class="btn small" id="labModalClose" type="button">关闭</button>
+    </div>
+    <div class="lab-modal-body"><iframe id="labModalFrame" sandbox="allow-scripts allow-forms allow-popups" title="Preview"></iframe></div>
+  </div>
+</div>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -1152,6 +1178,7 @@ const EN = {
   '一条指令同时生成 N 路独立网页：提示词只预填充一次，N 路解码共享同一次批量前向，实时渲染每个页面预览与原始输出。': 'One prompt generates N independent pages: the prompt is prefilled once, all N streams share each batched forward, and every page preview streams live alongside its raw output.',
   '需要已加载 RWKV-7 模型；最多 15 路（受模型槽位限制）。': 'Requires a loaded RWKV-7 model; up to 15 streams (bounded by model slots).',
   '未加载 RWKV-7 模型': 'No RWKV-7 model loaded',
+  '关闭': 'Close', '预览': 'Preview', '点击预览放大': 'Click preview to enlarge',
 };
 const EN_ATTR = {
   '搜索模型 / 仓库 / 标签': 'Search models / repos / tags', '搜索已下载模型': 'Search downloaded models',
@@ -2330,7 +2357,7 @@ let chatAbort = null;
 let chatRenderTimer = null;
 let labAbort = null;
 const LAB_MAX = 15;
-const labState = { running: false, slots: [], prompt: '', raf: 0 };
+const labState = { running: false, slots: [], prompt: '', raf: 0, expanded: -1 };
 const THINK_LEVELS = {
   none: ['关闭', 'off'], off: ['关闭', 'off'], minimal: ['极简', 'minimal'], low: ['低', 'low'],
   medium: ['中', 'medium'], high: ['高', 'high'], xhigh: ['极高', 'xhigh'], max: ['最高', 'max'],
@@ -2673,24 +2700,36 @@ function ensureLabGrid() {
     const dot = document.createElement('span'); dot.className = 'dot';
     const idx = document.createElement('span'); idx.textContent = '#' + (i + 1);
     const meta = document.createElement('span'); meta.className = 'cap-meta';
-    left.append(dot, idx, meta); cap.append(left);
+    left.append(dot, idx, meta);
+    const expand = document.createElement('button');
+    expand.className = 'rwkv-prev-expand'; expand.type = 'button'; expand.textContent = '↗';
+    expand.hidden = true; expand.title = T('点击预览放大', 'Click preview to enlarge');
+    expand.setAttribute('aria-label', expand.title);
+    expand.onclick = e => { e.stopPropagation(); openLabPreview(i); };
+    cap.append(left, expand);
     const body = document.createElement('div'); body.className = 'rwkv-prev-body';
     const frame = document.createElement('div'); frame.className = 'rwkv-prev-frame'; frame.hidden = true;
     const iframe = document.createElement('iframe');
     iframe.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups');
     iframe.title = 'Preview ' + (i + 1);
-    frame.append(iframe);
+    const loading = document.createElement('div'); loading.className = 'rwkv-prev-loading'; loading.hidden = true;
+    const zoom = document.createElement('button');
+    zoom.className = 'rwkv-prev-zoom'; zoom.type = 'button'; zoom.hidden = true;
+    zoom.title = T('点击预览放大', 'Click preview to enlarge'); zoom.setAttribute('aria-label', zoom.title);
+    zoom.onclick = () => openLabPreview(i);
+    frame.append(iframe, loading, zoom);
     const raw = document.createElement('pre'); raw.className = 'rwkv-prev-raw';
     body.append(frame, raw); card.append(cap, body); grid.append(card);
-    labState.slots.push({ index: i, card, cap, dot, frame, iframe, raw, meta, active: false, dirty: false,
-      text: '', tokens: 0, bytes: 0, lastPage: '', lastFrameAt: 0, finished: false });
+    labState.slots.push({ index: i, card, cap, dot, frame, iframe, loading, zoom, expand, raw, meta, active: false, dirty: false,
+      text: '', tokens: 0, bytes: 0, lastPage: '', lastFrameAt: 0, bodyReady: false, finished: false });
   }
   applyLabScaleAll();
 }
 function clearLabSlot(slot) {
   slot.active = false; slot.dirty = false; slot.finished = false;
-  slot.text = ''; slot.tokens = 0; slot.bytes = 0; slot.lastPage = ''; slot.lastFrameAt = 0;
+  slot.text = ''; slot.tokens = 0; slot.bytes = 0; slot.lastPage = ''; slot.lastFrameAt = 0; slot.bodyReady = false;
   slot.iframe.srcdoc = ''; slot.frame.hidden = true; slot.raw.textContent = '';
+  slot.loading.hidden = true; slot.zoom.hidden = true; slot.expand.hidden = true;
   slot.meta.textContent = ''; slot.card.className = 'rwkv-prev empty';
 }
 function resetLabGrid(n) {
@@ -2704,6 +2743,13 @@ function resetLabGrid(n) {
     }
   }
 }
+function extractSvg(code) {
+  const start = /<svg\b[^>]*>/i.exec(code);
+  if (!start) return '';
+  const from = code.slice(start.index);
+  const end = /<\/svg\s*>/i.exec(from);
+  return from.slice(0, end ? end.index + end[0].length : from.length).trim();
+}
 function extractLabHtml(text, prompt) {
   if (!text) return '';
   const stream = prompt + text;
@@ -2716,22 +2762,22 @@ function extractLabHtml(text, prompt) {
   else if (!promptClosed) return '';
   else visible = text.replace(/^>\s*/, '');
   const svgFence = /```svg[^\S\r\n]*\r?\n/i.exec(visible);
-  if (svgFence) {
-    const code = visible.slice(svgFence.index + svgFence[0].length).split('```')[0];
-    const start = /<svg\b[^>]*>/i.exec(code);
-    if (!start) return '';
-    const after = code.slice(start.index + start[0].length);
-    const end = /<\/svg\s*>/i.exec(after);
-    const stop = end ? start.index + start[0].length + end.index + end[0].length : code.length;
-    return code.slice(start.index, stop).trim();
-  }
+  if (svgFence) return extractSvg(visible.slice(svgFence.index + svgFence[0].length));
   const vis = visible.toLowerCase();
+  // HTML document: render as soon as <!doctype html>/<html> appears so styles load while <body> streams in.
   let start = vis.indexOf('<!doctype html');
   if (start < 0) start = vis.indexOf('<html');
-  if (start < 0) return '';
-  if (vis.indexOf('<body', start) < 0) return '';
-  const end = vis.indexOf('</html>', start);
-  return visible.slice(start, end >= 0 ? end + 7 : visible.length).trim();
+  if (start >= 0) {
+    const end = vis.indexOf('</html>', start);
+    return visible.slice(start, end >= 0 ? end + 7 : visible.length).trim();
+  }
+  // Bare <svg> (also inside a ```html fence or without fences).
+  const svgStart = /<svg\b[^>]*>/i.exec(visible);
+  if (svgStart) return extractSvg(visible.slice(svgStart.index));
+  // HTML fragment that starts at <body> without doctype/html.
+  const body = vis.indexOf('<body');
+  if (body >= 0) return '<!doctype html><html><head><meta charset="utf-8"></head>' + visible.slice(body);
+  return '';
 }
 function wrapLabPage(page) {
   if (!/^\s*<svg\b/i.test(page)) return page;
@@ -2750,13 +2796,55 @@ function renderLabDirty(force) {
     if (slot.raw.textContent !== slot.text) slot.raw.textContent = slot.text;
     if (!force) slot.raw.scrollTop = slot.raw.scrollHeight;
     const page = extractLabHtml(slot.text, labState.prompt);
-    if (page && page !== slot.lastPage && (force || slot.finished || now - slot.lastFrameAt >= 500)) {
+    if (!page) continue;
+    const isSvg = /^\s*<svg\b/i.test(page);
+    const bodyReady = isSvg || /<body[\s>]/i.test(page);
+    const readyChanged = bodyReady && !slot.bodyReady;
+    slot.bodyReady = bodyReady;
+    if (slot.frame.hidden) slot.frame.hidden = false;
+    slot.card.classList.add('has-page');
+    if (bodyReady) {
+      slot.loading.hidden = true;
+    } else {
+      slot.loading.hidden = false;
+      const msg = slot.finished
+        ? T('生成结束：未出现 <body>，请看下方原文', 'Finished without <body>; see raw output below')
+        : T('正在生成页面（等待 <body>）…', 'Generating page (waiting for <body>)…');
+      if (slot.loading.textContent !== msg) slot.loading.textContent = msg;
+    }
+    slot.zoom.hidden = !bodyReady;
+    slot.expand.hidden = !bodyReady;
+    if (page !== slot.lastPage && (force || slot.finished || readyChanged || now - slot.lastFrameAt >= 500)) {
       slot.lastPage = page; slot.lastFrameAt = now;
-      slot.iframe.srcdoc = wrapLabPage(page);
-      slot.frame.hidden = false;
-      slot.card.classList.add('has-page');
+      const doc = wrapLabPage(page);
+      slot.iframe.srcdoc = doc;
+      if (labState.expanded === slot.index) {
+        const frame = $('#labModalFrame'); if (frame) frame.srcdoc = doc;
+        updateLabModalMeta(slot);
+      }
     }
   }
+}
+function updateLabModalMeta(slot) {
+  const meta = $('#labModalMeta'); if (!meta) return;
+  meta.textContent = `${slot.tokens} tokens · ${slot.bytes.toLocaleString('en-US')} B · ${T('可交互预览', 'interactive preview')}`;
+}
+function openLabPreview(i) {
+  const slot = labState.slots[i]; if (!slot || !slot.lastPage || !slot.bodyReady) return;
+  const modal = $('#labModal'), frame = $('#labModalFrame'); if (!modal || !frame) return;
+  const title = `${T('预览', 'Preview')} #${i + 1}`;
+  $('#labModalTitle').textContent = title;
+  frame.title = title;
+  updateLabModalMeta(slot);
+  frame.srcdoc = wrapLabPage(slot.lastPage);
+  modal.hidden = false;
+  labState.expanded = i;
+}
+function closeLabPreview() {
+  const modal = $('#labModal'), frame = $('#labModalFrame');
+  if (modal) modal.hidden = true;
+  if (frame) frame.srcdoc = '';
+  labState.expanded = -1;
 }
 function setLabStat(sel, text) { const el = $(sel); if (el) el.textContent = text; }
 function updateLabStats(ev) {
@@ -2871,6 +2959,7 @@ async function startLab() {
   };
   $('#labBatch').value = String(batch); $('#labMax').value = String(maxTokens);
   labState.prompt = prompt; labState.batch = batch;
+  closeLabPreview();
   resetLabGrid(batch);
   setLabStat('#labTps', '–'); setLabStat('#labConc', `${batch} / ${batch}`); setLabStat('#labTokens', '0');
   setLabStat('#labElapsed', '–'); setLabStat('#labStep', '–'); setLabStat('#labPromptTok', '–');
@@ -3051,6 +3140,7 @@ $('#loadModalCancel').onclick = closeLoadDialog;
 $('#loadModalReset').onclick = () => { if (pendingLoad) fillLoadFields(modelLoadDefaults(pendingLoad)); };
 $('#loadModal').addEventListener('click', e => { if (e.target === $('#loadModal')) closeLoadDialog(); });
 document.addEventListener('keydown', e => {
+  if (!$('#labModal').hidden && e.key === 'Escape') { e.preventDefault(); closeLabPreview(); return; }
   if ($('#loadModal').hidden) return;
   if (e.key === 'Escape') { e.preventDefault(); closeLoadDialog(); }
   else if (e.key === 'Enter' && !e.isComposing && e.target.matches('input, select')) { e.preventDefault(); confirmLoadDialog(); }
@@ -3073,6 +3163,8 @@ $('#labStop').onclick = stopLab;
 $('#labGoModels').onclick = () => go('models');
 $('#labScale').addEventListener('input', applyLabScaleAll);
 $('#labScale').addEventListener('change', applyLabScaleAll);
+$('#labModalClose').onclick = closeLabPreview;
+$('#labModal').addEventListener('click', e => { if (e.target === $('#labModal')) closeLabPreview(); });
 $('#libSearch').addEventListener('input', e => { state.libQuery = e.target.value; renderLibrary(); });
 $('#modelSearch').addEventListener('input', e => { state.modelQuery = e.target.value; renderModels(); });
 $('#libRefresh').onclick = refresh;
