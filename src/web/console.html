@@ -952,6 +952,7 @@ a { color: inherit; text-decoration: none; }
       <div class="field" id="fieldLoadThreads"><label for="loadThreads">CPU 线程 threads（0 自动）</label><input class="input mono" id="loadThreads" type="number" min="0" max="1024" step="1"></div>
     </div>
     <p class="hint" style="margin-top:12px" id="loadModalHint">留空表示沿用服务端当前默认值；ctx 越大 KV 占用越高，显存不足时可降低 ctx 或改用 q8/q4。</p>
+    <p class="hint" id="loadModalBusy" hidden style="margin-top:8px;color:var(--accent-text)">正在加载模型…首次编译 CUDA 内核可能需要 1–2 分钟，请稍候。</p>
     <div class="modal-actions">
       <button class="btn ghost reset" id="loadModalReset" type="button">恢复默认</button>
       <button class="btn" id="loadModalCancel" type="button">取消</button>
@@ -1003,6 +1004,7 @@ const EN = {
   '（此模型未检测到 MTP/DFlash 头，MTP 不可用）': ' (no MTP/DFlash head found for this model; MTP unavailable)',
   '卸载': 'Unload', '未发现已下载模型': 'No downloaded models', '选择已下载模型…': 'Choose a downloaded model…',
   '读取模型信息失败：': 'Cannot inspect model: ',
+  '正在加载模型…首次编译 CUDA 内核可能需要 1–2 分钟，请稍候。': 'Loading model… the first CUDA kernel compile may take 1–2 minutes, please wait.',
   '复制': 'Copy', '重新生成': 'Regenerate', '系统提示词（可选）': 'System prompt (optional)', '填入系统提示': 'Fill system prompt',
   '连接中…': 'Connecting…', '刷新': 'Refresh', '运行中': 'Running', '空闲': 'Idle', '未连接': 'Disconnected',
   '未加载模型': 'No model loaded', '在「模型管理」中选择一个 GGUF 模型': 'Pick a GGUF model in Models',
@@ -1851,6 +1853,7 @@ async function deleteModel(id) {
   } catch (e) { toast(T('删除失败：', 'Delete failed: ') + e.message, true); }
 }
 let pendingLoad = null;
+let loadModalBusy = false;
 function loadOpMap() {
   try { const v = JSON.parse(localStorage.getItem(LOAD_OPTS_STORE) || '{}'); return v && typeof v === 'object' ? v : {}; }
   catch { return {}; }
@@ -1889,8 +1892,17 @@ function fillLoadFields(opts) {
   $('#loadCacheRam').value = opts.cache_ram ?? '';
   $('#loadThreads').value = opts.threads ?? '';
 }
+function setLoadModalBusy(busy) {
+  loadModalBusy = busy;
+  for (const id of ['#loadModalOk', '#loadModalCancel', '#loadModalReset', '#loadCtx', '#loadKv', '#loadMtp', '#loadVramMargin', '#loadCacheRam', '#loadThreads']) {
+    const el = $(id); if (el) el.disabled = busy;
+  }
+  $('#loadModalBusy').hidden = !busy;
+  $('#loadModalOk').textContent = busy ? T('加载中…', 'Loading…') : T('加载', 'Load');
+}
 function openLoadDialog(target) {
   if (state.busy) return;
+  setLoadModalBusy(false);
   pendingLoad = target;
   const key = target.path || target.id;
   const c = loadCaps(target);
@@ -1915,7 +1927,11 @@ function openLoadDialog(target) {
   $('#loadModal').hidden = false;
   setTimeout(() => $('#loadCtx').focus(), 30);
 }
-function closeLoadDialog() { $('#loadModal').hidden = true; pendingLoad = null; }
+function closeLoadDialog() {
+  if (loadModalBusy) return;
+  $('#loadModal').hidden = true;
+  pendingLoad = null;
+}
 function readLoadOptions() {
   const num = (id, label, lo, hi) => {
     const raw = $(id).value.trim();
@@ -1954,26 +1970,33 @@ function readLoadOptions() {
   return opts;
 }
 async function performLoad(target, options) {
-  if (state.busy) return;
+  if (state.busy) return false;
   state.busy = true; setPill(T('加载中…', 'Loading…'), '');
+  let ok = false;
   try {
     const body = target.path ? { path: target.path, options } : { model: target.id, options };
     await api('/api/load', body);
     toast(target.path ? T('模型已加载', 'Model loaded') : T('模型已加载：', 'Model loaded: ') + target.id);
-    await refresh();
-  } catch (e) { toast(T('加载失败：', 'Load failed: ') + e.message, true); setPill(T('未连接', 'Disconnected'), 'bad'); }
-  finally { state.busy = false; }
+    ok = true;
+  } catch (e) {
+    toast(T('加载失败：', 'Load failed: ') + e.message, true);
+    setPill(T('未连接', 'Disconnected'), 'bad');
+  } finally { state.busy = false; }
+  if (ok) await refresh();
+  return ok;
 }
-function confirmLoadDialog() {
-  if (!pendingLoad) return;
+async function confirmLoadDialog() {
+  if (loadModalBusy || !pendingLoad) return;
   const opts = readLoadOptions();
   if (!opts) return;
   const target = pendingLoad;
   const map = loadOpMap();
   map[target.path || target.id] = opts;
   try { localStorage.setItem(LOAD_OPTS_STORE, JSON.stringify(map)); } catch {}
-  closeLoadDialog();
-  performLoad(target, opts);
+  setLoadModalBusy(true);
+  const ok = await performLoad(target, opts);
+  setLoadModalBusy(false);
+  if (ok) closeLoadDialog();
 }
 function loadModel(id) {
   const m = (state.md?.models || []).find(x => x.id === id) || { id };
