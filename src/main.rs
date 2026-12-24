@@ -2849,8 +2849,28 @@ fn verbose_is_known_before_loading_a_model() {
     assert!(!verbose_requested(&cli_command().try_get_matches_from(["ai00-engine", "serve"]).unwrap()));
 }
 
+/// `serve` with no `--preset`, `--router` or help/version flag reads a default preset when one exists:
+/// `AI00_ENGINE_PRESET`, else `./serve.preset.toml`, else `<data dir>/serve.preset.toml`. Explicit command-line
+/// flags still override the preset.
+fn add_default_preset(args: &mut Vec<std::ffi::OsString>) {
+    use std::ffi::OsString;
+    if args.get(1).and_then(|a| a.to_str()) != Some("serve") { return; }
+    if args.iter().skip(2).any(|a| {
+        let s = a.to_string_lossy();
+        matches!(s.as_ref(), "-h" | "--help" | "-V" | "--version")
+            || s == "--preset" || s.starts_with("--preset=")
+            || s == "--router" || s.starts_with("--router=")
+    }) { return; }
+    let cwd = std::env::current_dir().ok().map(|d| d.join("serve.preset.toml"));
+    let data = models_dir_default().with_file_name("serve.preset.toml");
+    let Some(path) = std::env::var_os("AI00_ENGINE_PRESET").map(PathBuf::from).into_iter().chain(cwd).chain(Some(data)).find(|p| p.is_file()) else { return };
+    args.splice(2..2, [OsString::from("--preset"), path.into_os_string()]);
+}
+
 fn start() -> anyhow::Result<()> {
-    let (args, router) = expand_router(std::env::args_os().collect())?;
+    let mut argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    add_default_preset(&mut argv);
+    let (args, router) = expand_router(argv)?;
     if let Some(r) = router { let _ = ROUTER.set(r); }
     let m = cli_command().get_matches_from(expand_preset(args)?);
     // Own decoders bypass Engine::runner. Enable diagnostics before the loader and worker threads start.

@@ -1,0 +1,12 @@
+# Ai00-X Engine 默认启动参数（serve 预设）
+# 用法：
+#   ai00-engine serve --preset serve.preset.toml
+#   或直接 `ai00-engine serve`（本文件位于工作目录，或复制到 %LOCALAPPDATA%\ai00_engine\serve.preset.toml 自动生效）
+#   或双击 start-serve.cmd
+# 命令行显式参数优先，例如 `--mtp 0` 可临时关闭 MTP，`--model <path>` 可指定启动模型。
+gpu = true
+mtp = 1
+spec-type = "ngram-simple,ngram-mod,ngram-cache"
+ctx = 262144
+kv = "q8"
+addr = "127.0.0.1:8080"

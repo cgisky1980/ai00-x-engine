@@ -324,6 +324,15 @@ a { color: inherit; text-decoration: none; }
 .toast .item { padding: 10px 14px; border-radius: 12px; border: 1px solid var(--accent-line); background: var(--surface-3); color: var(--ink); font-size: 12.5px; box-shadow: var(--shadow); animation: toastIn .22s ease both; max-width: 360px; }
 .toast .item.bad { border-color: color-mix(in srgb, var(--danger) 45%, transparent); color: var(--danger); }
 @keyframes toastIn { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+.modal-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 24px; background: color-mix(in srgb, var(--bg) 72%, transparent); backdrop-filter: blur(6px); }
+.modal { width: min(580px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); padding: 22px; }
+.modal h3 { margin: 0 0 4px; font-size: 16px; font-weight: 620; letter-spacing: -.015em; }
+.modal .modal-sub { margin: 0 0 16px; color: var(--muted); font-size: 12px; word-break: break-all; }
+.modal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+.modal-grid .field label { font-size: 11.5px; color: var(--muted); }
+.modal-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.modal-actions .reset { margin-right: auto; }
+@media (max-width: 640px) { .modal-grid { grid-template-columns: 1fr; } }
 .spin { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .empty-line { color: var(--muted); font-size: 12px; padding: 10px 2px; }
@@ -918,6 +927,35 @@ a { color: inherit; text-decoration: none; }
     </div>
   </main>
 </div>
+<div class="modal-backdrop" id="loadModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="loadModalTitle">
+    <h3 id="loadModalTitle">加载模型参数</h3>
+    <p class="modal-sub" id="loadModalModel"></p>
+    <div class="modal-grid">
+      <div class="field"><label for="loadCtx">上下文 ctx（tokens）</label><input class="input mono" id="loadCtx" type="number" min="256" max="1048576" step="256" placeholder="例如 32768"></div>
+      <div class="field"><label for="loadKv">KV 缓存格式</label><select class="select mono" id="loadKv">
+        <option value="">保持默认</option>
+        <option value="f16">f16</option>
+        <option value="q8">q8</option>
+        <option value="q4">q4</option>
+        <option value="q2">q2</option>
+        <option value="turbo4">turbo4</option>
+        <option value="turbo3">turbo3</option>
+        <option value="turbo2">turbo2</option>
+      </select></div>
+      <div class="field"><label for="loadMtp">MTP 草稿数（0 关闭）</label><input class="input mono" id="loadMtp" type="number" min="0" max="8" step="1"></div>
+      <div class="field"><label for="loadVramMargin">显存余量 vram_margin（MB）</label><input class="input mono" id="loadVramMargin" type="number" min="0" max="1048576" step="64" placeholder="自动"></div>
+      <div class="field"><label for="loadCacheRam">缓存内存 cache_ram（MB）</label><input class="input mono" id="loadCacheRam" type="number" min="0" max="1048576" step="256"></div>
+      <div class="field"><label for="loadThreads">CPU 线程 threads（0 自动）</label><input class="input mono" id="loadThreads" type="number" min="0" max="1024" step="1"></div>
+    </div>
+    <p class="hint" style="margin-top:12px" id="loadModalHint">留空表示沿用服务端当前默认值；ctx 越大 KV 占用越高，显存不足时可降低 ctx 或改用 q8/q4。</p>
+    <div class="modal-actions">
+      <button class="btn ghost reset" id="loadModalReset" type="button">恢复默认</button>
+      <button class="btn" id="loadModalCancel" type="button">取消</button>
+      <button class="btn primary" id="loadModalOk" type="button">加载</button>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -928,6 +966,7 @@ const THEME_STORE = 'ai00-console-theme';
 const LANG_STORE = 'ai00-console-lang';
 const THINK_STORE = 'ai00-console-think';
 const STREAM_STORE = 'ai00-console-stream';
+const LOAD_OPTS_STORE = 'ai00-console-load-opts';
 let lang = localStorage.getItem(LANG_STORE) === 'en' ? 'en' : 'zh';
 const T = (zh, en) => (lang === 'en' ? en : zh);
 const PAGE_META = {
@@ -952,6 +991,11 @@ const EN = {
   '语音合成 TTS': 'Text to Speech', 'RWKV 实验室': 'RWKV Lab', '说明文档': 'Documentation', '系统与连接': 'System & Connection',
   '切换外观': 'Toggle theme', '浅色模式': 'Light mode', '深色模式': 'Dark mode',
   '思考': 'Think', '流式': 'Stream', '清空': 'Clear', '发送': 'Send', '停止': 'Stop', '生成中': 'Generating',
+  '加载模型参数': 'Load model options', '上下文 ctx（tokens）': 'Context ctx (tokens)', 'KV 缓存格式': 'KV cache format',
+  'MTP 草稿数（0 关闭）': 'MTP drafts (0 = off)', '显存余量 vram_margin（MB）': 'VRAM margin vram_margin (MB)',
+  '缓存内存 cache_ram（MB）': 'Cache RAM cache_ram (MB)', 'CPU 线程 threads（0 自动）': 'CPU threads threads (0 = auto)',
+  '保持默认': 'Server default', '恢复默认': 'Reset', '加载': 'Load', '取消': 'Cancel',
+  '留空表示沿用服务端当前默认值；ctx 越大 KV 占用越高，显存不足时可降低 ctx 或改用 q8/q4。': 'Leave a field empty to keep the server default; larger ctx uses more KV memory — lower ctx or use q8/q4 when VRAM is tight.',
   '复制': 'Copy', '重新生成': 'Regenerate', '系统提示词（可选）': 'System prompt (optional)', '填入系统提示': 'Fill system prompt',
   '连接中…': 'Connecting…', '刷新': 'Refresh', '运行中': 'Running', '空闲': 'Idle', '未连接': 'Disconnected',
   '未加载模型': 'No model loaded', '在「模型管理」中选择一个 GGUF 模型': 'Pick a GGUF model in Models',
@@ -1017,6 +1061,7 @@ const EN_ATTR = {
   '输入测试提示词，Enter 发送，Shift+Enter 换行…': 'Type a test prompt; Enter to send, Shift+Enter for a new line…',
   '模型的思考强度（reasoning_effort）': 'Model reasoning effort (reasoning_effort)',
   '流式输出（SSE）': 'Streaming output (SSE)',
+  '自动': 'auto', '例如 32768': 'e.g. 32768',
   'C:\\models\\rwkv7.gguf': 'C:\\models\\rwkv7.gguf',
   'unsloth/Qwen4-35B-A3B-GGUF': 'unsloth/Qwen4-35B-A3B-GGUF',
   '名称 / 描述 / 方言': 'name / description / dialect',
@@ -1798,21 +1843,92 @@ async function deleteModel(id) {
     await refresh();
   } catch (e) { toast(T('删除失败：', 'Delete failed: ') + e.message, true); }
 }
-async function loadModel(id) {
+let pendingLoad = null;
+function loadOpMap() {
+  try { const v = JSON.parse(localStorage.getItem(LOAD_OPTS_STORE) || '{}'); return v && typeof v === 'object' ? v : {}; }
+  catch { return {}; }
+}
+function serverLoadDefaults() {
+  const o = state.md?.options || {};
+  return {
+    ctx: o.ctx ?? '', kv: o.kv ?? '', mtp: o.mtp ?? '', vram_margin: o.vram_margin ?? '',
+    cache_ram: o.cache_ram ?? '', threads: o.threads ?? '',
+  };
+}
+function fillLoadFields(opts) {
+  $('#loadCtx').value = opts.ctx ?? '';
+  const kv = $('#loadKv'), want = opts.kv == null ? '' : String(opts.kv);
+  kv.value = want;
+  if (kv.value !== want) kv.value = '';
+  $('#loadMtp').value = opts.mtp ?? '';
+  $('#loadVramMargin').value = opts.vram_margin ?? '';
+  $('#loadCacheRam').value = opts.cache_ram ?? '';
+  $('#loadThreads').value = opts.threads ?? '';
+}
+function openLoadDialog(target) {
+  if (state.busy) return;
+  pendingLoad = target;
+  const key = target.path || target.id;
+  $('#loadModalTitle').textContent = T('加载模型参数', 'Load model options');
+  $('#loadModalModel').textContent = key;
+  fillLoadFields({ ...serverLoadDefaults(), ...(loadOpMap()[key] || {}) });
+  $('#loadModal').hidden = false;
+  setTimeout(() => $('#loadCtx').focus(), 30);
+}
+function closeLoadDialog() { $('#loadModal').hidden = true; pendingLoad = null; }
+function readLoadOptions() {
+  const num = (id, label, lo, hi) => {
+    const raw = $(id).value.trim();
+    if (raw === '') return undefined;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < lo || n > hi) {
+      toast(T(`${label} 需为 ${lo}–${hi} 的整数`, `${label} must be a whole number from ${lo} to ${hi}`), true);
+      $(id).focus();
+      return null;
+    }
+    return n;
+  };
+  const opts = {};
+  const ctx = num('#loadCtx', 'ctx', 256, 1048576); if (ctx === null) return null;
+  if (ctx !== undefined) opts.ctx = ctx;
+  const kv = $('#loadKv').value; if (kv) opts.kv = kv;
+  const mtp = num('#loadMtp', 'MTP', 0, 8); if (mtp === null) return null;
+  if (mtp !== undefined) opts.mtp = mtp;
+  const vm = num('#loadVramMargin', 'vram_margin', 0, 1048576); if (vm === null) return null;
+  if (vm !== undefined) opts.vram_margin = vm;
+  const cr = num('#loadCacheRam', 'cache_ram', 0, 1048576); if (cr === null) return null;
+  if (cr !== undefined) opts.cache_ram = cr;
+  const th = num('#loadThreads', 'threads', 0, 1024); if (th === null) return null;
+  if (th !== undefined) opts.threads = th;
+  return opts;
+}
+async function performLoad(target, options) {
   if (state.busy) return;
   state.busy = true; setPill(T('加载中…', 'Loading…'), '');
-  try { await api('/api/load', { model: id, options: {} }); toast(T('模型已加载：', 'Model loaded: ') + id); await refresh(); }
-  catch (e) { toast(T('加载失败：', 'Load failed: ') + e.message, true); setPill(T('未连接', 'Disconnected'), 'bad'); }
+  try {
+    const body = target.path ? { path: target.path, options } : { model: target.id, options };
+    await api('/api/load', body);
+    toast(target.path ? T('模型已加载', 'Model loaded') : T('模型已加载：', 'Model loaded: ') + target.id);
+    await refresh();
+  } catch (e) { toast(T('加载失败：', 'Load failed: ') + e.message, true); setPill(T('未连接', 'Disconnected'), 'bad'); }
   finally { state.busy = false; }
 }
-async function loadPath() {
+function confirmLoadDialog() {
+  if (!pendingLoad) return;
+  const opts = readLoadOptions();
+  if (!opts) return;
+  const target = pendingLoad;
+  const map = loadOpMap();
+  map[target.path || target.id] = opts;
+  try { localStorage.setItem(LOAD_OPTS_STORE, JSON.stringify(map)); } catch {}
+  closeLoadDialog();
+  performLoad(target, opts);
+}
+function loadModel(id) { openLoadDialog({ id }); }
+function loadPath() {
   const path = $('#modelPathInput').value.trim();
   if (!path) { toast(T('请输入 GGUF 文件完整路径', 'Enter the full GGUF file path'), true); return; }
-  if (state.busy) return;
-  state.busy = true; setPill(T('加载中…', 'Loading…'), '');
-  try { await api('/api/load', { path, options: {} }); toast(T('模型已加载', 'Model loaded')); await refresh(); }
-  catch (e) { toast(T('加载失败：', 'Load failed: ') + e.message, true); }
-  finally { state.busy = false; }
+  openLoadDialog({ path });
 }
 async function unloadModel() {
   if (!state.eng?.loaded || state.busy) return;
@@ -2433,6 +2549,15 @@ $('#ovChatBtn').onclick = () => go('playground');
 $('#ovUnloadBtn').onclick = unloadModel;
 $('#modelsRefresh').onclick = refresh;
 $('#loadPathBtn').onclick = loadPath;
+$('#loadModalOk').onclick = confirmLoadDialog;
+$('#loadModalCancel').onclick = closeLoadDialog;
+$('#loadModalReset').onclick = () => { if (pendingLoad) fillLoadFields(serverLoadDefaults()); };
+$('#loadModal').addEventListener('click', e => { if (e.target === $('#loadModal')) closeLoadDialog(); });
+document.addEventListener('keydown', e => {
+  if ($('#loadModal').hidden) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeLoadDialog(); }
+  else if (e.key === 'Enter' && !e.isComposing && e.target.matches('input, select')) { e.preventDefault(); confirmLoadDialog(); }
+});
 $('#chatSend').onclick = () => { if (state.busy) { if (chatAbort) chatAbort.abort(); return; } sendChat(); };
 $('#chatClear').onclick = () => { if (state.busy) return; state.messages = []; renderChat(); };
 $('#chatFillSystem').onclick = () => { const t = $('#chatSystem'); if (!t.value.trim()) t.value = 'You are a helpful assistant.'; t.closest('details').open = true; t.focus(); };
