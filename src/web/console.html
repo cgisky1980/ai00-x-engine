@@ -921,7 +921,7 @@ a { color: inherit; text-decoration: none; }
           <div class="lab-layout">
             <div class="lab-controls">
               <div class="field"><label for="labPreset">官方示例</label><select class="select" id="labPreset"></select></div>
-              <div class="field"><label for="labPrompt">Prompt（原始提示词，建议保留 User / Assistant 与 &lt;think&gt; 后缀）</label><textarea class="textarea mono" id="labPrompt" rows="4" spellcheck="false"></textarea></div>
+              <div class="field"><label for="labPrompt">Prompt（原始续写格式：User: … / Assistant: &lt;think&gt;&lt;/think&gt;）</label><textarea class="textarea mono" id="labPrompt" rows="4" spellcheck="false"></textarea></div>
               <div class="lab-params">
                 <div class="field"><label for="labBatch">并发 N（batch size）</label><input class="input mono" id="labBatch" type="number" min="1" max="15" step="1" value="8"></div>
                 <div class="field"><label for="labMax">max tokens</label><input class="input mono" id="labMax" type="number" min="16" max="8192" step="16" value="4096"></div>
@@ -1146,7 +1146,7 @@ const EN = {
   '独立 CLI · bench / features / hidden': 'Standalone CLI · bench / features / hidden',
   '语音模型库': 'Voice Models', '模型库 ': 'Library',
   '大并发 HTML 生成': 'Parallel HTML generation', '官方示例': 'Official examples',
-  'Prompt（原始提示词，建议保留 User / Assistant 与 <think> 后缀）': 'Prompt (raw; keep the User / Assistant and <think> suffix)',
+  'Prompt（原始续写格式：User: … / Assistant: <think></think>）': 'Prompt (raw completion format: User: … / Assistant: <think></think>)',
   '并发 N（batch size）': 'Batch size N (concurrency)', '并发生成': 'Generate N pages', '预览缩放': 'Preview scale',
   '聚合吞吐': 'Aggregate throughput', '活跃 / 并发': 'Active / batch', '总 tokens': 'Total tokens', '用时': 'Elapsed',
   '一条指令同时生成 N 路独立网页：提示词只预填充一次，N 路解码共享同一次批量前向，实时渲染每个页面预览与原始输出。': 'One prompt generates N independent pages: the prompt is prefilled once, all N streams share each batched forward, and every page preview streams live alongside its raw output.',
@@ -2624,8 +2624,8 @@ function autosize(el) { el.style.height = 'auto'; el.style.height = Math.min(150
 const LAB_PRESETS = [
   ['复古街机 RPG 开始界面', 'Retro arcade RPG start screen', 'retro arcade RPG start screen'],
   ['奇幻 RPG 角色面板', 'Character sheet for a high fantasy RPG', 'character sheet for a high fantasy RPG'],
-  ['SVG：骑自行车的鹈鹕', 'SVG: pelican riding a bicycle', 'User: Generate an SVG of a pelican riding a bicycle\n\nAssistant: <think></think'],
-  ['SVG：Windows 11 桌面', 'SVG: Windows 11 desktop', 'User: Generate an SVG of Windows 11 desktop\n\nAssistant: <think></think'],
+  ['SVG：骑自行车的鹈鹕', 'SVG: pelican riding a bicycle', 'User: Generate an SVG of a pelican riding a bicycle\n\nAssistant: <think></think>'],
+  ['SVG：Windows 11 桌面', 'SVG: Windows 11 desktop', 'User: Generate an SVG of Windows 11 desktop\n\nAssistant: <think></think>'],
   ['温馨咖啡馆菜单（动态蒸汽）', 'Cozy cafe menu with animated steam', 'cozy cafe menu with animated steam and pastries'],
   ['动态水族馆（鱼群与珊瑚）', 'Animated aquarium with fish and coral', 'animated aquarium with colorful fish and coral'],
   ['绘本：飞龙掠过城堡', 'Storybook dragon over a castle', 'storybook scene with a dragon flying over a castle'],
@@ -2637,7 +2637,8 @@ const LAB_PRESETS = [
   ['精品酒店主页', 'Fancy hotel homepage', 'a fancy hotel homepage'],
 ];
 function labPromptForChoice(choice) {
-  return /User:/.test(choice) ? choice : `User: Write HTML: ${choice}\n\nAssistant: <think></think`;
+  const p = /User:/.test(choice) ? choice : `User: Write HTML: ${choice}\n\nAssistant: <think></think>`;
+  return p.replace(/<think>\s*<\/think$/i, '<think></think>');
 }
 function renderLabPresets() {
   const sel = $('#labPreset'); if (!sel) return;
@@ -2708,10 +2709,12 @@ function extractLabHtml(text, prompt) {
   const stream = prompt + text;
   const lower = stream.toLowerCase();
   const marker = lower.lastIndexOf('</think>');
+  const p = prompt.trimEnd().toLowerCase();
+  const promptClosed = p.endsWith('</think>') || p.endsWith('</think');
   let visible;
   if (marker >= 0) visible = stream.slice(marker + 8);
-  else if (lower.includes('<think>')) return '';
-  else visible = text;
+  else if (!promptClosed) return '';
+  else visible = text.replace(/^>\s*/, '');
   const svgFence = /```svg[^\S\r\n]*\r?\n/i.exec(visible);
   if (svgFence) {
     const code = visible.slice(svgFence.index + svgFence[0].length).split('```')[0];
@@ -2848,8 +2851,13 @@ function withBatch(batch) {
 async function startLab() {
   if (labState.running) return;
   if (!(state.rwkvInfo && state.rwkvInfo.ready)) { toast(T('请先加载 RWKV-7 模型', 'Load an RWKV-7 model first'), true); return; }
-  const prompt = $('#labPrompt').value.trim();
+  let prompt = $('#labPrompt').value.trim();
   if (!prompt) { toast(T('请填写 Prompt', 'Enter a prompt'), true); return; }
+  // 官方 few-shot 示例常把快思考后缀写作 `<think></think`（缺 `>`，模型会先吐 `>` 补齐）；这里补全成规范闭合标签。
+  if (/<think>\s*<\/think$/i.test(prompt)) {
+    prompt += '>';
+    $('#labPrompt').value = prompt;
+  }
   const val = (sel, def) => { const el = $(sel); const raw = el ? el.value.trim() : ''; const n = Number(raw); return raw !== '' && Number.isFinite(n) ? n : def; };
   const maxSlots = Math.min(LAB_MAX, Math.max(1, Number(state.rwkvInfo.slots) || LAB_MAX));
   const batch = Math.max(1, Math.min(maxSlots, Math.floor(val('#labBatch', 8))));
