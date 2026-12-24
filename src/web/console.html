@@ -337,6 +337,8 @@ a { color: inherit; text-decoration: none; }
 .msg-bubble { padding: 11px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.65; }
 .msg.user .msg-bubble { background: var(--accent-soft); border-color: var(--accent-line); color: var(--ink); }
 .msg.error .msg-bubble { border-color: color-mix(in srgb, var(--danger) 40%, transparent); color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, transparent); }
+.msg-imgs { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-bottom: 6px; }
+.msg-imgs img { max-width: 168px; max-height: 168px; border-radius: 10px; border: 1px solid var(--line-strong); object-fit: cover; display: block; background: var(--surface); }
 .msg-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 7px; color: var(--muted); font: 10.5px/1.4 var(--mono); }
 .msg-meta span { padding: 3px 7px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--line); }
 .chat-head .chat-think { width: auto; height: 30px; padding: 0 8px; font-size: 11.5px; }
@@ -382,6 +384,16 @@ a { color: inherit; text-decoration: none; }
 .composer .send { height: 46px; padding: 0 18px; border-radius: 13px; }
 .composer-foot { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 11px; }
 .composer-foot .hint { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-attach { display: flex; flex-wrap: wrap; gap: 8px; }
+.composer-attach[hidden] { display: none !important; }
+.attach-chip { position: relative; width: 56px; height: 56px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line-strong); background: var(--surface-2); flex: none; }
+.attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.attach-chip button { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--bg) 76%, transparent); color: var(--ink); font: 600 12px/1 var(--mono); display: grid; place-items: center; cursor: pointer; }
+.attach-chip button:hover { background: var(--danger); color: var(--bg); }
+.attach-btn { width: 46px; height: 46px; padding: 0; border-radius: 13px; flex: none; }
+.attach-btn svg { width: 19px; height: 19px; }
+.attach-btn.off { opacity: .42; }
+.composer.dragging { outline: 2px dashed var(--accent-line); outline-offset: -6px; }
 .endpoint { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
 .endpoint .ep-main { min-width: 0; }
 .endpoint code { font: 500 12px/1.4 var(--mono); color: var(--ink); }
@@ -810,7 +822,12 @@ a { color: inherit; text-decoration: none; }
               <summary>系统提示词（可选）</summary>
               <textarea class="textarea" id="chatSystem" rows="2" placeholder="You are a helpful assistant." style="margin-top:8px"></textarea>
             </details>
+            <div class="composer-attach" id="chatAttachBar" hidden></div>
             <div class="composer-row">
+              <button class="btn attach-btn" id="chatAttachBtn" type="button" title="上传图片">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+              </button>
+              <input type="file" id="chatFileInput" accept="image/*" multiple hidden>
               <textarea class="textarea" id="chatInput" rows="1" placeholder="输入测试提示词，Enter 发送，Shift+Enter 换行…"></textarea>
               <button class="btn primary send" id="chatSend" type="button">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
@@ -818,7 +835,7 @@ a { color: inherit; text-decoration: none; }
               </button>
             </div>
             <div class="composer-foot">
-              <span class="hint" data-en-html="Calls this server's <code>/v1/chat/completions</code> (streaming supported) and shows real latency, decode / prefill throughput, token counts and the model's thinking.">实际调用当前服务的 <code>/v1/chat/completions</code>（支持流式），显示真实延迟、decode / prefill 吞吐、token 数与模型思考过程。</span>
+              <span class="hint" data-en-html="Calls this server's <code>/v1/chat/completions</code> (streaming supported), shows real latency, decode / prefill throughput and thinking; supports image upload and pasting a screenshot (Ctrl+V) on vision models (e.g. Qwen4 + mmproj).">实际调用当前服务的 <code>/v1/chat/completions</code>（支持流式），显示真实延迟、decode / prefill 吞吐与思考过程；视觉模型（如 Qwen4 + mmproj）支持上传图片或直接粘贴截图（Ctrl+V）。</span>
               <button class="btn small ghost" id="chatFillSystem" type="button" style="height:24px">填入系统提示</button>
             </div>
           </div>
@@ -1114,7 +1131,7 @@ const state = {
   eng: null, md: null, stats: null, library: null, page: 'overview', mtab: 'library', busy: false, loaded: '', messages: [],
   libProvider: '全部', libQuery: '', modelQuery: '', audioLib: null, audioStatus: null, voices: null, voicesMeta: null, voiceQuery: '',
   doc: 'readme', docCache: {}, asrRecording: false, asrRecorder: null, asrChunks: [],
-  rwkvInfo: null,
+  rwkvInfo: null, chatImages: [],
 };
 
 /* ── i18n: small dictionary for static / generated DOM text, plus explicit T(zh, en) in scripts ── */
@@ -2397,6 +2414,7 @@ function renderPlaygroundHeader() {
   }
   const ub = $('#chatUnloadBtn');
   if (ub) ub.disabled = state.busy || !state.loaded;
+  updateChatAttachState();
 }
 function renderThinkOptions() {
   const sel = $('#chatThink'); if (!sel) return;
@@ -2510,6 +2528,101 @@ function syncChatPreview(body, content, streaming) {
   zoom.onclick = open;
   expand.onclick = open;
 }
+/* Image attachments in Playground: upload, drag-drop and pasted screenshots (data URLs for vision models). */
+const MAX_CHAT_IMAGES = 4;
+function chatImageCap() {
+  const loaded = (state.md?.models || []).find(m => m.loaded);
+  return !!(loaded && loaded.image);
+}
+function chatDataUrlBytes(url) {
+  const i = String(url || '').indexOf(',');
+  return i >= 0 ? Math.round((url.length - i - 1) * 3 / 4) : 0;
+}
+function chatUserContent(text, urls) {
+  const parts = [];
+  if (text) parts.push({ type: 'text', text });
+  for (const url of urls || []) parts.push({ type: 'image_url', image_url: { url } });
+  return parts;
+}
+function readFileAsDataUrl(file) {
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(String(fr.result || ''));
+    fr.onerror = () => rej(fr.error || new Error('read failed'));
+    fr.readAsDataURL(file);
+  });
+}
+function loadImgEl(src) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = () => rej(new Error('decode failed'));
+    img.src = src;
+  });
+}
+async function prepareChatImage(file) {
+  const dataUrl0 = await readFileAsDataUrl(file);
+  const img = await loadImgEl(dataUrl0);
+  let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+  let dataUrl = dataUrl0;
+  const maxSide = 1536;
+  if (Math.max(w, h) > maxSide || file.size > 1.8 * 1024 * 1024) {
+    const scale = Math.min(1, maxSide / Math.max(w, h));
+    const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas'); canvas.width = cw; canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(img, 0, 0, cw, ch);
+    dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    w = cw; h = ch;
+  }
+  return { name: file.name || 'image', dataUrl, bytes: chatDataUrlBytes(dataUrl), width: w, height: h };
+}
+async function addChatImages(files) {
+  if (!chatImageCap()) {
+    toast(T('当前模型不支持图像输入：请加载带视觉投影 mmproj 的主引擎模型（如 Qwen4 + mmproj）', 'The loaded model does not accept images: load a main-engine vision model with mmproj (e.g. Qwen4 + mmproj)'), true);
+    return;
+  }
+  const list = Array.from(files || []).filter(f => f && f.type && f.type.startsWith('image/'));
+  if (!list.length) return;
+  const room = MAX_CHAT_IMAGES - state.chatImages.length;
+  if (room <= 0) { toast(T(`最多附加 ${MAX_CHAT_IMAGES} 张图片`, `At most ${MAX_CHAT_IMAGES} images per message`), true); return; }
+  if (list.length > room) toast(T(`最多附加 ${MAX_CHAT_IMAGES} 张图片，已保留前 ${room} 张`, `At most ${MAX_CHAT_IMAGES} images per message; kept the first ${room}`), true);
+  for (const file of list.slice(0, room)) {
+    try { state.chatImages.push(await prepareChatImage(file)); }
+    catch (e) { toast(T('图片读取失败：', 'Cannot read image: ') + e.message, true); }
+  }
+  if (state.chatImages.length > MAX_CHAT_IMAGES) state.chatImages.length = MAX_CHAT_IMAGES;
+  renderChatAttachBar();
+  updateChatAttachState();
+}
+function renderChatAttachBar() {
+  const bar = $('#chatAttachBar'); if (!bar) return;
+  const imgs = state.chatImages || [];
+  bar.hidden = !imgs.length;
+  bar.replaceChildren(...imgs.map((img, i) => {
+    const chip = document.createElement('div'); chip.className = 'attach-chip';
+    const dims = img.width && img.height ? ` · ${img.width}×${img.height}` : '';
+    const kb = img.bytes >= 1024 ? (img.bytes / 1024).toFixed(0) + ' KB' : img.bytes + ' B';
+    chip.title = `${img.name} · ${kb}${dims}`;
+    const el = document.createElement('img'); el.src = img.dataUrl; el.alt = img.name || 'image';
+    const rm = document.createElement('button'); rm.type = 'button'; rm.textContent = '×';
+    rm.title = T('移除图片', 'Remove image'); rm.setAttribute('aria-label', rm.title);
+    rm.onclick = () => { state.chatImages.splice(i, 1); renderChatAttachBar(); updateChatAttachState(); };
+    chip.append(el, rm);
+    return chip;
+  }));
+}
+function updateChatAttachState() {
+  const btn = $('#chatAttachBtn'); if (!btn) return;
+  const cap = chatImageCap();
+  btn.disabled = !cap || state.busy;
+  btn.classList.toggle('off', !cap);
+  btn.title = !cap
+    ? T('当前模型不支持图像输入（需主引擎视觉模型 + mmproj）', 'The loaded model does not accept images (needs a main-engine vision model + mmproj)')
+    : state.busy ? T('生成中…', 'Generating…') : T('上传图片（也可在输入框直接粘贴截图 Ctrl+V）', 'Attach images (or paste a screenshot in the input with Ctrl+V)');
+  btn.setAttribute('aria-label', btn.title);
+}
 function scheduleChatRender() {
   if (chatRenderTimer) return;
   chatRenderTimer = setTimeout(() => { chatRenderTimer = null; renderStreamingChat(); }, 30);
@@ -2564,7 +2677,7 @@ function renderChat() {
     log.innerHTML = `<div class="chat-empty">
       <div class="orb"><svg viewBox="0 0 24 24" fill="none"><defs><mask id="ling-mask-3"><rect width="24" height="24" fill="white"/><circle cx="12" cy="12" r="8.5" fill="black"/></mask></defs><g stroke="currentColor" stroke-width="3.4" stroke-linecap="round" mask="url(#ling-mask-3)"><line x1="3" y1="3" x2="21" y2="21"/><line x1="21" y1="3" x2="3" y2="21"/></g><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.6"/><circle cx="8.5" cy="12" r="1.5" fill="currentColor"/><circle cx="15.5" cy="12" r="1.5" fill="currentColor"/></svg></div>
       <h3>${T('开始测试模型回复', 'Start testing model replies')}</h3>
-      <p>${T('直接请求当前加载模型的 OpenAI 兼容接口，支持流式输出，显示真实延迟、decode / prefill 吞吐、token 数与模型思考过程；回复中的 HTML / SVG 代码块会自动渲染实时预览。', 'Calls the loaded model through the OpenAI-compatible API with streaming, and shows real latency, decode / prefill throughput, token counts and the model\'s thinking; HTML / SVG blocks in replies get a live rendered preview.')}</p>
+      <p>${T('直接请求当前加载模型的 OpenAI 兼容接口，支持流式输出，显示真实延迟、decode / prefill 吞吐、token 数与模型思考过程；视觉模型支持上传图片或直接粘贴截图（Ctrl+V），回复中的 HTML / SVG 代码块会自动渲染实时预览。', 'Calls the loaded model through the OpenAI-compatible API with streaming, and shows real latency, decode / prefill throughput, token counts and the model\'s thinking; vision models accept uploaded images or pasted screenshots (Ctrl+V), and HTML / SVG blocks in replies get a live rendered preview.')}</p>
       <div class="suggestions">
         <button class="suggestion" type="button" data-sug="${T('请用三句话介绍一下长城。', 'Introduce the Great Wall in three sentences.')}">${T('介绍长城', 'About the Great Wall')}</button>
         <button class="suggestion" type="button" data-sug="${T('用 Python 写一个快速排序，并解释思路。', 'Write quicksort in Python and explain the idea.')}">${T('写段代码', 'Write code')}</button>
@@ -2577,7 +2690,9 @@ function renderChat() {
   const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
   log.innerHTML = state.messages.map((m, idx) => {
     if (m.role === 'user') {
-      return `<div class="msg user" data-mi="${idx}"><div class="msg-avatar">${T('你', 'You')}</div><div class="msg-body"><div class="msg-bubble">${esc(m.content)}</div></div></div>`;
+      const imgs = (m.images || []).map(src => `<img src="${esc(src)}" alt="">`).join('');
+      const bubble = m.content ? `<div class="msg-bubble">${esc(m.content)}</div>` : '';
+      return `<div class="msg user" data-mi="${idx}"><div class="msg-avatar">${T('你', 'You')}</div><div class="msg-body">${imgs ? `<div class="msg-imgs">${imgs}</div>` : ''}${bubble}</div></div>`;
     }
     const parts = chatParts(m);
     if (m.pending && !parts.content && !parts.think) {
@@ -2616,7 +2731,8 @@ async function sendChat() {
   if (state.busy) return;
   const input = $('#chatInput');
   const text = input.value.trim();
-  if (!text) return;
+  const pendingImages = state.chatImages.slice();
+  if (!text && !pendingImages.length) return;
   if (!state.eng) { toast(T('引擎未连接', 'Engine not connected'), true); return; }
   const loadedId = (state.md?.models || []).find(m => m.loaded)?.id || (state.loaded ? modelLabel(state.loaded) : '');
   const history = [];
@@ -2624,15 +2740,16 @@ async function sendChat() {
   if (sys) history.push({ role: 'system', content: sys });
   for (const m of state.messages) {
     if (m.pending || m.error) continue;
-    if (m.role === 'user') history.push({ role: 'user', content: m.content });
+    if (m.role === 'user') history.push({ role: 'user', content: (m.images && m.images.length) ? chatUserContent(m.content, m.images) : m.content });
     else { const p = chatParts(m); if (p.content || p.think) history.push({ role: 'assistant', content: p.content }); }
   }
+  const userContent = pendingImages.length ? chatUserContent(text, pendingImages.map(i => i.dataUrl)) : text;
   const streamEl = $('#chatStream'), thinkEl = $('#chatThink');
   const stream = streamEl ? streamEl.checked : true;
   const think = thinkEl ? thinkEl.value : '';
   const body = {
     model: loadedId,
-    messages: [...history, { role: 'user', content: text }],
+    messages: [...history, { role: 'user', content: userContent }],
     max_tokens: Math.max(1, Number($('#chatMax').value) || 128),
     temperature: Math.max(0, Number($('#chatTemp').value) || 0),
     stream,
@@ -2642,10 +2759,14 @@ async function sendChat() {
     body.reasoning_effort = think;
     body.chat_template_kwargs = { enable_thinking: !['off', 'none'].includes(think) };
   }
-  state.messages.push({ role: 'user', content: text });
+  const userMsg = { role: 'user', content: text };
+  if (pendingImages.length) userMsg.images = pendingImages.map(i => i.dataUrl);
+  state.messages.push(userMsg);
   const ai = { role: 'assistant', content: '', think: '', pending: true };
   state.messages.push(ai);
-  input.value = ''; autosize(input); state.busy = true; updateComposer(); renderChat();
+  input.value = ''; autosize(input);
+  state.chatImages = []; renderChatAttachBar();
+  state.busy = true; updateComposer(); renderChat();
   const t0 = performance.now();
   let ttft = null, thinkStart = null, thinkMs = null, finish = null, usage = null, timings = null, aborted = false;
   chatAbort = new AbortController();
@@ -2746,6 +2867,8 @@ function retryLast() {
   state.messages.splice(j, 1);
   $('#chatInput').value = lastUser.content;
   autosize($('#chatInput'));
+  state.chatImages = (lastUser.images || []).map((u, i) => ({ name: `image-${i + 1}`, dataUrl: u, bytes: chatDataUrlBytes(u), width: 0, height: 0 }));
+  renderChatAttachBar(); updateChatAttachState();
   sendChat();
 }
 function updateComposer() {
@@ -2755,6 +2878,7 @@ function updateComposer() {
   btn.innerHTML = state.busy
     ? `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> ${T('停止', 'Stop')}`
     : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg> ${T('发送', 'Send')}`;
+  updateChatAttachState();
 }
 function autosize(el) { el.style.height = 'auto'; el.style.height = Math.min(150, Math.max(46, el.scrollHeight)) + 'px'; }
 /* ── RWKV Lab: one prompt → N live HTML pages, mirroring BlinkDL/RWKV-Gradio-4's HTML grid ── */
@@ -3257,10 +3381,35 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'Enter' && !e.isComposing && e.target.matches('input, select')) { e.preventDefault(); confirmLoadDialog(); }
 });
 $('#chatSend').onclick = () => { if (state.busy) { if (chatAbort) chatAbort.abort(); return; } sendChat(); };
-$('#chatClear').onclick = () => { if (state.busy) return; state.messages = []; renderChat(); };
+$('#chatClear').onclick = () => { if (state.busy) return; state.messages = []; state.chatImages = []; renderChatAttachBar(); updateChatAttachState(); renderChat(); };
 $('#chatFillSystem').onclick = () => { const t = $('#chatSystem'); if (!t.value.trim()) t.value = 'You are a helpful assistant.'; t.closest('details').open = true; t.focus(); };
 $('#chatInput').addEventListener('input', e => autosize(e.target));
 $('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!state.busy) sendChat(); } });
+$('#chatAttachBtn').onclick = () => {
+  if (!chatImageCap()) { toast(T('当前模型不支持图像输入：请加载带视觉投影 mmproj 的主引擎模型（如 Qwen4 + mmproj）', 'The loaded model does not accept images: load a main-engine vision model with mmproj (e.g. Qwen4 + mmproj)'), true); return; }
+  $('#chatFileInput').click();
+};
+$('#chatFileInput').addEventListener('change', e => { const files = Array.from(e.target.files || []); e.target.value = ''; addChatImages(files); });
+document.addEventListener('paste', e => {
+  if (state.page !== 'playground' || !$('#labModal').hidden) return;
+  const items = Array.from((e.clipboardData && e.clipboardData.items) || []);
+  const files = items.filter(it => it.kind === 'file' && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
+  if (!files.length) return;
+  e.preventDefault();
+  addChatImages(files);
+});
+(() => {
+  const comp = document.querySelector('.composer');
+  if (!comp) return;
+  const hasFiles = e => Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes('Files');
+  comp.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); comp.classList.add('dragging'); } });
+  comp.addEventListener('dragleave', () => comp.classList.remove('dragging'));
+  comp.addEventListener('drop', e => {
+    comp.classList.remove('dragging');
+    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter(f => f.type && f.type.startsWith('image/'));
+    if (files.length) { e.preventDefault(); addChatImages(files); }
+  });
+})();
 $('#chatThink').addEventListener('change', e => localStorage.setItem(THINK_STORE, e.target.value));
 (() => { const b = $('#chatStream'); b.checked = localStorage.getItem(STREAM_STORE) !== '0'; b.addEventListener('change', () => localStorage.setItem(STREAM_STORE, b.checked ? '1' : '0')); })();
 $('#rwkvModel').addEventListener('input', renderRwkv);
