@@ -3,6 +3,7 @@
 //! `{"hidden": [...], "tokens": N}`). Mirrors rwkv-rsv's `forward_seq_mean_hidden`: tokenize,
 //! run from a zero state, average the final residual `x` over the prompt tokens.
 
+mod jev;
 use crate::audio::http;
 use crate::gguf::Gguf;
 use crate::rwkv7::Rwkv7Model;
@@ -29,12 +30,29 @@ fn compute(model: &mut Rwkv7Model, tok: &Tokenizer, prompt: &str, max_tokens: us
     Ok((hidden, ids.len()))
 }
 
-fn handle(model: &mut Rwkv7Model, tok: &Tokenizer, stream: &mut TcpStream, debug: bool) -> Result<()> {
+fn handle(model: &mut Rwkv7Model, tok: &Tokenizer, stream: &mut TcpStream, debug: bool, cache: &mut jev::Cache) -> Result<()> {
     let req = http::read_request(stream)?;
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") | ("GET", "/v1/health") => {
-            http::respond_json(stream, "200 OK", &json!({"status": "ok"}))?;
+            http::respond_json(stream, "200 OK", &json!({"status": "ok", "jev_protocol": 1}))?;
             Ok(())
+        }
+        ("POST", "/v1/jev") => {
+            ensure!(req.body.len() <= 2 * 1024 * 1024, "JEV request too large");
+            let mut request: jev::Request = serde_json::from_slice(&req.body)?;
+            let prompt = request.prompt()?;
+            let Some(set) = cache.resolve(&mut request)? else {
+                http::respond_error(stream, "409 Conflict", "reload JEV heads");
+                return Ok(());
+            };
+            let (hidden, tokens) = compute(model, tok, &prompt, 512)?;
+            let mut result = set.infer(&hidden)?;
+            result["generation"] = json!(set.generation);
+            result["text_tokens"] = json!(tokens);
+            if request.include_hidden {
+                result["hidden"] = json!(hidden);
+            }
+            http::respond_json(stream, "200 OK", &result)
         }
         ("POST", "/v1/hidden") => {
             let body: Json = serde_json::from_slice(&req.body).context("parse body")?;
@@ -91,7 +109,12 @@ pub fn run_features(opts: FeaturesOptions) -> Result<()> {
         let value: Json = serde_json::from_str(line).context("parse data line")?;
         let prompt = value.get("text").and_then(Json::as_str).context("data line missing text")?;
         let (hidden, _) = compute(&mut model, &tok, prompt, max_tokens)?;
-        out.push_str(&serde_json::to_string(&json!({"idx": count, "hidden": hidden}))?);
+        let row = if let Some(heads) = value.get("jev_probe_heads") {
+            json!({"idx": count, "jev_protocol": 1, "scores": jev::probe(heads.clone(), &hidden)?})
+        } else {
+            json!({"idx": count, "hidden": hidden})
+        };
+        out.push_str(&serde_json::to_string(&row)?);
         out.push('\n');
         count += 1;
     }
@@ -108,10 +131,11 @@ pub fn run(opts: HiddenOptions) -> Result<()> {
     let listener = TcpListener::bind(&opts.addr).with_context(|| format!("bind {}", opts.addr))?;
     crate::say!("RWKV-7 hidden server ready in {:.1} s, listening on {}", t0.elapsed().as_secs_f64(), listener.local_addr()?);
     let debug = std::env::var_os("STRATA_HIDDEN_DEBUG").is_some();
+    let mut cache = jev::Cache::default();
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
         let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-        if let Err(e) = handle(&mut model, &tok, &mut stream, debug) {
+        if let Err(e) = handle(&mut model, &tok, &mut stream, debug, &mut cache) {
             http::respond_error(&mut stream, "400 Bad Request", &format!("{e:#}"));
         }
     }
