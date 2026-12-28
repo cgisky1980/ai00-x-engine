@@ -181,3 +181,36 @@ pub fn qwen3a_tokens_for_frames(frames: usize) -> usize {
     };
     full * PER_CHUNK + t
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{Backend, Buf};
+
+    #[test]
+    fn vulkan_asr_mel_matches_cpu() -> anyhow::Result<()> {
+        let Ok(vk) = crate::vulkan::Vk::new(0) else { eprintln!("SKIP: no Vulkan device"); return Ok(()); };
+        let be: &dyn Backend = &vk;
+        let upload = |x: &[f32]| -> anyhow::Result<Buf> {
+            let buf = be.alloc(x.len()*4)?;
+            be.put(x, &buf, 0)?;
+            Ok(buf)
+        };
+        let (c,s,h,b) = gpu_mel_tables();
+        let (cos,sin,hann,bank) = (upload(&c)?,upload(&s)?,upload(&h)?,upload(&b)?);
+        for size in [1, 3200, 160*801] {
+            let pcm: Vec<_> = (0..size).map(|i| ((i*7919 % 10007) as f32 / 5004.) - 1.).collect();
+            let input = upload(&pcm)?;
+            let frames = (size / HOP).max(1);
+            let pow = be.alloc(201*frames*4)?;
+            let mel = be.alloc(128*frames*4)?;
+            be.asr_mel_forward(input.addr(),size,cos.addr(),sin.addr(),hann.addr(),bank.addr(),pow.addr(),mel.addr(),frames)?;
+            let out = be.get::<f32>(&mel,0,128*frames)?;
+            let expected: Vec<_> = qwen3a_windows(&pcm).into_iter().flat_map(|w| w.data).collect();
+            assert_eq!(out.len(),expected.len());
+            let rmse = (out.iter().zip(expected).map(|(a,b)| (a-b).powi(2)).sum::<f32>()/out.len() as f32).sqrt();
+            assert!(rmse < 0.001, "samples={size}, RMSE={rmse}");
+        }
+        Ok(())
+    }
+}

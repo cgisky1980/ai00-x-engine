@@ -95,7 +95,7 @@ struct Engine {
     #[arg(long, default_value_t = 4096)]
     ctx: usize,
     /// Prefill chunk in tokens (GPU; 0 = token by token; `dynamic` = the prompt's own buffer in the expert arena)
-    /// [default: calibrated, else 4096].
+    /// [default: calibrated, else 512 for Qwen4 on Windows Vulkan, 4096 otherwise].
     #[arg(long)]
     chunk: Option<ChunkArg>,
     /// VRAM left free on each device, in MB [default: 512 for the expert slots]. Given, it is also a floor every later
@@ -1103,7 +1103,12 @@ impl Engine {
         let mut mtp_cal = false;
         self.chunk = Some(match self.chunk {
             Some(c) => c,
-            None => ChunkArg::Fixed(get("chunk").unwrap_or(4096)),
+            // Qwen4 hyper-connection scratch competes with expert residency under WDDM.
+            None => {
+                let compact = cfg!(windows) && m.cfg.arch == "qwen4exp"
+                    && bk.as_ref().is_some_and(|b| b.len() == 1 && b[0].name() == "vulkan");
+                ChunkArg::Fixed(get("chunk").unwrap_or(if compact { 512 } else { 4096 }))
+            }
         });
         // The draft count was measured with this draft file (`calibrate --mtp-model/--draft-model`), or with none.
         let aux = self.aux_model_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -2320,6 +2325,17 @@ enum Cmd {
         #[arg(long, default_value_t = 4096)]
         ctx: usize,
     },
+    /// Detect UI elements and text in a local screenshot with NCNN Vulkan. Writes JSON to stdout.
+    GuiParse {
+        #[arg(long)]
+        model_dir: PathBuf,
+        #[arg(long)]
+        image: PathBuf,
+        #[arg(long, default_value = "all", value_parser = ["all", "uitag", "screen", "ocr"])]
+        task: String,
+        #[arg(long, default_value_t = 0)]
+        device: usize,
+    },
     /// EmbeddingGemma 2 + Gemma4V embedding server: POST /v1/embeddings (OpenAI shape; input string or
     /// {prompt_string, multimodal_data} with the LLAMA_MEDIA_MARKER marker in the prompt).
     Embed {
@@ -3093,7 +3109,22 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             let gpu = service_gpu(backend, true) || gpu;
             ai00_engine::audio::asr::run(ai00_engine::audio::asr::AsrOptions { addr, model_dir, model, mmproj, gpu, ctx })?;
         }
+        Cmd::GuiParse { model_dir, image, task, device } => {
+            // Embed the trusted worker in the executable. Model directories contain only data.
+            let mut cmd = std::process::Command::new("uv");
+            cmd.args(["run", "--no-project", "--no-config", "--script", "-", "--model-dir"])
+                .arg(model_dir).arg("--image").arg(image).arg("--task").arg(task)
+                .arg("--device").arg(device.to_string()).stdin(std::process::Stdio::piped());
+            let mut child = cmd.spawn().context("gui-parse requires uv on PATH")?;
+            let write = std::io::Write::write_all(&mut child.stdin.take().unwrap(), include_bytes!("gui_vulkan.py"));
+            let status = child.wait()?;
+            write?;
+            anyhow::ensure!(status.success(), "Vulkan GUI worker exited with {status}");
+        }
         Cmd::Embed { model, mmproj, addr, marker, backend } => {
+            if mmproj.is_some() && backend.is_some() {
+                vision::use_gpu(backend.clone(), 0, 0);
+            }
             service_gpu(backend, false);
             ai00_engine::embed::run(ai00_engine::embed::EmbedOptions { model, mmproj, addr, marker })?;
         }

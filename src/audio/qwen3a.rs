@@ -223,6 +223,10 @@ fn u64_meta(g: &Gguf, key: &str) -> Result<usize> {
 
 impl Qwen3a {
     pub fn open(path: &std::path::Path, gpu: bool) -> Result<Self> {
+        Self::open_shared(path, gpu, None)
+    }
+
+    pub(super) fn open_shared(path: &std::path::Path, gpu: bool, shared: Option<&dyn Backend>) -> Result<Self> {
         let g: &'static Gguf = Box::leak(Box::new(Gguf::open(path).with_context(|| format!("opening {}", path.display()))?));
         let ptype = g.get("clip.audio.projector_type").ok().and_then(|v| v.as_str()).unwrap_or("");
         ensure!(ptype == "qwen3a", "unsupported audio projector '{ptype}' (expected qwen3a)");
@@ -290,7 +294,7 @@ impl Qwen3a {
             gpu: None,
         };
         if gpu {
-            match model.build_gpu() {
+            match model.build_gpu(shared) {
                 Ok(g) => {
                     crate::say!("qwen3a: transformer on GPU ({}{})", g.be.name(), if g.fused.is_some() { ", fused" } else { "" });
                     model.gpu = Some(g);
@@ -302,8 +306,11 @@ impl Qwen3a {
         Ok(model)
     }
 
-    fn build_gpu(&self) -> Result<Qwen3aGpu> {
-        let be = crate::backend::open(std::env::var("AI00_AUDIO_BACKEND").ok().as_deref(), 0).context("qwen3a: open GPU device 0")?;
+    fn build_gpu(&self, shared: Option<&dyn Backend>) -> Result<Qwen3aGpu> {
+        let be = match shared {
+            Some(device) => device.share()?,
+            None => crate::backend::open(std::env::var("AI00_AUDIO_BACKEND").ok().as_deref(), 0).context("qwen3a: open GPU device 0")?,
+        };
         let mut types = vec![crate::backend::upload_type(self.conv_out_w.ty)];
         for l in &self.layers {
             for t in [&l.q_w, &l.k_w, &l.v_w, &l.o_w, &l.up_w, &l.down_w] {

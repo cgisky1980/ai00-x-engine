@@ -104,6 +104,7 @@ const SPV: &[(&str, &[u8])] = &[
     ("rwkv_tail", include_bytes!("spv/rwkv_tail.spv")),
     ("rwkv_decode", include_bytes!("spv/rwkv_decode.spv")),
     ("rwkv_proj", include_bytes!("spv/rwkv_proj.spv")),
+    ("qwen3a", include_bytes!("spv/qwen3a.spv")),
     ("rwkv_quant", include_bytes!("spv/rwkv_quant.spv")),
     ("spark_mix", include_bytes!("spv/spark_mix.spv")),
     ("swiglu", include_bytes!("spv/swiglu.spv")),
@@ -1339,6 +1340,15 @@ impl Vk {
         ])
     }
 
+    // qwen3a.comp: X, Y, A..E, then count, width, height, time, channels, chunk offset.
+    fn audio_op(&self, op: u32, grid: [usize; 3], ptr: [u64; 7], dims: [usize; 6], scale: f32, frames: usize) -> anyhow::Result<()> {
+        let d = dims.map(|v| v as u32);
+        self.run("qwen3a", &[0, op], grid, &[
+            &ptr[0], &ptr[1], &ptr[2], &ptr[3], &ptr[4], &ptr[5], &ptr[6],
+            &d[0], &d[1], &d[2], &d[3], &d[4], &d[5], &scale, &(frames as u32),
+        ])
+    }
+
     fn wspec(&self, ty: GgmlType) -> [u32; 5] {
         let id = (0..256).find(|&i| GgmlType::from_u32(i).is_ok_and(|t| t == ty)).unwrap();
         let t = self.2.addr();
@@ -2060,11 +2070,39 @@ impl Backend for Vk {
         ensure!(kvch == 1024, "code2wav expects 16 heads of width 64");
         self.run("c2w_attn", &[], [t, 16, 1], &[&q, &kf, &vf, &out, &(base as u32), &(prefix as u32), &(kvch as u32), &scale])
     }
-    fn qwen3a_ln(&self, x: u64, bias: u64, w: u64, b: u64, out: u64, rows: usize, n: usize, eps: f32) -> anyhow::Result<()> {
-        if bias != 0 { self.bias_add(x, bias, rows, n)?; }
-        self.rwkv_ln(x, n, 0, w, b, out, rows, n, eps)
+    fn asr_mel_supported(&self) -> bool { true }
+    fn asr_mel_forward(&self, pcm: u64, pcm_len: usize, cos: u64, sin: u64, hann: u64, bank: u64, pow: u64, mel: u64, n_eff: usize) -> anyhow::Result<()> {
+        ensure!(n_eff > 0 && n_eff <= u32::MAX as usize / 128, "invalid mel frame count");
+        self.audio_op(0, [n_eff,1,1], [pcm,pow,cos,sin,hann,0,0], [n_eff,pcm_len,0,0,0,0], 0., 0)?;
+        self.audio_op(1, [n_eff,1,1], [pow,mel,bank,0,0,0,0], [n_eff,0,0,0,0,0], 0., 0)?;
+        self.audio_op(2, [1,1,1], [mel,0,0,0,0,0,0], [128*n_eff,0,0,0,0,0], 0., 0)
     }
-
+    fn qwen3a_fused(&self) -> bool { true }
+    fn qwen3a_ln(&self, x: u64, bias: u64, w: u64, b: u64, out: u64, rows: usize, n: usize, eps: f32) -> anyhow::Result<()> {
+        self.audio_op(3, [rows,1,1], [x,out,w,b,bias,0,0], [rows,n,0,0,0,0], eps, 0)
+    }
+    fn qwen3a_conv_bias_pos(&self, y: u64, bias: u64, pos: u64, rows: usize, n: usize, t3: usize) -> anyhow::Result<()> {
+        self.audio_op(4, [(rows*n).div_ceil(256),1,1], [y,0,bias,pos,0,0,0], [rows*n,n,0,t3,0,0], 0., 0)
+    }
+    fn qwen3a_gelu_bias(&self, y: u64, bias: u64, rows: usize, n: usize) -> anyhow::Result<()> {
+        self.audio_op(5, [(rows*n).div_ceil(256),1,1], [y,0,bias,0,0,0,0], [rows*n,n,0,0,0,0], 0., 0)
+    }
+    fn qwen3a_attn(&self, q: u64, k: u64, v: u64, qb: u64, kb: u64, vb: u64, out: u64, nt: usize, nh: usize, hd: usize, scale: f32) -> anyhow::Result<()> {
+        ensure!(hd == 64 && (1..=128).contains(&nt), "unsupported qwen3a attention dimensions");
+        self.audio_op(6, [nt,nh,1], [q,out,k,v,qb,kb,vb], [0,nt,nh,0,0,0], scale, 0)
+    }
+    fn qwen3a_mel_im2col(&self, mel: u64, col: u64, n_frames: usize, chunk0: usize, ng: usize, kpad: usize) -> anyhow::Result<()> {
+        let n = ng*3200*kpad;
+        self.audio_op(7, [n.div_ceil(256),1,1], [mel,col,0,0,0,0,0], [n,kpad,128,100,1,chunk0], 0., n_frames)
+    }
+    fn qwen3a_conv_im2col(&self, src: u64, col: u64, ng: usize, h_in: usize, t_in: usize, ic: usize, kpad: usize) -> anyhow::Result<()> {
+        let n = ng*h_in.div_ceil(2)*t_in.div_ceil(2)*kpad;
+        self.audio_op(8, [n.div_ceil(256),1,1], [src,col,0,0,0,0,0], [n,kpad,h_in,t_in,ic,0], 0., 0)
+    }
+    fn qwen3a_features(&self, src: u64, feat: u64, chunk0: usize, ng: usize, n_out: usize, h3: usize, t3: usize, oc: usize) -> anyhow::Result<()> {
+        let n = ng*h3*t3*oc;
+        self.audio_op(9, [n.div_ceil(256),1,1], [src,feat,0,0,0,0,0], [n,n_out,h3,t3,oc,chunk0], 0., 0)
+    }
     fn rwkv_supported(&self) -> bool { true }
     fn rwkv_proj_supported(&self, ty: GgmlType) -> bool {
         matches!(ty, GgmlType::F32 | GgmlType::F16) || (ty == GgmlType::Q8_0 && self.0.llama == 0)

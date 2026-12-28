@@ -76,14 +76,15 @@ impl AsrServer {
         let ctx = opts.ctx.max(2048);
         let mut llm = TextLlm::load(g, opts.gpu, ctx, 2048)?;
         crate::say!("ASR text model loaded (gpu={}, sampling={})", llm.is_gpu(), if llm.sampling_on_gpu() { "gpu" } else { "cpu" });
-        let enc = Qwen3a::open(&mmproj_path, opts.gpu)?;
+        // Vulkan addresses are scoped to a logical device. The encoder writes into the decoder's prompt.
+        let enc = Qwen3a::open_shared(&mmproj_path, opts.gpu, llm.gpu_backend().filter(|be| be.name() == "vulkan"))?;
         let dev_embeds = llm.device_embeds_ok() && enc.gpu_device_output() && enc.output_dim() == llm.n_embd();
         if dev_embeds {
             llm.preload_token_emb().context("ASR: upload token embeddings")?;
         }
         crate::say!(
-            "ASR audio encoder loaded: {} layers, {} dim, {} heads (device_embeds={})",
-            enc.n_layer, enc.n_embd, enc.n_head, dev_embeds
+            "ASR audio encoder loaded: {} layers, {} dim, {} heads (device_embeds={}, gpu_mel={})",
+            enc.n_layer, enc.n_embd, enc.n_head, dev_embeds, dev_embeds && enc.gpu_mel_ok()
         );
         let name = text_path.file_stem().and_then(|s| s.to_str()).unwrap_or("qwen3-asr").to_string();
         Ok(Self { llm, tok, enc, sp, ctx, dev_embeds, name })

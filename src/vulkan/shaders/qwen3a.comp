@@ -1,0 +1,97 @@
+#version 460
+layout(local_size_x=256) in;
+#include "common.glsl"
+layout(constant_id=1) const uint OP=0;
+layout(push_constant) uniform P {
+    F32 x; F32 y; F32 a; F32 b; F32 c; F32 d; F32 e;
+    uint count; uint n; uint h; uint t; uint channels; uint offset; float scale; uint frames;
+} p;
+shared float scores[128];
+shared float maxima[8];
+void main() {
+    uint i=gl_GlobalInvocationID.x, l=gl_LocalInvocationID.x, r=gl_WorkGroupID.x;
+    if (OP==0) { // reflected, Hann-windowed DFT
+        if (l>=201) return;
+        vec2 z=vec2(0);
+        for (uint j=0;j<400;j++) {
+            int k=int(160*r+j)-200;
+            if (k<0) k=-k;
+            else if (k>=int(p.n)) k=2*int(p.n)-2-k;
+            float v=k>=0 && k<int(p.n) ? p.x.v[k] : 0;
+            uint a=(j*l)%400;
+            z+=v*p.c.v[j]*vec2(p.a.v[a],p.b.v[a]);
+        }
+        p.y.v[r*201+l]=dot(z,z);
+    } else if (OP==1) {
+        if (l>=128) return;
+        float sum=0;
+        for (uint j=0;j<201;j++) sum+=p.x.v[r*201+j]*p.a.v[l*201+j];
+        uint off=(r/800)*800;
+        p.y.v[128*off+l*min(800u,p.count-off)+r-off]=log2(max(sum,1e-10))*0.30102999566;
+    } else if (OP==2) {
+        float m=-1e30;
+        for (uint j=l;j<p.count;j+=256) m=max(m,p.x.v[j]);
+        m=warp_max(m);
+        if (LANE==0) maxima[WARP]=m;
+        barrier();
+        m=warp_max(LANE<8 ? maxima[LANE] : -1e30);
+        for (uint j=l;j<p.count;j+=256) p.x.v[j]=(max(p.x.v[j],m-8)+4)*0.25;
+    } else if (OP==3) {
+        uint base=r*p.n;
+        float s=0;
+        for (uint j=l;j<p.n;j+=256) {
+            float v=p.x.v[base+j];
+            if (uint64_t(p.c)!=0) { v+=p.c.v[j]; p.x.v[base+j]=v; }
+            s+=v;
+        }
+        float mean=block_sum(s)/float(p.n);
+        s=0;
+        for (uint j=l;j<p.n;j+=256) { float v=p.x.v[base+j]-mean; s+=v*v; }
+        float inv=inversesqrt(block_sum(s)/float(p.n)+p.scale);
+        for (uint j=l;j<p.n;j+=256) p.y.v[base+j]=(p.x.v[base+j]-mean)*inv*p.a.v[j]+p.b.v[j];
+    } else if (OP==4) {
+        if (i<p.count) p.x.v[i]+=p.a.v[i%p.n]+p.b.v[i%(p.n*p.t)];
+    } else if (OP==5) {
+        if (i>=p.count) return;
+        float x=p.x.v[i]+p.a.v[i%p.n], a=abs(x)*0.70710678, t=1/(1+0.3275911*a);
+        float poly=(((((1.061405429*t-1.453152027)*t+1.421413741)*t-0.284496736)*t+0.254829592)*t);
+        p.x.v[i]=0.5*x*(1+sign(x)*(1-poly*exp(-a*a)));
+    } else if (OP==6) { // one group per query and head, 8 keys in parallel
+        uint base=gl_WorkGroupID.y*64, stride=p.h*64, j=base+LANE;
+        vec2 q=vec2(p.x.v[r*stride+j]+p.c.v[j],p.x.v[r*stride+j+32]+p.c.v[j+32]);
+        for (uint k=WARP;k<p.n;k+=8) {
+            vec2 key=vec2(p.a.v[k*stride+j]+p.d.v[j],p.a.v[k*stride+j+32]+p.d.v[j+32]);
+            float v=warp_sum(dot(q,key));
+            if (LANE==0) scores[k]=v*p.scale;
+        }
+        barrier();
+        float m=warp_max(l<p.n?scores[l]:-1e30);
+        if (LANE==0) maxima[WARP]=m;
+        barrier();
+        m=warp_max(LANE<8?maxima[LANE]:-1e30);
+        float s=l<p.n?exp(scores[l]-m):0;
+        float denom=block_sum(s);
+        if (l<p.n) scores[l]=s/denom;
+        barrier();
+        if (l<64) {
+            float result=0;
+            for (uint k=0;k<p.n;k++) result+=scores[k]*(p.b.v[k*stride+base+l]+p.e.v[base+l]);
+            p.y.v[r*stride+base+l]=result;
+        }
+    } else if (OP==7 || OP==8) {
+        if (i>=p.count) return;
+        uint row=i/p.n,k=i%p.n, tw=(p.t+1)/2, hh=(p.h+1)/2, g=row/(hh*tw);
+        int y=int(2*((row/tw)%hh)+k%9/3)-1, x=int(2*(row%tw)+k%3)-1;
+        float v=0;
+        if (k<9*p.channels && x>=0 && x<int(p.t) && y>=0 && y<int(p.h)) {
+            if (OP==7) {
+                uint f=(p.offset+g)*100+uint(x);
+                if (f<p.frames) v=p.x.v[uint(y)*p.frames+f];
+            } else v=p.x.v[((g*p.h+uint(y))*p.t+uint(x))*p.channels+k/9];
+        }
+        p.y.v[i]=v;
+    } else if (OP==9 && i<p.count) {
+        uint per=p.h*p.channels, row=i/per, k=i%per, dest=p.offset*p.t+row;
+        if (dest<p.n) p.y.v[dest*per+k]=p.x.v[((row/p.t*p.h+k%p.h)*p.t+row%p.t)*p.channels+k/p.h];
+    }
+}
