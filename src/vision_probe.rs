@@ -203,7 +203,9 @@ pub fn run(o: VisionProbeOptions, engine: &mut Engine) -> anyhow::Result<()> {
         let n_img = nx * ny;
 
         let sys = row.system.as_deref().unwrap_or(&sys_default).trim();
-        let user_text = format!("{IMAGE_MARK}\nTask: {}\n\nActions already taken:\n(none -- this is the first step)\n\nNext action:", row.instruction);
+        // llama.cpp joins the OpenAI content parts (image, text) without a separator: the rendered user turn has the
+        // vision tokens directly followed by `Task: ...` (verified against llama-server: 37 tokens, no leading `\n`).
+        let user_text = format!("{IMAGE_MARK}Task: {}\n\nActions already taken:\n(none -- this is the first step)\n\nNext action:", row.instruction);
         let msgs = vec![Msg::new("system", sys), Msg::new("user", &user_text)];
         let prompt_str = tpl.prompt(Some(&jinja), &msgs, &[], false, engine.preserve_thinking, true)?;
         ensure!(prompt_str.matches(IMAGE_MARK).count() == 1, "rendered prompt has {} image marks", prompt_str.matches(IMAGE_MARK).count());
@@ -224,7 +226,7 @@ pub fn run(o: VisionProbeOptions, engine: &mut Engine) -> anyhow::Result<()> {
         let user_last = text_start + im_end_local - 1;
 
         let part1 = prompt_str.split(IMAGE_MARK).nth(1).context("rendered prompt has no image mark")?;
-        let prefix = "\nTask: ";
+        let prefix = "Task: ";
         ensure!(part1.starts_with(prefix), "unexpected user template prefix {:?}", &part1[..part1.len().min(48)]);
         let instr_end = prefix.len() + row.instruction.len();
         ensure!(part1.len() >= instr_end, "instruction text not found in the rendered prompt");
