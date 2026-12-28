@@ -15,6 +15,8 @@ use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::{collections::BTreeMap, net::{TcpListener, TcpStream}, sync::atomic::Ordering::Relaxed, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime}};
 
+mod vision_probe;
+
 #[derive(Parser)]
 #[command(name = "ai00-engine", version, about = "Ai00-X standalone inference engine for GGUF models (RWKV-7, Qwen, Gemma, DeepSeek, ...)")]
 struct Cli {
@@ -2250,6 +2252,38 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Offline hidden-state export for GUI-grounding head training: reads JSONL {"id","image","instruction"}
+    /// at --manifest, builds the DeskForge prompt (system prompt, image first, instruction, thinking off, the
+    /// model's Jinja chat template), prefills with the hidden probe on --layers (1-based, post residual add,
+    /// before the next norm) and writes FP16 image-position matrices and text-position vectors plus JSON
+    /// metadata under --out. Every sample also generates greedily with the probe off and on and records whether
+    /// the replies are identical.
+    VisionProbe {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        mmproj: Option<PathBuf>,
+        /// System prompt file [default: system_prompt.txt next to the model].
+        #[arg(long)]
+        system_prompt: Option<PathBuf>,
+        /// JSONL manifest: {"id","image","instruction"} per line (relative images resolve against the manifest).
+        #[arg(long)]
+        manifest: PathBuf,
+        /// Output directory (created if missing).
+        #[arg(long)]
+        out: PathBuf,
+        /// Layers to capture, 1-based, comma separated.
+        #[arg(long, default_value = "16,24,32")]
+        layers: String,
+        /// Greedy tokens generated to compare the probe-off and probe-on replies (0: skip generation).
+        #[arg(long, default_value_t = 128)]
+        max_new: usize,
+        /// Optional JSON file with digests/metadata copied into the run metadata and every sample record.
+        #[arg(long)]
+        meta: Option<PathBuf>,
+        #[command(flatten)]
+        engine: Engine,
+    },
     /// RWKV-7 batched decode throughput: `B` concurrent slots (one token each per step), printing
     /// the step time and aggregate tokens/s per width, checked against single-stream decode.
     BenchRwkv {
@@ -2941,6 +2975,9 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
         }
         Cmd::Features { model, data, out } => {
             ai00_engine::rwkv7::hidden::run_features(ai00_engine::rwkv7::hidden::FeaturesOptions { model, data, out })?;
+        }
+        Cmd::VisionProbe { model, mmproj, system_prompt, manifest, out, layers, max_new, meta, mut engine } => {
+            vision_probe::run(vision_probe::VisionProbeOptions { model, mmproj, system_prompt, manifest, out, layers, max_new, meta }, &mut engine)?;
         }
         Cmd::BenchRwkv { model, batch, steps, reps, check, mut engine } => {
             let g: &'static ai00_engine::gguf::Gguf = Box::leak(Box::new(engine.open_model(&model)?));

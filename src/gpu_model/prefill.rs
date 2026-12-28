@@ -1621,6 +1621,15 @@ impl GpuModel<'_> {
                     if ly.hc.is_some() { g.hc_write(x, fx, at(l.inj), ne, c.hc_n, t, true)?; }
                 }
             }
+            // Offline hidden probe: `x` holds layer `il`'s post-residual hidden state (the dense FFN down GEMM
+            // accumulated into it), before the next layer's norm. Only sequential chunks map rows to prompt positions.
+            if il < c.n_layer && rows.is_none() {
+                if let Some(pr) = self.probe.as_ref() {
+                    if let Some(slot) = pr.layer_slot(il) {
+                        pr.capture(&**g, &pf.slab, 0, d, pos0, t, slot)?;
+                    }
+                }
+            }
             pp.mark(&**g, pf_prof::MOE)?;
             probe(&mut tr, "| ffn", &pf.slab, x, d, t)?;
             if trace { crate::say!("nan-trace pos {} layer {il}:{tr}", self.pos); tr.clear(); }
