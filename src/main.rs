@@ -172,9 +172,15 @@ struct Engine {
     /// KVMem logical workspace capacity in tokens [default: 1048576].
     #[arg(long, value_name = "N", default_value_t = 1 << 20)]
     kvmem_workspace: usize,
-    /// Reuse exact prefix checkpoints alongside KVMem (accepted; KVMem always keeps the normal prefix cache on).
+    /// Reuse the exact saved prefix state and KV rows when an overflow prompt continues the previous prompt.
     #[arg(long)]
     kvmem_prefix_cache: bool,
+    /// KVMem disk spill budget in MB (`STRATKM` file; 0 = memory only) [default: 0].
+    #[arg(long, value_name = "MB", default_value_t = 0)]
+    kvmem_nvme_mb: usize,
+    /// Directory for the KVMem `STRATKM` spill file (required when `--kvmem-nvme-mb > 0`).
+    #[arg(long, value_name = "PATH")]
+    kvmem_nvme_dir: Option<PathBuf>,
     /// Sampling temperature; 0 is greedy [default: the GGUF's `general.sampling.temp`, else 0].
     #[arg(long, value_parser = range(0.0, f32::MAX, false))]
     temp: Option<f32>,
@@ -784,6 +790,9 @@ impl Engine {
             cpu_bytes: self.kvmem_cpu_mb.saturating_mul(1 << 20),
             max_workspaces: 8,
             always: self.kvmem_always,
+            prefix_cache: self.kvmem_prefix_cache,
+            nvme_bytes: self.kvmem_nvme_mb.saturating_mul(1 << 20),
+            nvme_dir: self.kvmem_nvme_dir.clone(),
         };
         cfg.validate()?;
         Ok(Some(cfg))
@@ -5826,6 +5835,9 @@ fn decode(r: &mut Runner, tok: &Tokenizer, mtp: bool, smp: &mut Sampler, mut log
     if let Runner::Gpu(g) = r {
         let keep = reply_keep_len(&fed, out.len(), fed_eos, |s| Ok(tok.decode(s)?.ends_with(char::is_whitespace)))?;
         g.keep_reply(&fed, row, fed.len() - keep)?;
+        if g.kvmem_enabled() && let Err(e) = g.kvmem_commit_tail(&fed[..keep]) {
+            crate::detail!("kvmem: tail commit skipped: {e:#}");
+        }
     }
     Ok((out, stopped))
     })();
@@ -6870,6 +6882,11 @@ fn gpu_model_stats(g: &GpuModel, s: &mut serve::Stats) {
             "plans": st.plans,
             "last_view_tokens": st.last_view_tokens,
             "last_selected_blocks": st.last_selected_blocks,
+            "spill_blocks": st.spill_blocks,
+            "spill_bytes": st.spill_bytes,
+            "spill_capacity_bytes": st.spill_capacity_bytes,
+            "spill_writes": st.spill_writes,
+            "spill_evictions": st.spill_evictions,
             "requests": requests,
             "fallbacks": fallbacks,
         })

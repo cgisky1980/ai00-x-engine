@@ -1,0 +1,56 @@
+# KVMem（KV 工作区虚拟化）
+
+KVMem 把长对话历史保存在主机内存（可溢出到磁盘 `STRATKM` 文件）的 KV 块仓库中，每一步按当前查询挑选一个紧凑的
+执行视图（sink + recent + Mean-K 选中块），重新施加 RoPE 后写入槽的 KV 缓存，再重放当前查询并解码。这样逻辑
+工作区可以超过模型槽的 `--ctx`，而 decode 速度只受视图大小影响。
+
+## 前置条件
+
+- 仅 CUDA 后端；KV 缓存必须是对称 f16（`--kv f16`，不支持 `--k/--v` 拆分、turbo、q8/q4 缓存）。
+- 仅主引擎单槽（`--parallel 1`）、纯文本（不支持图像 / M-RoPE）。
+- 模型不能有 MTP draft（`--mtp 0`）、QSA indexer、PLE、attention sinks、滑动窗口注意力层，或 spark / minicpm5
+  特殊注意力路径。不满足时启动会打印 `kvmem: disabled: ...` 并保持关闭，原有行为不变。
+- 混合模型（如 Qwen3.5 DeltaNet）：注意力层使用块视图，DeltaNet 等循环层保留完整历史末状态（近似）。
+
+## 参数
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--kvmem` | 关 | 开启 KVMem；仅在 prompt 超过视图预算或 `--ctx` 时懒启用 |
+| `--kvmem-always` | 关 | 未超预算也强制走 KVMem（调试/评测） |
+| `--kvmem-block N` | 32 | 块大小（token，必须是 4 的倍数） |
+| `--kvmem-budget N` | 32768 | 每步视图历史 token 预算（受 `ctx - query - gen` 约束） |
+| `--kvmem-gen-budget N` | 4096 | 在 `--ctx` 中为回复预留的 token 数 |
+| `--kvmem-sink N` | 128 | 始终保留的历史开头 token 数（至少覆盖 system 前缀） |
+| `--kvmem-recent N` | 2048 | 始终保留的历史末尾 token 数 |
+| `--kvmem-layers SPEC` | `spread3` | Mean-K 打分层：`spreadN`、`all` 或注意力层下标列表 |
+| `--kvmem-cpu-mb MB` | 4096 | 主机内存块仓库预算 |
+| `--kvmem-workspace N` | 1048576 | 逻辑 workspace 最大 token 数 |
+| `--kvmem-prefix-cache` | 关 | 溢出请求延续上一个精确保存状态时复用其 KV 行与循环状态 |
+| `--kvmem-nvme-mb MB` | 0 | 磁盘二级块仓库预算（0 = 关闭） |
+| `--kvmem-nvme-dir PATH` | 无 | `STRATKM` 溢出文件目录（`kvmem.stratkm`） |
+
+启动时会自动裁剪：若 `budget + gen_budget > ctx`，先压缩 budget 到 `ctx - gen_budget`，仍不够则 gen 取
+`ctx/4`、budget 取剩余，并同步裁剪 sink/recent。
+
+## 请求与可观测性
+
+- prompt 未超过 `budget` 且不超过 `ctx` 时走原路径，不触发检索；正常路径的历史前缀会增量写入 workspace，回复
+  token 在请求结束时提交，下一轮可直接续写。
+- 超过预算/`ctx` 时：匹配 workspace → 捕获历史 raw K/V 入库 → Mean-K 规划视图 → 写入 pinned staging 并安装 →
+  恢复历史末状态 → 重放 query → 解码。任何失败都会回退到原路径；超过 `--kvmem-workspace` 返回 400
+  `prompt is too long`。
+- 可选请求头 `X-Ai00-Workspace: <name>` 为会话指定稳定 workspace（与 API key 身份组合）。
+- 响应 `timings.kvmem`：`workspace_tokens`、`blocks_total`、`blocks_selected`、`sink_tokens`、`recent_tokens`、
+  `selected_tokens`、`view_tokens`、`query_tokens`、`prompt_tokens`、`reused_workspace_tokens`、
+  `reused_prefix_tokens`、`ingest_ms`、`retrieve_ms`、`assemble_ms`、`install_ms`、`replay_ms`、`fallback`。
+- `GET /api/stats` 的 `kvmem` 对象包含 workspace/块/存储/溢出统计、请求数与回退数。
+- `STRATA_KVMEM_TRACE=1` 在日志中打印每次检索的视图构成与各阶段耗时（含 `pinned staging true/false`）。
+
+## 当前限制
+
+- 查询向量使用历史尾部 64 token 的 raw K 作为 Q 代理（Phase 0 已验证召回）；真实 raw Q 截获尚未接入。
+- 仅支持 f16 KV 缓存；q8/q4 缓存需要 raw K 截获后才能真正启用。
+- `--parallel > 1` 多槽、Vulkan 后端、QSA/PLE、图像/M-RoPE 尚未支持。
+- `STRATKM` 溢出文件是运行时二级缓存（进程内有效，重启清空），跨进程 workspace 持久化/暖启动尚未实现。
+- 视图安装目前每次重建（未做差分更新与分层双缓冲流水）。

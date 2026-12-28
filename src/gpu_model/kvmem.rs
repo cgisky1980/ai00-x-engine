@@ -31,6 +31,8 @@ pub struct KvMemReport {
     pub query_tokens: usize,
     pub prompt_tokens: usize,
     pub reused_workspace_tokens: usize,
+    /// Tokens reused from the exact saved prefix state (`--kvmem-prefix-cache`).
+    pub reused_prefix_tokens: usize,
     pub ingest_ms: f64,
     pub retrieve_ms: f64,
     pub assemble_ms: f64,
@@ -52,6 +54,7 @@ impl KvMemReport {
             "query_tokens": self.query_tokens,
             "prompt_tokens": self.prompt_tokens,
             "reused_workspace_tokens": self.reused_workspace_tokens,
+            "reused_prefix_tokens": self.reused_prefix_tokens,
             "ingest_ms": self.ingest_ms,
             "retrieve_ms": self.retrieve_ms,
             "assemble_ms": self.assemble_ms,
@@ -60,6 +63,15 @@ impl KvMemReport {
             "fallback": self.fallback,
         })
     }
+}
+
+/// Prompt tail that follows what the workspace already holds, committed together with the reply after decode.
+pub(super) struct PendingTail {
+    ws: u64,
+    /// Prompt tokens not yet in the workspace (`tokens[keep..]` normal path, `tokens[q0..]` overflow path).
+    tokens: Vec<u32>,
+    /// KV row where `tokens[0]` was written.
+    row0: usize,
 }
 
 /// Per-model KVMem state.
@@ -72,6 +84,25 @@ pub(super) struct KvMemState {
     pub(super) last: Option<KvMemReport>,
     pub(super) requests: u64,
     pub(super) fallbacks: u64,
+    /// The tail of the prompt most recently prefilled, awaiting `kvmem_commit_tail` with the reply.
+    pub(super) pending: Option<PendingTail>,
+}
+
+/// Appends `k[..][from_tok..to_tok]` rows of the sampled layers to the Mean-K query ring (last `qwin` tokens).
+fn push_tail_q(tail_q: &mut [Vec<f32>], k: &RawLayers, sample: &[usize], from_tok: usize, to_tok: usize, row: usize, qwin: usize) {
+    if from_tok >= to_tok {
+        return;
+    }
+    for (si, &ai) in sample.iter().enumerate() {
+        for t in from_tok..to_tok {
+            tail_q[si].extend(k[ai][t * row..(t + 1) * row].iter().map(|&u| f16::from_bits(u).to_f32()));
+        }
+        let keep_floats = qwin * row;
+        if tail_q[si].len() > keep_floats {
+            let cut = tail_q[si].len() - keep_floats;
+            tail_q[si].drain(..cut);
+        }
+    }
 }
 
 fn trace_on() -> bool { std::env::var("STRATA_KVMEM_TRACE").is_ok_and(|v| v != "0") }
@@ -161,7 +192,7 @@ impl GpuModel<'_> {
         crate::say!("kvmem: enabled on {} attention layer(s), block {} tokens, view budget {}, gen budget {}, sink {}, recent {}, workspace {} tokens, store {} MB",
             attn_layers.len(), mgr.config().block_tokens, mgr.config().budget_tokens, mgr.config().gen_budget,
             mgr.config().sink_tokens, mgr.config().recent_tokens, mgr.config().workspace_tokens, mgr.config().cpu_bytes >> 20);
-        self.kvmem = Some(KvMemState { mgr, dev: ViewDevice::new(), geom, attn_layers, last: None, requests: 0, fallbacks: 0 });
+        self.kvmem = Some(KvMemState { mgr, dev: ViewDevice::new(), geom, attn_layers, last: None, requests: 0, fallbacks: 0, pending: None });
         Ok(())
     }
 
@@ -224,17 +255,46 @@ impl GpuModel<'_> {
         let res = (|| -> anyhow::Result<()> {
             let owner = self.owner;
             let (ws, matched) = { self.kvmem.as_mut().unwrap().mgr.match_workspace(owner, hist)? };
-            if matched >= keep {
-                return Ok(());
+            if matched < keep {
+                let (k, v) = self.kvmem_read_rows(matched, keep)?;
+                let st = self.kvmem.as_mut().unwrap();
+                st.mgr.append(ws, &hist[matched..], &k, &v)?;
             }
-            let (k, v) = self.kvmem_read_rows(matched, keep)?;
             let st = self.kvmem.as_mut().unwrap();
-            st.mgr.append(ws, &hist[matched..], &k, &v)?;
+            st.pending = Some(PendingTail { ws, tokens: tokens[keep..].to_vec(), row0: keep });
             Ok(())
         })();
         if let Err(e) = res {
             crate::detail!("kvmem: workspace record skipped: {e:#}");
         }
+    }
+
+    /// The exact saved prefix this overflow prompt continues (`--kvmem-prefix-cache`): the saved state and the KV rows
+    /// `0..hit` must still be those of `tokens[..hit]`.
+    fn kvmem_saved_prefix(&self, tokens: &[u32], q0: usize) -> Option<usize> {
+        let hit = self.saved_ids.len();
+        if hit == 0 || hit > q0 || self.saved_owner != self.owner || self.saved_pos != hit { return None; }
+        if self.rope_offset != 0 || self.mrope || self.windowed(self.cur) { return None; }
+        if !tokens[..q0].starts_with(&self.saved_ids) { return None; }
+        Some(hit)
+    }
+
+    /// Commits the prompt tail and the reply tokens the model actually fed into the KV cache into the workspace, so the
+    /// next request continues the whole conversation without re-ingesting the reply. `decode` calls this after
+    /// `keep_reply` with the kept reply tokens.
+    pub fn kvmem_commit_tail(&mut self, reply: &[u32]) -> anyhow::Result<()> {
+        let Some(p) = self.kvmem.as_mut().and_then(|k| k.pending.take()) else { return Ok(()); };
+        if self.rope_offset != 0 || self.mrope || self.windowed(self.cur) { return Ok(()); }
+        let written = self.pos.saturating_sub(p.row0 + p.tokens.len()).min(reply.len());
+        let total = p.tokens.len() + written;
+        if total == 0 { return Ok(()); }
+        ensure!(p.row0 + total <= self.kv_rows(), "kvmem tail: rows {}..{} outside the {}-row KV cache", p.row0, p.row0 + total, self.kv_rows());
+        let (k, v) = self.kvmem_read_rows(p.row0, p.row0 + total)?;
+        let mut toks = p.tokens;
+        toks.extend_from_slice(&reply[..written]);
+        let st = self.kvmem.as_mut().unwrap();
+        st.mgr.append(p.ws, &toks, &k, &v)?;
+        Ok(())
     }
 
     /// The KVMem overflow path for `prefill_cached`: ingests the history `tokens[..q0]` (`q0 = keep`, else the last
@@ -258,20 +318,47 @@ impl GpuModel<'_> {
         let t_ingest = Instant::now();
         let (ws, matched) = { let k = self.kvmem.as_mut().unwrap(); k.mgr.match_workspace(self.owner, &tokens[..q0])? };
 
-        // 2. Ingest the history: reset the slot, prefill the history in chunks, capture raw K/V and save the state.
-        self.reset()?;
-        // Hold the whole slot capacity for the history: the history prefix is prefilled in chunks, and once the cache
-        // is full the oldest rows slide out (rows are shifted down, positions stay row indices). Only the raw K/V of
-        // each chunk (captured right after it runs) matters; the recurrent state runs over the whole history.
-        self.kv_need(self.cur, self.ctx)?;
+        // 2. Ingest the history. With `--kvmem-prefix-cache` an overflow prompt that continues the exact saved state
+        // keeps its KV rows `0..start` and only prefills the new suffix; otherwise the slot is reset and the history is
+        // prefilled in chunks. Once the cache is full the oldest rows slide out (rows are shifted down, positions stay
+        // row indices); the recurrent state still runs over the whole history.
+        let start = if cfg.prefix_cache { self.kvmem_saved_prefix(tokens, q0).unwrap_or(0) } else { 0 };
         let chunk = self.pf_chunk().max(1).min(self.ctx.max(1));
-        ensure!(self.kv_rows() >= chunk.min(q0), "kvmem: KV cache of {} rows cannot hold a chunk of {chunk} tokens", self.kv_rows());
-        ensure!(!self.windowed(self.cur), "kvmem: the slot already has a sliding window");
+        if start > 0 {
+            self.restore_state()?;
+            ensure!(self.pos == start, "kvmem: restored pos {} instead of saved prefix {start}", self.pos);
+            self.kv_need(self.cur, self.ctx)?;
+            ensure!(!self.windowed(self.cur), "kvmem: the restored slot has a sliding window");
+            ensure!(self.kv_rows() >= start, "kvmem: KV cache of {} rows cannot hold the saved prefix {start}", self.kv_rows());
+        } else {
+            self.reset()?;
+            self.kv_need(self.cur, self.ctx)?;
+            ensure!(self.kv_rows() >= chunk.min(q0), "kvmem: KV cache of {} rows cannot hold a chunk of {chunk} tokens", self.kv_rows());
+            ensure!(!self.windowed(self.cur), "kvmem: the slot already has a sliding window");
+        }
         let mut raw_k: RawLayers = vec![Vec::new(); n_attn];
         let mut raw_v: RawLayers = vec![Vec::new(); n_attn];
         let qwin = QUERY_TOKENS.min(q0);
+        let tail_start = q0 - qwin;
         let mut tail_q: Vec<Vec<f32>> = vec![Vec::new(); sample.len()];
-        let mut p = 0usize;
+        if start > 0 {
+            // Capture the already-computed rows needed for the workspace suffix and the query tail.
+            let cap_from = if start > tail_start { matched.min(tail_start) } else { start };
+            if cap_from < start {
+                let (k, v) = self.kvmem_read_rows(cap_from, start)?;
+                if matched < start {
+                    let (off, end) = ((matched - cap_from) * row, (start - cap_from) * row);
+                    for ai in 0..n_attn {
+                        raw_k[ai].extend_from_slice(&k[ai][off..end]);
+                        raw_v[ai].extend_from_slice(&v[ai][off..end]);
+                    }
+                }
+                if start > tail_start {
+                    push_tail_q(&mut tail_q, &k, &sample, tail_start - cap_from, start - cap_from, row, qwin);
+                }
+            }
+        }
+        let mut p = start;
         while p < q0 {
             let end = (p + chunk).min(q0);
             let ch = &tokens[p..end];
@@ -294,16 +381,8 @@ impl GpuModel<'_> {
                     raw_v[ai].extend_from_slice(&v[ai][from * row..]);
                 }
             }
-            for (si, &ai) in sample.iter().enumerate() {
-                for t in from..ch.len() {
-                    tail_q[si].extend(k[ai][t * row..(t + 1) * row].iter().map(|&u| f16::from_bits(u).to_f32()));
-                }
-                let keep_floats = qwin * row;
-                if tail_q[si].len() > keep_floats {
-                    let cut = tail_q[si].len() - keep_floats;
-                    tail_q[si].drain(..cut);
-                }
-            }
+            let tfrom = tail_start.saturating_sub(p);
+            push_tail_q(&mut tail_q, &k, &sample, tfrom, ch.len(), row, qwin);
             p = end;
         }
         self.save_state()?;
@@ -318,12 +397,14 @@ impl GpuModel<'_> {
         }
         let ingest_ms = t_ingest.elapsed().as_secs_f64() * 1e3;
 
-        // 3. Plan the execution view (raw K of the tail history tokens as the query proxy).
+        // 3. Plan the execution view (raw K of the tail history tokens as the query proxy). The sink target is at
+        // least the system prefix so a long system/tools block is never dropped from the view.
         let q_tokens = tail_q.first().map_or(0, |d| d.len() / row);
         let query = QueryVectors::new(tail_q, q_tokens);
         let q_len = n - q0;
+        let sink = cfg.sink_tokens.max(sys.min(cfg.budget_tokens));
         let t_plan = Instant::now();
-        let plan = { let st = self.kvmem.as_mut().unwrap(); st.mgr.plan(ws, &query, q_len, self.ctx)? };
+        let plan = { let st = self.kvmem.as_mut().unwrap(); st.mgr.plan_with_sink(ws, &query, q_len, self.ctx, sink)? };
         let retrieve_ms = t_plan.elapsed().as_secs_f64() * 1e3;
         ensure!(plan.view_tokens > 0, "kvmem: the view budget leaves no room for history (max view {}, query {q_len}, gen {})",
             plan.max_view_tokens, cfg.gen_budget);
@@ -386,6 +467,7 @@ impl GpuModel<'_> {
             query_tokens: q_len,
             prompt_tokens: n,
             reused_workspace_tokens: matched,
+            reused_prefix_tokens: start,
             ingest_ms,
             retrieve_ms,
             assemble_ms,
@@ -395,11 +477,12 @@ impl GpuModel<'_> {
         };
         if trace_on() {
             let top = plan.candidate_scores.first().map_or("none".to_string(), |(i, s)| format!("{i}:{s:.4}"));
-            crate::say!("kvmem trace: prompt {n} (history {q0} + query {q_len}), workspace {ws} matched {matched}, view {} ({} blocks: sink {}, recent {}, selected {}), top score {top}, ingest {ingest_ms:.1} ms, retrieve {retrieve_ms:.1} ms, assemble {assemble_ms:.1} ms, install {install_ms:.1} ms, replay {replay_ms:.1} ms, pinned staging {pinned_staging}",
+            crate::say!("kvmem trace: prompt {n} (history {q0} + query {q_len}), workspace {ws} matched {matched} prefix {start}, view {} ({} blocks: sink {}, recent {}, selected {}), top score {top}, ingest {ingest_ms:.1} ms, retrieve {retrieve_ms:.1} ms, assemble {assemble_ms:.1} ms, install {install_ms:.1} ms, replay {replay_ms:.1} ms, pinned staging {pinned_staging}",
                 plan.view_tokens, plan.blocks.len(), plan.sink_tokens, plan.recent_tokens, plan.selected_tokens);
         }
         let st = self.kvmem.as_mut().unwrap();
         st.requests += 1;
+        st.pending = Some(PendingTail { ws, tokens: tokens[q0..].to_vec(), row0: plan.view_tokens });
         st.last = Some(report);
         Ok((logits, plan.view_tokens))
     }
@@ -426,6 +509,9 @@ mod tests {
             cpu_bytes: 64 << 20,
             max_workspaces: 4,
             always: false,
+            prefix_cache: false,
+            nvme_bytes: 0,
+            nvme_dir: None,
         }
     }
 
@@ -480,6 +566,70 @@ mod tests {
         let rep2 = gm.kvmem_report().unwrap();
         assert!(!rep2.fallback);
         assert_eq!(rep2.workspace_tokens, 149);
+
+        // Reply tokens fed after the prompt are committed into the workspace (`kvmem_commit_tail`), so the next
+        // request continues from the whole previous conversation.
+        gm.prefill_with(&[3, 4, 5], &mut |_| Ok(())).unwrap();
+        gm.kvmem_commit_tail(&[3, 4, 5]).unwrap();
+        let mut next = ids2.clone();
+        next.extend([3, 4, 5]);
+        next.extend((0..9).map(|i| (i % 7 + 1) as u32));
+        let keep = next.len() - 1;
+        let (logits3, _) = gm.prefill_cached(&next, 0, keep).unwrap();
+        assert!(logits3.iter().all(|v| v.is_finite()));
+        let rep3 = gm.kvmem_report().unwrap();
+        assert!(!rep3.fallback);
+        assert_eq!(rep3.reused_workspace_tokens, 149 + 1 + 3, "workspace should hold prompt tail + reply");
+        assert_eq!(rep3.workspace_tokens, keep);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `--kvmem-prefix-cache`: an overflow prompt continuing the saved state keeps its exact KV rows and only prefills
+    /// the new suffix.
+    #[test]
+    fn prefix_cache_reuses_saved_state_on_overflow() {
+        let dir = std::env::temp_dir().join(format!("strata_kvmem_prefix_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.gguf");
+        crate::testutil::make_qwen3(&path, 0);
+        let gg = Gguf::open(&path).unwrap();
+        let m = Model::load(&gg).unwrap();
+        let Ok(bk) = crate::backend::open(Some("cuda"), 0) else {
+            eprintln!("SKIP: no CUDA backend");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        };
+        let ctx = 96usize;
+        let mut gm = GpuModel::load(&m, bk, ctx, 32, 0, 0).unwrap();
+        let row = m.cfg.n_head_kv * m.cfg.head_dim;
+        if gm.gpu.kv_words(ctx * row, m.cfg.head_dim) != ctx * row || gm.gpu.kv_words_v(ctx * row, m.cfg.head_dim) != ctx * row {
+            eprintln!("SKIP: KV cache is not f16");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+        let mut cfg = tiny_cfg();
+        cfg.prefix_cache = true;
+        gm.enable_kvmem(cfg).unwrap();
+        // A short prompt within the view budget runs the normal path and saves the state at its history end.
+        let short: Vec<u32> = (0..16).map(|i| (i % 7 + 1) as u32).collect();
+        let (logits, reused) = gm.prefill_cached(&short, 0, short.len() - 1).unwrap();
+        assert_eq!(reused, 0);
+        assert!(logits.iter().all(|v| v.is_finite()));
+        gm.prefill_with(&[4, 5], &mut |_| Ok(())).unwrap();
+        gm.kvmem_commit_tail(&[4, 5]).unwrap();
+        // An overflow prompt continuing it reuses the saved 15-token state instead of prefilling from 0.
+        let mut long = short.clone();
+        long.extend([4, 5]);
+        long.extend((0..30).map(|i| ((i * 3 + 1) % 7 + 1) as u32));
+        let keep = long.len() - 1;
+        let (logits2, _) = gm.prefill_cached(&long, 0, keep).unwrap();
+        assert!(logits2.iter().all(|v| v.is_finite()));
+        let rep = gm.kvmem_report().unwrap();
+        assert!(!rep.fallback);
+        assert_eq!(rep.reused_prefix_tokens, short.len() - 1);
+        assert_eq!(rep.reused_workspace_tokens, short.len() + 2);
+        assert_eq!(rep.workspace_tokens, keep);
         std::fs::remove_dir_all(&dir).ok();
     }
 

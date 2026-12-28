@@ -8,6 +8,7 @@
 pub mod block;
 pub mod index;
 pub mod plan;
+pub mod spill;
 pub mod store;
 pub mod view;
 
@@ -35,6 +36,13 @@ pub struct KvMemConfig {
     pub cpu_bytes: usize,
     pub max_workspaces: usize,
     pub always: bool,
+    /// Reuse the exact saved prefix state/KV rows when an overflow request continues the previous prompt
+    /// (`--kvmem-prefix-cache`).
+    pub prefix_cache: bool,
+    /// Disk spill budget in bytes (`--kvmem-nvme-mb`, 0 = memory only).
+    pub nvme_bytes: usize,
+    /// Directory of the `STRATKM` spill file (`--kvmem-nvme-dir`).
+    pub nvme_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for KvMemConfig {
@@ -51,6 +59,9 @@ impl Default for KvMemConfig {
             cpu_bytes: 4 << 30,
             max_workspaces: 8,
             always: false,
+            prefix_cache: false,
+            nvme_bytes: 0,
+            nvme_dir: None,
         }
     }
 }
@@ -63,6 +74,7 @@ impl KvMemConfig {
         ensure!(self.sink_tokens <= self.budget_tokens && self.recent_tokens <= self.budget_tokens, "kvmem: sink/recent exceed budget_tokens");
         ensure!(self.workspace_tokens >= self.block_tokens, "kvmem: workspace_tokens smaller than one block");
         ensure!(self.max_workspaces > 0, "kvmem: max_workspaces must be positive");
+        ensure!(self.nvme_bytes == 0 || self.nvme_dir.is_some(), "kvmem: --kvmem-nvme-mb needs --kvmem-nvme-dir");
         Ok(())
     }
 
@@ -84,6 +96,11 @@ pub struct KvMemStats {
     pub plans: u64,
     pub last_view_tokens: usize,
     pub last_selected_blocks: usize,
+    pub spill_blocks: usize,
+    pub spill_bytes: usize,
+    pub spill_capacity_bytes: usize,
+    pub spill_writes: u64,
+    pub spill_evictions: u64,
 }
 
 struct Workspace {
@@ -120,8 +137,11 @@ impl KvMemManager {
         let block_bytes = cfg.block_tokens * 4 + cfg.block_tokens * row * 2 * 2 * geom.n_attn + sample.len() * row * 4;
         ensure!(cfg.cpu_bytes >= block_bytes, "kvmem: cpu_bytes {} is smaller than one block ({block_bytes} B)", cfg.cpu_bytes);
         let cpu_bytes = cfg.cpu_bytes;
+        let slot_bytes = (block_bytes + 1024).next_multiple_of(256);
+        let fp = spill::fingerprint(&geom, cfg.block_tokens, &sample, slot_bytes);
+        let store = BlockStore::with_spill(cpu_bytes, cfg.nvme_dir.as_deref(), cfg.nvme_bytes, slot_bytes, fp)?;
         let stats = KvMemStats { store_budget_bytes: cpu_bytes, ..Default::default() };
-        Ok(KvMemManager { cfg, geom, sample, store: BlockStore::new(cpu_bytes), workspaces: HashMap::new(), next_ws: 1, tick: 0, stats })
+        Ok(KvMemManager { cfg, geom, sample, store, workspaces: HashMap::new(), next_ws: 1, tick: 0, stats })
     }
 
     pub fn config(&self) -> &KvMemConfig { &self.cfg }
@@ -259,16 +279,21 @@ impl KvMemManager {
 
     /// Plans one step's execution view for `ws_id` (available sealed blocks + the tail block, chronological).
     pub fn plan(&mut self, ws_id: u64, query: &QueryVectors, query_len: usize, ctx: usize) -> anyhow::Result<ViewPlan> {
-        let (mut blocks, tail) = {
-            let ws = self.workspaces.get(&ws_id).ok_or_else(|| anyhow::anyhow!("kvmem: unknown workspace {ws_id}"))?;
-            let mut blocks: Vec<Arc<KvBlock>> = Vec::with_capacity(ws.sealed_blocks + 1);
-            for bi in 0..ws.sealed_blocks {
-                if let Some(b) = self.store.get((ws_id, bi as u32)) { blocks.push(b); }
-            }
-            (blocks, ws.tail.clone())
-        };
-        if let Some(t) = tail { blocks.push(t); }
-        let cfg = self.cfg.plan_config();
+        let sink = self.cfg.sink_tokens;
+        self.plan_with_sink(ws_id, query, query_len, ctx, sink)
+    }
+
+    /// Like `plan`, with the sink target overridden (at least the system prefix, so a long system/tools block is not
+    /// dropped from the view). The override is clamped to `budget_tokens`.
+    pub fn plan_with_sink(&mut self, ws_id: u64, query: &QueryVectors, query_len: usize, ctx: usize, sink_tokens: usize) -> anyhow::Result<ViewPlan> {
+        let sealed = self.workspaces.get(&ws_id).ok_or_else(|| anyhow::anyhow!("kvmem: unknown workspace {ws_id}"))?.sealed_blocks;
+        let mut blocks: Vec<Arc<KvBlock>> = Vec::with_capacity(sealed + 1);
+        for bi in 0..sealed {
+            if let Some(b) = self.store.get((ws_id, bi as u32)) { blocks.push(b); }
+        }
+        if let Some(t) = self.workspaces.get(&ws_id).and_then(|w| w.tail.clone()) { blocks.push(t); }
+        let mut cfg = self.cfg.plan_config();
+        cfg.sink_tokens = sink_tokens.min(cfg.budget_tokens);
         let plan = plan_view(&blocks, &cfg, query, self.geom.nkv, self.geom.head_dim, query_len, ctx);
         for b in &plan.blocks { self.store.touch(b.key); }
         self.touch_ws(ws_id);
@@ -290,6 +315,11 @@ impl KvMemManager {
         self.stats.store_bytes = self.store.used_bytes();
         self.stats.store_budget_bytes = self.store.budget_bytes();
         self.stats.evictions = self.store.evictions();
+        self.stats.spill_blocks = self.store.spill_used_slots();
+        self.stats.spill_bytes = self.store.spill_bytes();
+        self.stats.spill_capacity_bytes = self.store.spill_capacity_bytes();
+        self.stats.spill_writes = self.store.spill_writes();
+        self.stats.spill_evictions = self.store.spill_evictions();
     }
 }
 
@@ -318,6 +348,9 @@ mod tests {
             cpu_bytes: 16 << 20,
             max_workspaces: 2,
             always: false,
+            prefix_cache: false,
+            nvme_bytes: 0,
+            nvme_dir: None,
         }
     }
 

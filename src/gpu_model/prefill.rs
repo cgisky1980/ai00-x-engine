@@ -618,6 +618,7 @@ impl GpuModel<'_> {
         -> anyhow::Result<(Vec<f32>, usize)> {
         if let Some(k) = self.kvmem.as_mut() {
             k.last = None;
+            k.pending = None;
         }
         if self.kvmem_overflow_wanted(tokens) {
             match self.kvmem_prefill_cached(tokens, sys, keep, between) {
