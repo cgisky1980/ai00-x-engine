@@ -1200,10 +1200,12 @@ impl GpuModel<'_> {
                     let use_rope = c.rope_layer.get(il).copied().unwrap_or(true);
                     g.gemm_dense(q, t, hm, ne, at(l.a), nh * qs, 0)?;
                     g.rms_norm(at(l.a), qs, qn.ptr, at(l.b), hd, hd, t * nh, eps)?;
+                    self.kvmem_capture_q(il, &pf.slab, l.b)?;
                     if use_rope { self.rope_chunk(at(l.b), hd, t, nh, rope)?; }
                     g.gemm_dense(k, t, hm, ne, kraw, kv, SAME_X)?;
                     g.gemm_dense(v, t, hm, ne, vv, kv, SAME_X)?;
                     g.rms_norm(kraw, hd, kn.ptr, kk, hd, hd, t * nkv, eps)?;
+                    self.kvmem_capture_kv(il, &pf.slab, l.c + n * kv, l.c + 2 * n * kv)?;
                     if use_rope { self.rope_chunk(kk, hd, t, nkv, rope)?; }
                     g.kv_store(kk, vv, kc[self.cur].addr(), vc[self.cur].addr(), kv, t, step, hd)?;
                     pp.mark(&**g, pf_prof::ATTN_PROJ)?;

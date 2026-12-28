@@ -6,8 +6,9 @@ KVMem 把长对话历史保存在主机内存（可溢出到磁盘 `STRATKM` 文
 
 ## 前置条件
 
-- 支持 CUDA 与 Vulkan 后端（HIP 不支持）；KV 缓存必须是对称 f16（`--kv f16`，不支持 `--k/--v` 拆分、turbo、q8/q4 缓存）。
+- 支持 CUDA 与 Vulkan 后端（HIP 不支持）；KV 缓存需为对称非 turbo 模式（`--kv f16|q8|q4|q2|q5`，不支持 `--k/--v` 拆分或 turbo）。
   CUDA 使用 pinned host 视图 staging，Vulkan 使用可分页 staging。
+- q8/q4/q2/q5 缓存通过 prefill 阶段的 raw K/V 截获工作；精确前缀复用（`--kvmem-prefix-cache`）、普通路径增量记录与回复尾部提交目前仅 f16 缓存启用。
 - 仅主引擎单槽（`--parallel 1`）、纯文本（不支持图像 / M-RoPE）。
 - 模型不能有 MTP draft（`--mtp 0`）、QSA indexer、PLE、attention sinks、滑动窗口注意力层，或 spark / minicpm5
   特殊注意力路径。不满足时启动会打印 `kvmem: disabled: ...` 并保持关闭，原有行为不变。
@@ -50,8 +51,8 @@ KVMem 把长对话历史保存在主机内存（可溢出到磁盘 `STRATKM` 文
 
 ## 当前限制
 
-- 查询向量使用历史尾部 64 token 的 raw K 作为 Q 代理（Phase 0 已验证召回）；真实 raw Q 截获尚未接入。
-- 仅支持 f16 KV 缓存；q8/q4 缓存需要 raw K 截获后才能真正启用。
+- 查询向量优先使用历史尾部 64 token 的真实 raw Q（QK-norm 后、RoPE 前，按 GQA 分组平均到 KV 头）；
+  当前缀复用覆盖了尾部部分 token 或 `n_head % n_head_kv != 0` 时回退到 raw K 代理。
 - `--parallel > 1` 多槽、QSA/PLE、图像/M-RoPE 尚未支持。
 - `STRATKM` 溢出文件是运行时二级缓存（进程内有效，重启清空），跨进程 workspace 持久化/暖启动尚未实现。
 - 视图安装目前每次重建（未做差分更新与分层双缓冲流水）。

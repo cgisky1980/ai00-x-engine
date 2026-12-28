@@ -454,6 +454,9 @@ pub trait Backend: Send {
     /// format). `kv_row_words` is the size of one K buffer plus one V buffer.
     fn kv_words(&self, n: usize, hd: usize) -> usize;
     fn kv_words_v(&self, n: usize, hd: usize) -> usize { self.kv_words(n, hd) }
+    /// K/V cache quantization modes (0 f16, 1 q8, 2 q4, 3 q2, 4-6 turbo, 7 q5; `u32::MAX` when unknown).
+    fn kv_k_mode(&self) -> u32 { u32::MAX }
+    fn kv_v_mode(&self) -> u32 { u32::MAX }
     fn kv_row_words(&self, n: usize, hd: usize) -> usize { self.kv_words(n, hd) + self.kv_words_v(n, hd) }
     /// GEMM over a tile list: for each tile, positions m0 .. m0 + cnt get y[m, 0..rows] = W_tile x[xrow[m]] (x row m
     /// when `xrow` is 0). `tiles` is a device array of [w, m0 | cnt << 32]. `act`: 0 stores, 1 computes

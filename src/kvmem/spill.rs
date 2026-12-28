@@ -66,9 +66,23 @@ impl SpillStore {
         ensure!(slot_bytes >= 16 && slot_bytes <= u32::MAX as usize, "kvmem nvme: bad slot size {slot_bytes}");
         ensure!(n_slots > 0 && n_slots <= u32::MAX as usize, "kvmem nvme: no slots");
         std::fs::create_dir_all(dir).with_context(|| format!("kvmem nvme: cannot create {}", dir.display()))?;
-        let path = dir.join("kvmem.stratkm");
-        let mut file = File::options().read(true).write(true).create(true).truncate(true).open(&path)
-            .with_context(|| format!("kvmem nvme: cannot open {}", path.display()))?;
+        let mut path = dir.join("kvmem.stratkm");
+        let open = |p: &Path| File::options().read(true).write(true).create(true).truncate(true).open(p);
+        let mut file = match open(&path) {
+            Ok(f) => f,
+            Err(_) => {
+                // A previous process may still hold a mapped section of the old file (Windows error 1224): drop it and
+                // retry, and as a last resort spill into a per-process file.
+                let _ = std::fs::remove_file(&path);
+                match open(&path) {
+                    Ok(f) => f,
+                    Err(_) => {
+                        path = dir.join(format!("kvmem.{}.stratkm", std::process::id()));
+                        open(&path).with_context(|| format!("kvmem nvme: cannot open {}", path.display()))?
+                    }
+                }
+            }
+        };
         let mut header = [0u8; HEADER_LEN];
         header[..8].copy_from_slice(MAGIC);
         header[8..12].copy_from_slice(&VERSION.to_le_bytes());

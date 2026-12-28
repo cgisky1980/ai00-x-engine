@@ -2513,9 +2513,11 @@ impl Backend for Vk {
         ensure!(!turbo || hd % 128 == 0, "turbo KV cache: head_dim {hd} is not a multiple of 128");
         self.run("kv_store", &[], [(n * t).div_ceil(256), 1, 1], &[&k, &v, &kc, &vc, &step, &(n as u32), &((n * t) as u32), &(hd as u32)])
     }
+    fn kv_k_mode(&self) -> u32 { self.0.kv_k_mode }
+    fn kv_v_mode(&self) -> u32 { self.0.kv_v_mode }
     fn kvmem_view_store_f16(&self, k: u64, v: u64, kc: u64, vc: u64, n: usize, nkv: usize, hd: usize, n_rot: usize, step: u64, base: f32) -> anyhow::Result<()> {
-        ensure!(hd % 32 == 0, "kvmem_view_store_f16: head_dim {hd} is not a multiple of 32");
-        ensure!(n_rot % 2 == 0 && n_rot <= hd.min(512), "kvmem_view_store_f16: n_rot {n_rot} for head_dim {hd}");
+        ensure!(hd.is_multiple_of(32), "kvmem_view_store_f16: head_dim {hd} is not a multiple of 32");
+        ensure!(n_rot.is_multiple_of(2) && n_rot <= hd.min(512), "kvmem_view_store_f16: n_rot {n_rot} for head_dim {hd}");
         let (km, vm) = (self.0.kv_k_mode, self.0.kv_v_mode);
         ensure!(!crate::cuda::kv_turbo(km) && !crate::cuda::kv_turbo(vm),
             "kvmem_view_store_f16: turbo KV cache is not supported yet (k={km}, v={vm})");

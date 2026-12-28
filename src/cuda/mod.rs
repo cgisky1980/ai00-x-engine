@@ -1005,7 +1005,7 @@ impl Gpu {
         Self::with_kv_modes(device, kv_k_mode(), kv_v_mode())
     }
 
-    fn with_kv_modes(device: usize, kv_k_mode: u32, kv_v_mode: u32) -> anyhow::Result<Gpu> {
+    pub(crate) fn with_kv_modes(device: usize, kv_k_mode: u32, kv_v_mode: u32) -> anyhow::Result<Gpu> {
         // `STRATA_CUDA_QSA_GATHER` and the auto factor, parsed once here; `Auto` resolves against the model's QSA top-k.
         let (qsa_policy, qsa_diag) = parse_qsa_gather_policy(
             std::env::var("STRATA_CUDA_QSA_GATHER").ok().as_deref(),
@@ -3397,6 +3397,9 @@ impl Backend for Gpu {
         }
         Ok(())
     }
+
+    fn kv_k_mode(&self) -> u32 { self.kv_k_mode }
+    fn kv_v_mode(&self) -> u32 { self.kv_v_mode }
 
     #[allow(clippy::too_many_arguments)]
     fn kvmem_view_store(&self, k: u64, v: u64, kc: u64, vc: u64, n: usize, nkv: usize, hd: usize, n_rot: usize, step: u64, base: f32) -> anyhow::Result<()> {

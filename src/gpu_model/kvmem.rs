@@ -7,6 +7,7 @@
 //! restored, and the query tokens are replayed on top of the view.
 
 use super::{GpuModel, Mixer};
+use crate::backend::Buf;
 use crate::kvmem::{KvGeom, KvMemConfig, KvMemManager, KvMemStats, QueryVectors, ViewDevice};
 use anyhow::{ensure, Context};
 use half::f16;
@@ -74,6 +75,24 @@ pub(super) struct PendingTail {
     row0: usize,
 }
 
+/// Raw K/V/Q capture arm for one prefill chunk (`prefill_chunk_to` copies these rows into `CaptureBufs`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CaptureArm {
+    pub(super) k_skip: usize,
+    pub(super) k_take: usize,
+    pub(super) q_skip: usize,
+    pub(super) q_take: usize,
+}
+
+/// Device buffers for the raw (pre-RoPE, f32) K/V of every attention layer and raw Q of the sampled layers of one
+/// prefill chunk. K/V capacity is `cap_rows` tokens; Q capacity is `QUERY_TOKENS` tokens.
+pub(super) struct CaptureBufs {
+    pub(super) cap_rows: usize,
+    pub(super) k: Vec<Buf>,
+    pub(super) v: Vec<Buf>,
+    pub(super) q: Vec<Buf>,
+}
+
 /// Per-model KVMem state.
 pub(super) struct KvMemState {
     pub(super) mgr: KvMemManager,
@@ -86,6 +105,14 @@ pub(super) struct KvMemState {
     pub(super) fallbacks: u64,
     /// The tail of the prompt most recently prefilled, awaiting `kvmem_commit_tail` with the reply.
     pub(super) pending: Option<PendingTail>,
+    /// Whether the KV cache is f16 (inverse-RoPE row reads work; q8/q4 need the capture path).
+    pub(super) f16_cache: bool,
+    /// Model layer index -> attention-layer index (`attn_layers`).
+    pub(super) layer_to_attn: Vec<Option<usize>>,
+    /// Attention-layer index -> sampled-layer slot (`mgr.sample()`).
+    pub(super) sample_of_attn: Vec<Option<usize>>,
+    pub(super) cap: Option<CaptureBufs>,
+    pub(super) arm: Option<CaptureArm>,
 }
 
 /// Appends `k[..][from_tok..to_tok]` rows of the sampled layers to the Mean-K query ring (last `qwin` tokens).
@@ -96,6 +123,32 @@ fn push_tail_q(tail_q: &mut [Vec<f32>], k: &RawLayers, sample: &[usize], from_to
     for (si, &ai) in sample.iter().enumerate() {
         for t in from_tok..to_tok {
             tail_q[si].extend(k[ai][t * row..(t + 1) * row].iter().map(|&u| f16::from_bits(u).to_f32()));
+        }
+        let keep_floats = qwin * row;
+        if tail_q[si].len() > keep_floats {
+            let cut = tail_q[si].len() - keep_floats;
+            tail_q[si].drain(..cut);
+        }
+    }
+}
+
+/// Appends raw Q rows (`[token][n_head][head_dim]` f32 per sampled layer) to the query ring, averaging each GQA group
+/// of query heads into its KV head (`[token][n_kv][head_dim]`). `nh` must be a multiple of `nkv`.
+fn push_tail_q_raw(tail_q: &mut [Vec<f32>], qraw: &[Vec<f32>], nh: usize, nkv: usize, hd: usize, qwin: usize) {
+    let group = nh / nkv;
+    let row = nkv * hd;
+    for (si, src) in qraw.iter().enumerate() {
+        let tokens = src.len() / (nh * hd);
+        for t in 0..tokens {
+            let mut out = vec![0f32; row];
+            for h in 0..nh {
+                let g = h / group;
+                let base = (t * nh + h) * hd;
+                for i in 0..hd { out[g * hd + i] += src[base + i]; }
+            }
+            let inv = 1.0 / group as f32;
+            for v in &mut out { *v *= inv; }
+            tail_q[si].extend_from_slice(&out);
         }
         let keep_floats = qwin * row;
         if tail_q[si].len() > keep_floats {
@@ -152,10 +205,10 @@ impl GpuModel<'_> {
         ensure!(!c.attn_sinks, "attention sinks are not supported");
         ensure!(!c.spark() && c.arch != "minicpm5_moe", "this attention variant is not supported yet");
         ensure!(c.n_rot.is_multiple_of(2) && c.n_rot <= c.head_dim, "unsupported RoPE dimensions {} / {}", c.n_rot, c.head_dim);
-        let row = c.n_head_kv * c.head_dim;
-        let total = self.ctx * row;
-        ensure!(self.gpu.kv_words(total, c.head_dim) == total && self.gpu.kv_words_v(total, c.head_dim) == total,
-            "needs a symmetric f16 KV cache (--kv f16, no --k/--v split or turbo)");
+        let (km, vm) = (self.gpu.kv_k_mode(), self.gpu.kv_v_mode());
+        ensure!(matches!(km, 0 | 1 | 2 | 3 | 7) && km == vm,
+            "needs a symmetric non-turbo KV cache (--kv f16|q8|q4|q2|q5; got k={km}, v={vm})");
+        let f16_cache = km == 0;
         let mut attn_layers = Vec::new();
         for (i, l) in self.layers.iter().enumerate() {
             if !matches!(l.mixer, Mixer::Attn { .. }) {
@@ -189,12 +242,23 @@ impl GpuModel<'_> {
         }
         let geom = KvGeom { n_attn: attn_layers.len(), nkv: c.n_head_kv, head_dim: c.head_dim, n_rot: c.n_rot, rope_base: c.rope_base };
         let mgr = KvMemManager::new(cfg, geom.clone())?;
-        crate::say!("kvmem: enabled on {} attention layer(s), block {} tokens, view budget {}, gen budget {}, sink {}, recent {}, workspace {} tokens, store {} MB",
+        let mut layer_to_attn = vec![None; c.n_layer];
+        for (ai, &i) in attn_layers.iter().enumerate() {
+            if self.first + i < layer_to_attn.len() { layer_to_attn[self.first + i] = Some(ai); }
+        }
+        let mut sample_of_attn = vec![None; attn_layers.len()];
+        for (si, &ai) in mgr.sample().iter().enumerate() { sample_of_attn[ai] = Some(si); }
+        crate::say!("kvmem: enabled on {} attention layer(s), block {} tokens, view budget {}, gen budget {}, sink {}, recent {}, workspace {} tokens, store {} MB, kv mode {km}",
             attn_layers.len(), mgr.config().block_tokens, mgr.config().budget_tokens, mgr.config().gen_budget,
             mgr.config().sink_tokens, mgr.config().recent_tokens, mgr.config().workspace_tokens, mgr.config().cpu_bytes >> 20);
-        self.kvmem = Some(KvMemState { mgr, dev: ViewDevice::new(), geom, attn_layers, last: None, requests: 0, fallbacks: 0, pending: None });
+        self.kvmem = Some(KvMemState {
+            mgr, dev: ViewDevice::new(), geom, attn_layers, last: None, requests: 0, fallbacks: 0, pending: None,
+            f16_cache, layer_to_attn, sample_of_attn, cap: None, arm: None,
+        });
         Ok(())
     }
+
+    pub(super) fn kvmem_f16_cache(&self) -> bool { self.kvmem.as_ref().is_some_and(|k| k.f16_cache) }
 
     pub fn kvmem_enabled(&self) -> bool { self.kvmem.is_some() }
     pub fn kvmem_stats(&self) -> Option<KvMemStats> { self.kvmem.as_ref().map(|k| k.mgr.stats()) }
@@ -245,10 +309,103 @@ impl GpuModel<'_> {
         Ok((ks, vs))
     }
 
+    /// Allocates the raw capture buffers (K/V for `pf_chunk` tokens of every attention layer, raw Q for `QUERY_TOKENS`
+    /// tokens of every sampled layer) when they are missing or too small.
+    fn kvmem_ensure_capture(&mut self) -> anyhow::Result<()> {
+        let chunk = self.pf_chunk().max(1);
+        let (n_attn, sample_len, row, nh, hd) = {
+            let k = self.kvmem.as_ref().context("kvmem not enabled")?;
+            (k.geom.n_attn, k.mgr.sample().len(), k.geom.row_elems(), self.m.cfg.n_head, k.geom.head_dim)
+        };
+        if self.kvmem.as_ref().is_some_and(|k| k.cap.as_ref().is_some_and(|c| c.cap_rows >= chunk)) {
+            return Ok(());
+        }
+        let kv_bytes = chunk * row * std::mem::size_of::<f32>();
+        let q_bytes = QUERY_TOKENS * nh * hd * std::mem::size_of::<f32>();
+        let mut k = Vec::with_capacity(n_attn);
+        let mut v = Vec::with_capacity(n_attn);
+        let mut q = Vec::with_capacity(sample_len);
+        for _ in 0..n_attn {
+            k.push(self.gpu.alloc(kv_bytes)?);
+            v.push(self.gpu.alloc(kv_bytes)?);
+        }
+        for _ in 0..sample_len { q.push(self.gpu.alloc(q_bytes)?); }
+        self.kvmem.as_mut().unwrap().cap = Some(CaptureBufs { cap_rows: chunk, k, v, q });
+        Ok(())
+    }
+
+    /// Called by `prefill_chunk_to` after Q normalization and before RoPE: copies the armed raw Q rows of the sampled
+    /// layers into the capture buffers.
+    pub(super) fn kvmem_capture_q(&self, il: usize, slab: &Buf, q_off: usize) -> anyhow::Result<()> {
+        let Some(k) = self.kvmem.as_ref() else { return Ok(()) };
+        let Some(arm) = k.arm else { return Ok(()) };
+        if arm.q_take == 0 { return Ok(()); }
+        let Some(ai) = k.layer_to_attn.get(il).copied().flatten() else { return Ok(()) };
+        let Some(si) = k.sample_of_attn.get(ai).copied().flatten() else { return Ok(()) };
+        let cap = k.cap.as_ref().context("kvmem: capture buffers missing")?;
+        let nh = self.m.cfg.n_head;
+        let hd = k.geom.head_dim;
+        let bytes = arm.q_take * nh * hd * std::mem::size_of::<f32>();
+        let src = 4 * (q_off + arm.q_skip * nh * hd);
+        self.gpu.dtod(slab, src, &cap.q[si], 0, bytes)?;
+        Ok(())
+    }
+
+    /// Called by `prefill_chunk_to` after K/V normalization and before RoPE: copies the armed raw K and V rows of the
+    /// attention layer into the capture buffers.
+    pub(super) fn kvmem_capture_kv(&self, il: usize, slab: &Buf, k_off: usize, v_off: usize) -> anyhow::Result<()> {
+        let Some(k) = self.kvmem.as_ref() else { return Ok(()) };
+        let Some(arm) = k.arm else { return Ok(()) };
+        if arm.k_take == 0 { return Ok(()); }
+        let Some(ai) = k.layer_to_attn.get(il).copied().flatten() else { return Ok(()) };
+        let cap = k.cap.as_ref().context("kvmem: capture buffers missing")?;
+        let row = k.geom.row_elems();
+        let bytes = arm.k_take * row * std::mem::size_of::<f32>();
+        let src = 4 * arm.k_skip * row;
+        self.gpu.dtod(slab, 4 * k_off + src, &cap.k[ai], 0, bytes)?;
+        self.gpu.dtod(slab, 4 * v_off + src, &cap.v[ai], 0, bytes)?;
+        Ok(())
+    }
+
+    /// Reads the armed capture buffers back to the host and disarms: returns raw K/V (f16 bits) of `k_take` tokens
+    /// and raw Q (f32) of `q_take` tokens per sampled layer.
+    fn kvmem_take_capture(&mut self) -> anyhow::Result<(RawLayers, RawLayers, Vec<Vec<f32>>, CaptureArm)> {
+        let arm = self.kvmem.as_mut().and_then(|k| k.arm.take()).context("kvmem: no capture arm")?;
+        let (n_attn, sample_len, row, nh, hd) = {
+            let k = self.kvmem.as_ref().context("kvmem not enabled")?;
+            (k.geom.n_attn, k.mgr.sample().len(), k.geom.row_elems(), self.m.cfg.n_head, k.geom.head_dim)
+        };
+        let mut ks: RawLayers = Vec::with_capacity(n_attn);
+        let mut vs: RawLayers = Vec::with_capacity(n_attn);
+        for ai in 0..n_attn {
+            let (kf, vf) = if arm.k_take > 0 {
+                let cap = self.kvmem.as_ref().unwrap().cap.as_ref().unwrap();
+                let kf: Vec<f32> = self.gpu.get(&cap.k[ai], 0, arm.k_take * row)?;
+                let vf: Vec<f32> = self.gpu.get(&cap.v[ai], 0, arm.k_take * row)?;
+                (kf, vf)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            ks.push(kf.into_iter().map(|x| f16::from_f32(x).to_bits()).collect());
+            vs.push(vf.into_iter().map(|x| f16::from_f32(x).to_bits()).collect());
+        }
+        let mut qs = Vec::with_capacity(sample_len);
+        for si in 0..sample_len {
+            let qf: Vec<f32> = if arm.q_take > 0 {
+                let cap = self.kvmem.as_ref().unwrap().cap.as_ref().unwrap();
+                self.gpu.get(&cap.q[si], 0, arm.q_take * nh * hd)?
+            } else {
+                Vec::new()
+            };
+            qs.push(qf);
+        }
+        Ok((ks, vs, qs, arm))
+    }
+
     /// Records the history prefix of a normal (non-overflow) prompt into the workspace, reading the KV rows the
     /// prompt just wrote. Never fails the request: KVMem is an optimization for later overflow requests.
     pub(super) fn kvmem_record_normal(&mut self, tokens: &[u32], keep: usize) {
-        if self.kvmem.is_none() || keep == 0 || keep > tokens.len() || self.rope_offset != 0 || self.mrope || self.windowed(self.cur) {
+        if !self.kvmem_f16_cache() || self.kvmem.is_none() || keep == 0 || keep > tokens.len() || self.rope_offset != 0 || self.mrope || self.windowed(self.cur) {
             return;
         }
         let hist = &tokens[..keep];
@@ -272,6 +429,7 @@ impl GpuModel<'_> {
     /// The exact saved prefix this overflow prompt continues (`--kvmem-prefix-cache`): the saved state and the KV rows
     /// `0..hit` must still be those of `tokens[..hit]`.
     fn kvmem_saved_prefix(&self, tokens: &[u32], q0: usize) -> Option<usize> {
+        if !self.kvmem_f16_cache() { return None; }
         let hit = self.saved_ids.len();
         if hit == 0 || hit > q0 || self.saved_owner != self.owner || self.saved_pos != hit { return None; }
         if self.rope_offset != 0 || self.mrope || self.windowed(self.cur) { return None; }
@@ -284,7 +442,7 @@ impl GpuModel<'_> {
     /// `keep_reply` with the kept reply tokens.
     pub fn kvmem_commit_tail(&mut self, reply: &[u32]) -> anyhow::Result<()> {
         let Some(p) = self.kvmem.as_mut().and_then(|k| k.pending.take()) else { return Ok(()); };
-        if self.rope_offset != 0 || self.mrope || self.windowed(self.cur) { return Ok(()); }
+        if !self.kvmem_f16_cache() || self.rope_offset != 0 || self.mrope || self.windowed(self.cur) { return Ok(()); }
         let written = self.pos.saturating_sub(p.row0 + p.tokens.len()).min(reply.len());
         let total = p.tokens.len() + written;
         if total == 0 { return Ok(()); }
@@ -340,24 +498,28 @@ impl GpuModel<'_> {
         let mut raw_v: RawLayers = vec![Vec::new(); n_attn];
         let qwin = QUERY_TOKENS.min(q0);
         let tail_start = q0 - qwin;
+        let nh = self.m.cfg.n_head;
+        let nkv = geom.nkv;
+        let hd = geom.head_dim;
+        // Real raw Q (after QK-norm) for the Mean-K query ring when the GQA heads divide evenly and no saved-prefix
+        // rows inside the tail would lack a captured Q (then fall back to the raw K proxy for the tail).
+        let use_raw_q = nh.is_multiple_of(nkv) && start <= tail_start;
         let mut tail_q: Vec<Vec<f32>> = vec![Vec::new(); sample.len()];
         if start > 0 {
-            // Capture the already-computed rows needed for the workspace suffix and the query tail.
-            let cap_from = if start > tail_start { matched.min(tail_start) } else { start };
-            if cap_from < start {
-                let (k, v) = self.kvmem_read_rows(cap_from, start)?;
-                if matched < start {
-                    let (off, end) = ((matched - cap_from) * row, (start - cap_from) * row);
-                    for ai in 0..n_attn {
-                        raw_k[ai].extend_from_slice(&k[ai][off..end]);
-                        raw_v[ai].extend_from_slice(&v[ai][off..end]);
-                    }
-                }
-                if start > tail_start {
-                    push_tail_q(&mut tail_q, &k, &sample, tail_start - cap_from, start - cap_from, row, qwin);
+            // The saved prefix's KV rows still hold tokens[..start] (f16 inverse-RoPE read).
+            if matched < start {
+                let (k, v) = self.kvmem_read_rows(matched, start)?;
+                for ai in 0..n_attn {
+                    raw_k[ai].extend_from_slice(&k[ai]);
+                    raw_v[ai].extend_from_slice(&v[ai]);
                 }
             }
+            if !use_raw_q && start > tail_start {
+                let (k, _) = self.kvmem_read_rows(tail_start, start)?;
+                push_tail_q(&mut tail_q, &k, &sample, 0, start - tail_start, row, qwin);
+            }
         }
+        self.kvmem_ensure_capture()?;
         let mut p = start;
         while p < q0 {
             let end = (p + chunk).min(q0);
@@ -370,19 +532,42 @@ impl GpuModel<'_> {
                 self.pos -= d;
                 self.gpu.graph_clear()?;
             }
-            let row0 = self.pos;
             self.kv_room(ch.len())?;
-            self.prefill_chunk_to(ch, None, None, None)?;
-            let (k, v) = self.kvmem_read_rows(row0, row0 + ch.len())?;
-            let from = matched.saturating_sub(p);
-            if from < ch.len() {
-                for ai in 0..n_attn {
-                    raw_k[ai].extend_from_slice(&k[ai][from * row..]);
-                    raw_v[ai].extend_from_slice(&v[ai][from * row..]);
+            let cap_from = matched.min(tail_start).max(p);
+            let k_skip = cap_from - p;
+            let k_take = end.saturating_sub(cap_from);
+            let q_from = tail_start.max(p);
+            let q_skip = q_from - p;
+            let q_take = if use_raw_q { end.saturating_sub(q_from) } else { 0 };
+            let armed = k_take > 0 || q_take > 0;
+            if armed {
+                self.kvmem.as_mut().unwrap().arm = Some(CaptureArm { k_skip, k_take, q_skip, q_take });
+            }
+            let r = self.prefill_chunk_to(ch, None, None, None);
+            if let Err(e) = r {
+                if let Some(k) = self.kvmem.as_mut() { k.arm = None; }
+                return Err(e);
+            }
+            if armed {
+                let (k, v, qraw, _) = self.kvmem_take_capture()?;
+                if k_take > 0 {
+                    let raw_off = matched.saturating_sub(cap_from) * row;
+                    let raw_end = (end - cap_from) * row;
+                    if raw_off < raw_end {
+                        for ai in 0..n_attn {
+                            raw_k[ai].extend_from_slice(&k[ai][raw_off..raw_end]);
+                            raw_v[ai].extend_from_slice(&v[ai][raw_off..raw_end]);
+                        }
+                    }
+                    if !use_raw_q {
+                        let toff = tail_start.saturating_sub(cap_from);
+                        push_tail_q(&mut tail_q, &k, &sample, toff, k_take, row, qwin);
+                    }
+                }
+                if q_take > 0 {
+                    push_tail_q_raw(&mut tail_q, &qraw, nh, nkv, hd, qwin);
                 }
             }
-            let tfrom = tail_start.saturating_sub(p);
-            push_tail_q(&mut tail_q, &k, &sample, tfrom, ch.len(), row, qwin);
             p = end;
         }
         self.save_state()?;
@@ -518,17 +703,17 @@ mod tests {
 
     /// The KVMem overflow path on a tiny dense model: a prompt beyond the view budget is ingested, planned,
     /// installed and replayed, both when the history fits `--ctx` and when it rolls past it.
-    #[test]
-    fn overflow_prefill_runs_on_a_tiny_model() {
-        let dir = std::env::temp_dir().join(format!("strata_kvmem_overflow_{}", std::process::id()));
+    fn run_overflow_test(kind: Option<&str>) {
+        let tag = kind.unwrap_or("default");
+        let dir = std::env::temp_dir().join(format!("strata_kvmem_overflow_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tiny.gguf");
         crate::testutil::make_qwen3(&path, 0);
         let gg = Gguf::open(&path).unwrap();
         let m = Model::load(&gg).unwrap();
-        let Ok(bk) = crate::backend::open(Some("cuda"), 0) else {
-            eprintln!("SKIP: no CUDA backend");
+        let Ok(bk) = crate::backend::open(kind, 0) else {
+            eprintln!("SKIP: no backend {kind:?}");
             std::fs::remove_dir_all(&dir).ok();
             return;
         };
@@ -582,6 +767,44 @@ mod tests {
         assert!(!rep3.fallback);
         assert_eq!(rep3.reused_workspace_tokens, 149 + 1 + 3, "workspace should hold prompt tail + reply");
         assert_eq!(rep3.workspace_tokens, keep);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn overflow_prefill_runs_on_a_tiny_model() { run_overflow_test(Some("cuda")); }
+
+    #[test]
+    fn overflow_prefill_runs_on_vulkan_tiny_model() { run_overflow_test(Some("vulkan")); }
+
+    /// Quantized symmetric KV caches (q8 / q4) work through the raw capture path: the history ingest no longer reads
+    /// the cache rows back, and the view kernel stores into the quantized cache.
+    #[test]
+    fn overflow_prefill_runs_with_quantized_kv_cache() {
+        let dir = std::env::temp_dir().join(format!("strata_kvmem_qkv_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.gguf");
+        crate::testutil::make_qwen3(&path, 0);
+        let gg = Gguf::open(&path).unwrap();
+        let m = Model::load(&gg).unwrap();
+        for mode in [1u32, 2u32] {
+            let Ok(gpu) = crate::cuda::Gpu::with_kv_modes(0, mode, mode) else {
+                eprintln!("SKIP: no CUDA backend");
+                break;
+            };
+            let ctx = 96usize;
+            let mut gm = GpuModel::load(&m, Box::new(gpu), ctx, 32, 0, 0).unwrap();
+            gm.enable_kvmem(tiny_cfg()).unwrap();
+            assert!(!gm.kvmem_f16_cache());
+            let ids: Vec<u32> = (0..48).map(|i| (i % 7 + 1) as u32).collect();
+            let (logits, reused) = gm.prefill_cached(&ids, 0, ids.len() - 1).unwrap();
+            assert_eq!(logits.len(), m.cfg.n_vocab);
+            assert!(logits.iter().all(|v| v.is_finite()), "mode {mode}");
+            assert_eq!(reused, 23);
+            let rep = gm.kvmem_report().unwrap();
+            assert!(!rep.fallback, "mode {mode} fell back");
+            assert_eq!(rep.workspace_tokens, 47);
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
