@@ -1,0 +1,128 @@
+#version 460
+layout(local_size_x=256) in;
+#include "common.glsl"
+layout(buffer_reference, std430, buffer_reference_align=8) buffer Rng { uint64_t state; };
+layout(push_constant) uniform P {
+    F32 logits; I32 hist; Rng rng; I32 result;
+    uint base; uint n; int extra; int len; int last;
+    float penalty; float presence; float frequency; float temp;
+    uint topk; float topp; float minp; uint track;
+} p;
+layout(constant_id=1) const uint CAP=2048;
+shared float weights[CAP];
+shared int ids[CAP];
+
+float score(int id) {
+    float v=p.logits.v[p.base+uint(id)];
+    int count=0;
+    int start=p.last<0 ? 0 : max(0,p.len-p.last);
+    for (int j=start; j<p.len; ++j) if (p.hist.v[j]==id) ++count;
+    if (count>0) {
+        v=v>0 ? v/p.penalty : v*p.penalty;
+        v-=p.presence+p.frequency*float(count);
+    }
+    return v;
+}
+float draw() {
+    uint64_t r=p.rng.state;
+    r^=r<<13; r^=r>>7; r^=r<<17;
+    p.rng.state=r;
+    return float(uint(r>>40))*(1.0/16777216.0);
+}
+void emitId(int id) {
+    p.result.v[0]=id;
+    if (id>=0 && p.track!=0) p.hist.v[p.len]=id;
+}
+float weight(float v,float peak) {
+    float x=(v-peak)/p.temp;
+    return x > -20.0 ? exp(x) : 0.0;
+}
+void main() {
+    uint tid=gl_LocalInvocationID.x;
+    uint m=p.n+uint(p.extra>=0);
+    float best=-1.0/0.0;
+    int winner=2147483647;
+    for (uint i=tid;i<m;i+=256) {
+        int id=i<p.n ? int(i) : p.extra;
+        float v=score(id);
+        if (v>best || (v==best && id<winner)) { best=v; winner=id; }
+    }
+    weights[tid]=best;
+    ids[tid]=winner;
+    barrier();
+    for (uint d=128;d>0;d>>=1) {
+        if (tid<d) {
+            float v=weights[tid+d];
+            int id=ids[tid+d];
+            if (v>weights[tid] || (v==weights[tid] && id<ids[tid])) {
+                weights[tid]=v; ids[tid]=id;
+            }
+        }
+        barrier();
+    }
+    float peak=weights[0];
+    int pick=ids[0];
+    barrier();
+    if (p.temp<=0 || isinf(peak) || isnan(peak)) {
+        if (tid==0) emitId(isinf(peak) || isnan(peak) ? -1 : pick);
+        return;
+    }
+    // Full-vocabulary ASR: select a lane by its probability mass, then scan that lane.
+    if (m>4096) {
+        float sum=0;
+        for (uint i=tid;i<m;i+=256) sum+=weight(score(int(i)),peak);
+        weights[tid]=sum;
+        barrier();
+        if (tid==0) {
+            float total=0;
+            for (uint j=0;j<256;j++) total+=weights[j];
+            float target=draw()*total;
+            uint lane=0;
+            while (lane<255 && target>=weights[lane]) target-=weights[lane++];
+            for (uint j=lane;j<m;j+=256) {
+                target-=weight(score(int(j)),peak);
+                if (target<0) { pick=int(j); break; }
+            }
+            emitId(pick);
+        }
+        return;
+    }
+    for (uint i=tid;i<CAP;i+=256) {
+        int id=i<p.n ? int(i) : p.extra;
+        ids[i]=i<m ? id : 2147483647;
+        weights[i]=i<m ? weight(score(id),peak) : 0;
+    }
+    barrier();
+    // Bitonic merge, one lane per disjoint pair. Lower token id wins ties.
+    for (uint k=2;k<=CAP;k*=2) {
+        for (uint d=k/2;d>0;d/=2) {
+            for (uint j=tid;j<CAP/2;j+=256) {
+                uint a=j+(j & ~(d-1)), b=a+d;
+                float wa=weights[a], wb=weights[b];
+                int ia=ids[a], ib=ids[b];
+                if ((wb>wa || (wb==wa && ib<ia)) == ((a&k)==0)) {
+                    weights[a]=wb; weights[b]=wa; ids[a]=ib; ids[b]=ia;
+                }
+            }
+            barrier();
+        }
+    }
+    if (tid!=0) return;
+    uint limit=p.topk==0 ? m : min(m,p.topk);
+    float total=0;
+    for (uint j=0;j<limit;j++) total+=weights[j];
+    float threshold=p.minp>0 ? pow(p.minp,1.0/p.temp) : 0;
+    float sum=0;
+    uint count=0;
+    while (count<limit && weights[count]>0 && weights[count]>=threshold) {
+        sum+=weights[count++];
+        if (sum>=p.topp*total) break;
+    }
+    if (count==0) { emitId(-1); return; }
+    float target=draw()*sum;
+    for (uint j=0;j<count;j++) {
+        pick=ids[j]; target-=weights[j];
+        if (target<0) break;
+    }
+    emitId(pick);
+}

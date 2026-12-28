@@ -591,7 +591,9 @@ impl TtsServer {
         let pg: &'static Gguf = Box::leak(Box::new(Gguf::open(&predictor_path).with_context(|| format!("opening {}", predictor_path.display()))?));
         let ctx = opts.ctx.max(2048);
         let talker = TextLlm::load(tg, opts.gpu, ctx, 2048)?;
-        let mut predictor = TextLlm::load(pg, opts.gpu, 512, 256)?;
+        // Vulkan device addresses for codec tables and feedback must belong to the same VkDevice.
+        let shared = talker.gpu_backend().filter(|be| be.name() == "vulkan");
+        let mut predictor = TextLlm::load_shared(pg, opts.gpu, 512, 256, shared)?;
         crate::say!(
             "TTS talker/predictor loaded (gpu={}/{}, sampling={}/{})",
             talker.is_gpu(),

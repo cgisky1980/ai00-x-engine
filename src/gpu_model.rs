@@ -4275,7 +4275,10 @@ impl<'a> GpuModel<'a> {
         t.gpu.rms_norm(t.x.addr(), ne, norm_w.addr(), dst.addr(), ne, ne, 1, self.m.cfg.eps)
     }
 
-    /// Whether this model's backend runs the audio sampling kernels on the device (CUDA today).
+    // Talker and predictor share a Vulkan graph cache but capture different weights and buffers.
+    pub(crate) fn tag_audio_predictor(&mut self) { self.graph_tag = 1u64 << 62; }
+
+    /// Whether this model's backend runs the audio sampling kernels on the device.
     pub fn gpu_sampling(&self) -> bool { self.gpu.sample_supported() }
 
     /// Restrict the output head to `n` rows listed in a device buffer (`set_head_ids`), so each audio step only

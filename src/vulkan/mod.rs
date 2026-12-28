@@ -96,6 +96,8 @@ const SPV: &[(&str, &[u8])] = &[
     ("situ", include_bytes!("spv/situ.spv")),
     ("situ_q", include_bytes!("spv/situ_q.spv")),
     ("softcap", include_bytes!("spv/softcap.spv")),
+    ("audio_sample", include_bytes!("spv/audio_sample.spv")),
+    ("audio_rows", include_bytes!("spv/audio_rows.spv")),
     ("c2w", include_bytes!("spv/c2w.spv")),
     ("c2w_attn", include_bytes!("spv/c2w_attn.spv")),
     ("rwkv_ops", include_bytes!("spv/rwkv_ops.spv")),
@@ -1152,6 +1154,19 @@ impl Vk {
         self.run("rms_norm", &[self.0.llama, 0, 1, has_kv as u32], [rows, 1, 1], &[&x, &w, &out, &0u64, &(x_stride as u32), &(n as u32), &(n as u32), &eps, &step, &Ts(ts, self.0.fp64), &(per as u32), &(n_rot as u32), &0u64, &v, &kc, &vc, &kvt])
     }
     /// Record kernel `name` over `groups` workgroups with push constants `args`.
+    fn audio_sample(&self, a: &crate::backend::SampleArgs) -> anyhow::Result<bool> {
+        let m = a.n + usize::from(a.extra >= 0);
+        ensure!(m > 0 && a.hist_len <= crate::backend::GPU_SAMPLER_HIST - usize::from(a.track), "invalid sampling window or history");
+        let cap = if a.temp <= 0.0 || m > 4096 { 256 } else { m.next_power_of_two().max(256) };
+        ensure!(cap * 8 <= self.0.smem_limit as usize, "audio sample exceeds shared memory limit");
+        self.run("audio_sample", &[0, cap as u32], [1, 1, 1], &[
+            &a.logits, &a.hist, &a.rng, &a.out, &(a.base as u32), &(a.n as u32), &a.extra,
+            &(a.hist_len as i32), &a.last_n, &a.repeat, &a.presence, &a.frequency, &a.temp,
+            &(a.top_k.min(m) as u32), &a.top_p, &a.min_p, &(a.track as u32),
+        ])?;
+        Ok(true)
+    }
+
     fn vocoder(&self, op: u32, ptr: [u64; 5], count: usize, params: [usize; 5]) -> anyhow::Result<()> {
         if count == 0 { return Ok(()); }
         let groups = if op == 9 { count } else { count.div_ceil(256) };
@@ -1923,6 +1938,23 @@ impl Backend for Vk {
         self.run("rope_neox", &[], [heads / per, 1, 1], &[&x, &pos, &Ts(ts, self.0.fp64), &(stride as u32), &(per as u32), &(n_rot as u32), &0u32, &((n_rot / 2) as u32), &t, &y, &z, &period, &mask])
     }
     fn add(&self, x: u64, y: u64, n: usize) -> anyhow::Result<()> { self.run("add", &[], [n.div_ceil(256), 1, 1], &[&x, &y, &(n as u32)]) }
+    fn sample_supported(&self) -> bool { self.0.smem_limit >= 16384 }
+    fn sample_greedy(&self, a: &crate::backend::SampleArgs) -> anyhow::Result<bool> { self.audio_sample(a) }
+    fn sample_candidates(&self, a: &crate::backend::SampleArgs) -> anyhow::Result<bool> { self.audio_sample(a) }
+    fn sample_full(&self, a: &crate::backend::SampleArgs) -> anyhow::Result<bool> { self.audio_sample(a) }
+    fn fill_range_ids(&self, ids: u64, base: u64, n: usize) -> anyhow::Result<()> {
+        self.run("audio_rows", &[], [n.div_ceil(256), 1, 1], &[&0u64, &base, &ids, &(n as u32), &0u32, &0u32])
+    }
+    fn gather_row_by_code(&self, table: u64, rows: usize, code: u64, dst: u64, cols: usize) -> anyhow::Result<()> {
+        self.run("audio_rows", &[], [cols.div_ceil(256), 1, 1], &[&table, &code, &dst, &(cols as u32), &(rows as u32), &1u32])
+    }
+    fn tts_prompt_embed(&self, compact: u64, plan: u64, rows: usize, cols: usize, voice_codes: u64, tables: u64, codec0_rows: usize, codec_rest_rows: usize, speaker: u64, dst: u64) -> anyhow::Result<()> {
+        self.run("audio_rows", &[], [cols.div_ceil(256), rows, 1], &[
+            &compact, &plan, &dst, &(cols as u32), &(codec0_rows as u32), &2u32,
+            &voice_codes, &tables, &speaker, &(codec_rest_rows as u32),
+        ])
+    }
+
     fn c2w_supported(&self) -> bool { true }
     fn bias_add(&self, y: u64, bias: u64, rows: usize, n: usize) -> anyhow::Result<()> {
         self.vocoder(0, [y, bias, 0, 0, 0], rows * n, [n, 0, 0, 0, 0])
@@ -2629,6 +2661,52 @@ mod tests {
             let smem = spv_smem::shared_bytes("topk_rows", &[0, final_pass], 0).unwrap();
             assert!(smem <= 16384, "topk_rows pass {final_pass} needs {smem} bytes of shared memory");
         }
+    }
+
+    #[test]
+    fn vulkan_audio_sampling_matches_cpu() {
+        let Ok(vk) = Vk::new(0) else { eprintln!("SKIP: no Vulkan device"); return; };
+        let be: &dyn Backend = &vk;
+        let logits = be.alloc(8192 * 4).unwrap();
+        let hist = be.alloc(1024 * 4).unwrap();
+        let rng = be.alloc(8).unwrap();
+        let out = be.alloc(4).unwrap();
+        let mut cpu = crate::ops::Sampler::greedy();
+        cpu.temp = 0.7;
+        cpu.top_k = 50;
+        cpu.top_p = 0.85;
+        cpu.min_p = 0.01;
+        cpu.repeat = 1.15;
+        cpu.frequency = 0.2;
+        cpu.presence = 0.3;
+        cpu.rng = 42;
+        be.put(&[cpu.rng], &rng, 0).unwrap();
+        let data: Vec<f32> = (0..2048).map(|i| ((i * 17) % 2048) as f32 / 100.0).collect();
+        be.put(&data, &logits, 2048).unwrap();
+        let mut a = crate::backend::SampleArgs {
+            logits: logits.addr(), base: 2048, n: 2048, extra: -1, hist: hist.addr(), hist_len: 0,
+            last_n: 64, repeat: cpu.repeat, presence: cpu.presence, frequency: cpu.frequency,
+            temp: cpu.temp, top_k: cpu.top_k, top_p: cpu.top_p, min_p: cpu.min_p,
+            rng: rng.addr(), out: out.addr(), track: true,
+        };
+        for i in 0..16 {
+            a.hist_len = i;
+            assert!(be.sample_candidates(&a).unwrap());
+            assert_eq!(be.get::<u32>(&out, 0, 1).unwrap()[0] as usize, cpu.pick(&data).unwrap());
+        }
+        be.memset(&logits).unwrap();
+        be.put(&[40f32], &logits, 6000).unwrap();
+        a.base = 0;
+        a.n = 8192;
+        a.hist_len = 0;
+        a.top_k = 0;
+        a.top_p = 1.0;
+        a.min_p = 0.0;
+        assert!(be.sample_full(&a).unwrap());
+        assert_eq!(be.get::<u32>(&out, 0, 1).unwrap(), [6000]);
+        a.temp = 0.0;
+        assert!(be.sample_greedy(&a).unwrap());
+        assert_eq!(be.get::<u32>(&out, 0, 1).unwrap(), [6000]);
     }
 
     #[test]

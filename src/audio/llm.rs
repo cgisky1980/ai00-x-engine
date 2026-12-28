@@ -23,7 +23,7 @@ enum Mode {
     Gpu(Box<GpuModel<'static>>),
 }
 
-/// Where audio tokens are sampled: on the device from logits that never leave VRAM (CUDA), or on the CPU from
+/// Where audio tokens are sampled: on the device from logits that never leave VRAM, or on the CPU from
 /// downloaded logits. Both paths sample the same candidate window (`0..n` plus optional `extra`) and keep the same
 /// penalty history / RNG semantics.
 pub struct AudioSampler {
@@ -77,11 +77,15 @@ impl TextLlm {
     /// Load `g` as a CPU `Model` (fast matvec) and, when `gpu`, also onto GPU device 0 with a `gpu` context;
     /// a GPU load failure falls back to the CPU path with a log line.
     pub fn load(g: &'static Gguf, gpu: bool, ctx: usize, chunk: usize) -> Result<Self> {
+        Self::load_shared(g, gpu, ctx, chunk, None)
+    }
+
+    pub(super) fn load_shared(g: &'static Gguf, gpu: bool, ctx: usize, chunk: usize, shared: Option<&dyn Backend>) -> Result<Self> {
         let model: &'static Model<'static> = Box::leak(Box::new(Model::load_with_matvec(g, None, &[], true)?));
         let cfg = model.cfg.clone();
         let out_norm = model.w.get("output_norm.weight").context("output_norm.weight")?.to_f32();
         let mode = if gpu {
-            match Self::gpu_mode(model, ctx, chunk) {
+            match Self::gpu_mode(model, ctx, chunk, shared) {
                 Ok(m) => m,
                 Err(e) if std::env::var_os("AI00_AUDIO_BACKEND").is_some() => return Err(e),
                 Err(e) => {
@@ -95,12 +99,16 @@ impl TextLlm {
         Ok(Self { model, mode, out_norm, cfg, tok_emb_dev: None })
     }
 
-    fn gpu_mode(model: &'static Model<'static>, ctx: usize, chunk: usize) -> Result<Mode> {
-        let be = crate::backend::open(std::env::var("AI00_AUDIO_BACKEND").ok().as_deref(), 0).context("opening GPU device 0")?;
+    fn gpu_mode(model: &'static Model<'static>, ctx: usize, chunk: usize, shared: Option<&dyn Backend>) -> Result<Mode> {
+        let be = match shared {
+            Some(backend) => backend.share()?,
+            None => crate::backend::open(std::env::var("AI00_AUDIO_BACKEND").ok().as_deref(), 0).context("opening GPU device 0")?,
+        };
         crate::say!("audio: decoder backend {}", be.name());
         let types = crate::gpu_model::gpu_weight_types(model.w.g);
         be.preflight(&types, false).context("GPU preflight")?;
-        let g = GpuModel::load(model, be, ctx, chunk, 0, 0).context("GpuModel::load")?;
+        let mut g = GpuModel::load(model, be, ctx, chunk, 0, 0).context("GpuModel::load")?;
+        if shared.is_some() { g.tag_audio_predictor(); }
         Ok(Mode::Gpu(Box::new(g)))
     }
 
@@ -191,7 +199,7 @@ impl TextLlm {
         self.pos()
     }
 
-    /// Whether device sampling is available: GPU forward on a backend with the sampling kernels (CUDA).
+    /// Whether device sampling is available on the active GPU backend.
     pub fn gpu_sampling(&self) -> bool {
         matches!(&self.mode, Mode::Gpu(g) if g.gpu_sampling())
     }

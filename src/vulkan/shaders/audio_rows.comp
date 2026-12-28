@@ -1,0 +1,33 @@
+#version 460
+layout(local_size_x=256) in;
+#include "common.glsl"
+layout(buffer_reference, std430, buffer_reference_align=8) buffer Tables { F32 v[]; };
+layout(push_constant) uniform P {
+    F32 x; I32 ids; F32 dst; uint cols; uint rows; uint op;
+    I32 voice; Tables tables; F32 speaker; uint rest;
+} p;
+void main() {
+    uint i=gl_GlobalInvocationID.x;
+    if (i>=p.cols) return;
+    if (p.op==0) {
+        I32(p.dst).v[i]=p.ids.v[0]+int(i);
+    } else if (p.op==1) {
+        uint id=uint(p.ids.v[0]);
+        p.dst.v[i]=id<p.rows ? p.x.v[id*p.cols+i] : 0;
+    } else {
+        uint r=gl_WorkGroupID.y;
+        uint slot=uint(p.ids.v[4*r]);
+        int kind=p.ids.v[4*r+1];
+        uint arg=uint(p.ids.v[4*r+2]);
+        float a=0;
+        if (kind==0) a=p.x.v[i];
+        else if (kind==1 && arg<p.rows) a=p.tables.v[0].v[arg*p.cols+i];
+        else if (kind==2) {
+            for (uint j=0;j<16;j++) {
+                uint code=uint(p.voice.v[16*arg+j]);
+                if (code<(j==0 ? p.rows : p.rest)) a+=p.tables.v[j].v[code*p.cols+i];
+            }
+        } else if (kind==3) a=p.speaker.v[i];
+        p.dst.v[r*p.cols+i]=p.x.v[slot*p.cols+i]+a;
+    }
+}
