@@ -634,6 +634,8 @@ impl TtsServer {
         crate::say!("TTS on-GPU code2wav: {}", c2w_dev.is_some());
         let window_schedule = match std::env::var("STRATA_TTS_FIRST_WINDOW").ok().and_then(|v| v.parse::<usize>().ok()) {
             Some(n) => vec![n.clamp(1, 72)],
+            // With a CPU vocoder, doubling the next window can exhaust the playback buffer.
+            None if talker.gpu_backend().is_some_and(|be| be.name() == "vulkan") && c2w_dev.is_none() => vec![6; MAX_STEPS.div_ceil(6)],
             None => vec![8, 16, 32],
         };
         Ok(Self {

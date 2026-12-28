@@ -67,7 +67,9 @@ impl Conv1d {
         let kdim = self.k * self.ic;
         let oc = self.oc;
         let mut out = vec![0f32; t * oc];
-        let chunk = 256usize;
+        // Early vocoder layers are wide but have very few time steps per streaming window.
+        // Keep at least one SIMD row tile per task, and bound scratch on long windows.
+        let chunk = t.div_ceil(rayon::current_num_threads()).next_multiple_of(8).clamp(8, 256);
         out.par_chunks_mut(chunk * oc).enumerate().for_each(|(ci, out_chunk)| {
             let m = out_chunk.len() / oc;
             let t0 = ci * chunk;
