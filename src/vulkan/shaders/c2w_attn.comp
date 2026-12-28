@@ -1,0 +1,24 @@
+#version 460
+layout(local_size_x=64) in;
+#include "common.glsl"
+layout(push_constant) uniform P {
+    F32 q; F32 k; F32 v; F32 outp;
+    uint base; uint prefix; uint cols; float scale;
+} p;
+void main() {
+    uint t = gl_WorkGroupID.x;
+    uint ch = gl_WorkGroupID.y*64+gl_LocalInvocationID.x;
+    uint pos = t*p.cols+ch;
+    uint start = max(t,p.prefix-min(p.prefix,p.base));
+    float q = p.q.v[pos], peak = -3.4e38, total = 0, acc = 0;
+    for (uint j=start; j<=t+p.prefix; ++j) {
+        uint at = j*p.cols+ch;
+        float score = block_sum(q*p.k.v[at])*p.scale;
+        float nextPeak = max(score,peak);
+        float a = exp(peak-nextPeak), b = exp(score-nextPeak);
+        total = total*a+b;
+        acc = acc*a+b*p.v.v[at];
+        peak = nextPeak;
+    }
+    p.outp.v[pos] = acc/total;
+}

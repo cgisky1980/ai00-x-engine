@@ -96,6 +96,8 @@ const SPV: &[(&str, &[u8])] = &[
     ("situ", include_bytes!("spv/situ.spv")),
     ("situ_q", include_bytes!("spv/situ_q.spv")),
     ("softcap", include_bytes!("spv/softcap.spv")),
+    ("c2w", include_bytes!("spv/c2w.spv")),
+    ("c2w_attn", include_bytes!("spv/c2w_attn.spv")),
     ("rwkv_ops", include_bytes!("spv/rwkv_ops.spv")),
     ("rwkv_tail", include_bytes!("spv/rwkv_tail.spv")),
     ("spark_mix", include_bytes!("spv/spark_mix.spv")),
@@ -1150,6 +1152,17 @@ impl Vk {
         self.run("rms_norm", &[self.0.llama, 0, 1, has_kv as u32], [rows, 1, 1], &[&x, &w, &out, &0u64, &(x_stride as u32), &(n as u32), &(n as u32), &eps, &step, &Ts(ts, self.0.fp64), &(per as u32), &(n_rot as u32), &0u64, &v, &kc, &vc, &kvt])
     }
     /// Record kernel `name` over `groups` workgroups with push constants `args`.
+    fn vocoder(&self, op: u32, ptr: [u64; 5], count: usize, params: [usize; 5]) -> anyhow::Result<()> {
+        if count == 0 { return Ok(()); }
+        let groups = if op == 9 { count } else { count.div_ceil(256) };
+        let gx = groups.min(65535);
+        let dims = params.map(|v| v as u32);
+        self.run("c2w", &[], [gx, groups.div_ceil(gx), 1], &[
+            &ptr[0], &ptr[1], &ptr[2], &ptr[3], &ptr[4], &op, &(count as u32),
+            &dims[0], &dims[1], &dims[2], &dims[3], &dims[4],
+        ])
+    }
+
     fn run(&self, name: &'static str, spec: &[u32], groups: [usize; 3], args: &[&dyn Arg]) -> anyhow::Result<()> {
         let mut pc = Vec::with_capacity(128);
         for a in args { a.put(&mut pc) }
@@ -1910,6 +1923,46 @@ impl Backend for Vk {
         self.run("rope_neox", &[], [heads / per, 1, 1], &[&x, &pos, &Ts(ts, self.0.fp64), &(stride as u32), &(per as u32), &(n_rot as u32), &0u32, &((n_rot / 2) as u32), &t, &y, &z, &period, &mask])
     }
     fn add(&self, x: u64, y: u64, n: usize) -> anyhow::Result<()> { self.run("add", &[], [n.div_ceil(256), 1, 1], &[&x, &y, &(n as u32)]) }
+    fn c2w_supported(&self) -> bool { true }
+    fn bias_add(&self, y: u64, bias: u64, rows: usize, n: usize) -> anyhow::Result<()> {
+        self.vocoder(0, [y, bias, 0, 0, 0], rows * n, [n, 0, 0, 0, 0])
+    }
+    fn c2w_quant_decode(&self, codes: u64, first_cb: u64, rest_cb: u64, sem: u64, ac: u64, frames: usize) -> anyhow::Result<()> {
+        self.vocoder(1, [codes, first_cb, rest_cb, sem, ac], frames * 256, [256, 0, 0, 0, 0])
+    }
+    fn c2w_conv_im2col(&self, x: u64, st: u64, col: u64, t: usize, ic: usize, k: usize, dilation: usize, pad: usize, kpad: usize) -> anyhow::Result<()> {
+        self.vocoder(2, [x, st, col, 0, 0], t * kpad, [ic, k, dilation, pad, kpad])
+    }
+    fn c2w_convt_scatter(&self, part: u64, y_full: u64, t: usize, oc: usize, stride: usize, kk: usize) -> anyhow::Result<()> {
+        self.vocoder(3, [part, y_full, 0, 0, 0], t * oc, [oc, kk, stride, 0, 0])
+    }
+    fn c2w_convt_finish(&self, y_full: u64, out: u64, st: u64, bias: u64, emit: usize, trim: usize, oc: usize) -> anyhow::Result<()> {
+        self.vocoder(4, [y_full, out, st, bias, 0], emit * oc, [oc, trim, 0, 0, 0])
+    }
+    fn c2w_dwconv(&self, x: u64, st: u64, out: u64, w: u64, bias: u64, t: usize, c: usize, k: usize) -> anyhow::Result<()> {
+        self.vocoder(5, [x, st, out, w, bias], t * c, [c, k, 0, 0, 0])
+    }
+    fn c2w_snake(&self, x: u64, a: u64, b: u64, n: usize, c: usize) -> anyhow::Result<()> {
+        self.vocoder(6, [x, a, b, 0, 0], n, [c, 0, 0, 0, 0])
+    }
+    fn c2w_gelu_tanh(&self, y: u64, n: usize) -> anyhow::Result<()> {
+        self.vocoder(7, [y, 0, 0, 0, 0], n, [1, 0, 0, 0, 0])
+    }
+    fn c2w_add_mul(&self, x: u64, y: u64, scale: u64, n: usize, cols: usize) -> anyhow::Result<()> {
+        self.vocoder(8, [x, y, scale, 0, 0], n, [cols, 0, 0, 0, 0])
+    }
+    fn c2w_post_conv(&self, x: u64, st: u64, w: u64, bias: u64, y: u64, t: usize, ic: usize, k: usize) -> anyhow::Result<()> {
+        self.vocoder(9, [x, st, w, bias, y], t, [ic, k, 0, 0, 0])
+    }
+    fn c2w_attn(&self, q: u64, kf: u64, vf: u64, out: u64, t: usize, base: usize, prefix: usize, kvch: usize, scale: f32) -> anyhow::Result<()> {
+        ensure!(kvch == 1024, "code2wav expects 16 heads of width 64");
+        self.run("c2w_attn", &[], [t, 16, 1], &[&q, &kf, &vf, &out, &(base as u32), &(prefix as u32), &(kvch as u32), &scale])
+    }
+    fn qwen3a_ln(&self, x: u64, bias: u64, w: u64, b: u64, out: u64, rows: usize, n: usize, eps: f32) -> anyhow::Result<()> {
+        if bias != 0 { self.bias_add(x, bias, rows, n)?; }
+        self.rwkv_ln(x, n, 0, w, b, out, rows, n, eps)
+    }
+
     fn rwkv_supported(&self) -> bool { true }
     fn rwkv_ln(&self, x: u64, x_stride: usize, res: u64, w: u64, b: u64, out: u64, rows: usize, n: usize, eps: f32) -> anyhow::Result<()> {
         self.run("rwkv_ops", &[], [1, rows, 1], &[
@@ -2576,6 +2629,27 @@ mod tests {
             let smem = spv_smem::shared_bytes("topk_rows", &[0, final_pass], 0).unwrap();
             assert!(smem <= 16384, "topk_rows pass {final_pass} needs {smem} bytes of shared memory");
         }
+    }
+
+    #[test]
+    fn vulkan_vocoder_causal_padding_and_tail() {
+        let Ok(vk) = Vk::new(0) else { eprintln!("SKIP: no Vulkan device"); return; };
+        let be: &dyn Backend = &vk;
+        let x = be.alloc(12).unwrap();
+        let state = be.alloc(8).unwrap();
+        let col = be.alloc(48).unwrap();
+        be.put(&[3f32, 4., 5.], &x, 0).unwrap();
+        be.put(&[1f32, 2.], &state, 0).unwrap();
+        be.c2w_conv_im2col(x.addr(), state.addr(), col.addr(), 3, 1, 2, 2, 2, 4).unwrap();
+        assert_eq!(be.get::<f32>(&col, 0, 12).unwrap(), [1., 3., 0., 0., 2., 4., 0., 0., 3., 5., 0., 0.]);
+        let bias = be.alloc(4).unwrap();
+        be.put(&[0.5f32], &bias, 0).unwrap();
+        be.memset(&col).unwrap();
+        be.c2w_convt_scatter(x.addr(), col.addr(), 3, 1, 2, 0).unwrap();
+        be.c2w_convt_scatter(x.addr(), col.addr(), 3, 1, 2, 2).unwrap();
+        let y = be.alloc(24).unwrap();
+        be.c2w_convt_finish(col.addr(), y.addr(), state.addr(), bias.addr(), 6, 2, 1).unwrap();
+        assert_eq!(be.get::<f32>(&y, 0, 6).unwrap(), [4.5, 2.5, 7.5, 0.5, 9.5, 0.5]);
     }
 
     #[test]

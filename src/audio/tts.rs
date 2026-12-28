@@ -620,8 +620,9 @@ impl TtsServer {
         let c2w_dev = if force_c2w_cpu {
             None
         } else {
-            match dev.as_ref() {
-                Some(d) => match d.be_p.share().and_then(|be| Code2WavDev::build(&c2w, be)) {
+            // The vocoder only needs the predictor backend, not device sampling.
+            match predictor.gpu_backend().filter(|be| be.c2w_supported()) {
+                Some(backend) => match backend.share().and_then(|be| Code2WavDev::build(&c2w, be)) {
                     Ok(g) => Some(g),
                     Err(e) => {
                         crate::say!("TTS code2wav GPU unavailable ({e:#}); keeping the CPU decoder");
@@ -635,6 +636,7 @@ impl TtsServer {
         let window_schedule = match std::env::var("STRATA_TTS_FIRST_WINDOW").ok().and_then(|v| v.parse::<usize>().ok()) {
             Some(n) => vec![n.clamp(1, 72)],
             // With a CPU vocoder, doubling the next window can exhaust the playback buffer.
+            None if c2w_dev.is_some() && talker.gpu_backend().is_some_and(|be| be.name() == "vulkan") => vec![4, 8, 16, 32],
             None if talker.gpu_backend().is_some_and(|be| be.name() == "vulkan") && c2w_dev.is_none() => vec![6; MAX_STEPS.div_ceil(6)],
             None => vec![8, 16, 32],
         };

@@ -1,0 +1,81 @@
+#version 460
+layout(local_size_x=256) in;
+#include "common.glsl"
+layout(push_constant) uniform P {
+    F32 x; F32 a; F32 b; F32 y; F32 z;
+    uint op; uint count; uint c; uint k; uint dilation; uint pad; uint pitch;
+} p;
+
+float causal(uint row, uint ch, uint pad) {
+    if (row < pad) return p.a.v[row*p.c+ch];
+    return p.x.v[(row-pad)*p.c+ch];
+}
+
+void main() {
+    uint group = gl_WorkGroupID.y*gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint i = group*256+lane;
+    if (p.op == 9) {
+        if (group >= p.count) return;
+        float sum = 0;
+        for (uint j=lane; j<p.c*p.k; j+=256)
+            sum += causal(group+j/p.c, j%p.c, p.k-1)*p.b.v[j];
+        sum = block_sum(sum);
+        if (lane == 0) p.z.v[group] = clamp(sum+p.y.v[0],-1.0,1.0);
+        return;
+    }
+    if (i >= p.count) return;
+    uint ch = i%p.c, row = i/p.c;
+    switch (p.op) {
+    case 0:
+        p.x.v[i] += p.a.v[ch];
+        break;
+    case 1: {
+        uint first = uint(clamp(I32(p.x).v[row*16],0,2047));
+        p.y.v[i] = p.a.v[first*256+ch];
+        float sum = 0;
+        for (uint j=1; j<16; ++j) {
+            uint id = uint(clamp(I32(p.x).v[row*16+j],0,2047));
+            sum += p.b.v[((j-1)*2048+id)*256+ch];
+        }
+        p.z.v[i] = sum;
+        break;
+    }
+    case 2: {
+        uint col = i%p.pitch;
+        float val = 0;
+        if (col < p.k*p.c) val = causal(i/p.pitch+(col/p.c)*p.dilation,col%p.c,p.pad);
+        p.b.v[i] = val;
+        break;
+    }
+    case 3:
+        // One kernel tap per dispatch, so destinations within a dispatch are unique.
+        p.a.v[(row*p.dilation+p.k)*p.c+ch] += p.x.v[i];
+        break;
+    case 4: {
+        float val = p.x.v[i]+p.y.v[ch];
+        if (row < p.k) val += p.b.v[i];
+        p.a.v[i] = val;
+        break;
+    }
+    case 5: {
+        float sum = p.z.v[ch];
+        for (uint j=0; j<p.k; ++j) sum += causal(row+j,ch,p.k-1)*p.y.v[ch*p.k+j];
+        p.b.v[i] = sum;
+        break;
+    }
+    case 6: {
+        float s = sin(p.x.v[i]*p.a.v[ch]);
+        p.x.v[i] += s*s*p.b.v[ch];
+        break;
+    }
+    case 7: {
+        float v = p.x.v[i];
+        p.x.v[i] = 0.5*v*(1.0+tanh(0.7978846*v*(1.0+0.044715*v*v)));
+        break;
+    }
+    case 8:
+        p.x.v[i] += p.a.v[i]*p.b.v[ch];
+        break;
+    }
+}
