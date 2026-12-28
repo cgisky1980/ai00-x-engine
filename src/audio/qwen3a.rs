@@ -295,6 +295,7 @@ impl Qwen3a {
                     crate::say!("qwen3a: transformer on GPU ({}{})", g.be.name(), if g.fused.is_some() { ", fused" } else { "" });
                     model.gpu = Some(g);
                 }
+                Err(e) if std::env::var_os("AI00_AUDIO_BACKEND").is_some() => return Err(e),
                 Err(e) => crate::say!("qwen3a: GPU unavailable ({e:#}), using the CPU transformer"),
             }
         }
@@ -302,7 +303,7 @@ impl Qwen3a {
     }
 
     fn build_gpu(&self) -> Result<Qwen3aGpu> {
-        let be = crate::backend::open(None, 0).context("qwen3a: open GPU device 0")?;
+        let be = crate::backend::open(std::env::var("AI00_AUDIO_BACKEND").ok().as_deref(), 0).context("qwen3a: open GPU device 0")?;
         let mut types = vec![crate::backend::upload_type(self.conv_out_w.ty)];
         for l in &self.layers {
             for t in [&l.q_w, &l.k_w, &l.v_w, &l.o_w, &l.up_w, &l.down_w] {

@@ -98,6 +98,7 @@ pub fn run_features(opts: FeaturesOptions) -> Result<()> {
     let g: &'static Gguf = Box::leak(Box::new(Gguf::open(&model_path).with_context(|| format!("open {}", model_path.display()))?));
     let tok = Tokenizer::from_gguf(g)?;
     let mut model = Rwkv7Model::new(g)?;
+    crate::deepseek::mat::check_service_gpu()?;
     let raw = std::fs::read_to_string(&data_path).with_context(|| format!("read {}", data_path.display()))?;
     let mut out = String::new();
     let mut count = 0usize;
@@ -128,6 +129,7 @@ pub fn run(opts: HiddenOptions) -> Result<()> {
     let g: &'static Gguf = Box::leak(Box::new(Gguf::open(&opts.model).with_context(|| format!("open {}", opts.model.display()))?));
     let tok = Tokenizer::from_gguf(g)?;
     let mut model = Rwkv7Model::new(g)?;
+    crate::deepseek::mat::check_service_gpu()?;
     let listener = TcpListener::bind(&opts.addr).with_context(|| format!("bind {}", opts.addr))?;
     crate::say!("RWKV-7 hidden server ready in {:.1} s, listening on {}", t0.elapsed().as_secs_f64(), listener.local_addr()?);
     let debug = std::env::var_os("STRATA_HIDDEN_DEBUG").is_some();

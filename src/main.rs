@@ -2208,6 +2208,9 @@ enum Cmd {
     },
     /// Qwen3-ASR server: POST /v1/asr (raw little-endian f32 16 kHz mono PCM -> JSON {"text": ...}).
     Asr {
+        /// Enable GPU offload on this backend.
+        #[arg(long, value_parser = ["vulkan", "cuda", "hip"])]
+        backend: Option<String>,
         #[arg(long)]
         model_dir: PathBuf,
         #[arg(long)]
@@ -2224,6 +2227,9 @@ enum Cmd {
     /// EmbeddingGemma 2 + Gemma4V embedding server: POST /v1/embeddings (OpenAI shape; input string or
     /// {prompt_string, multimodal_data} with the LLAMA_MEDIA_MARKER marker in the prompt).
     Embed {
+        /// Enable GPU offload on this backend.
+        #[arg(long, value_parser = ["vulkan", "cuda", "hip"])]
+        backend: Option<String>,
         #[arg(long)]
         model: PathBuf,
         #[arg(long)]
@@ -2237,6 +2243,9 @@ enum Cmd {
     /// RWKV-7 mean-hidden server (JEV 0.1B intent features): POST /v1/hidden {prompt, max_tokens} ->
     /// {hidden: [...], tokens: N}.
     Hidden {
+        /// Enable GPU offload on this backend.
+        #[arg(long, value_parser = ["vulkan", "cuda", "hip"])]
+        backend: Option<String>,
         #[arg(long)]
         model: PathBuf,
         #[arg(long, default_value = "127.0.0.1:8094")]
@@ -2245,6 +2254,9 @@ enum Cmd {
     /// Batch RWKV-7 mean-hidden extraction for JEV auto-evolution: reads JSONL {"text"} at $DATA
     /// (or --data) and writes JSONL {"idx","hidden"} to $OUT (or --out) using $MODEL_PATH (or --model).
     Features {
+        /// Enable GPU offload on this backend.
+        #[arg(long, value_parser = ["vulkan", "cuda", "hip"])]
+        backend: Option<String>,
         #[arg(long)]
         model: Option<PathBuf>,
         #[arg(long)]
@@ -2304,6 +2316,9 @@ enum Cmd {
     },
     /// Qwen3-TTS server: POST /v1/tts (JSON request -> raw f32le 24 kHz mono PCM, chunked when stream=true).
     Tts {
+        /// Enable GPU offload on this backend.
+        #[arg(long, value_parser = ["vulkan", "cuda", "hip"])]
+        backend: Option<String>,
         #[arg(long)]
         model_dir: PathBuf,
         #[arg(long, default_value = "q4_k_m")]
@@ -2948,6 +2963,20 @@ fn start() -> anyhow::Result<()> {
     run(cmd)
 }
 
+fn service_gpu(backend: Option<String>, audio: bool) -> bool {
+    let Some(kind) = backend else { return false };
+    unsafe {
+        if audio {
+            std::env::set_var("AI00_AUDIO_BACKEND", kind);
+        } else {
+            std::env::set_var("STRATA_DS_BACKEND", kind);
+            std::env::set_var("STRATA_DS_GPU", "1");
+            std::env::set_var("AI00_REQUIRE_MAT_GPU", "1");
+        }
+    }
+    true
+}
+
 fn run(cmd: Cmd) -> anyhow::Result<()> {
     // The CPU kernels are chosen at compile time. A build without AVX2 (RUSTFLAGS in the environment replaces
     // .cargo/config.toml's target-cpu=native) runs MoE experts that miss the VRAM cache about 10x slower (#44).
@@ -2964,16 +2993,20 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             else { print!("{}", u.table()); println!("({})", f.display()); }
         }
         Cmd::Update { check } => ai00_engine::update::run(check)?,
-        Cmd::Asr { model_dir, model, mmproj, addr, gpu, ctx } => {
+        Cmd::Asr { model_dir, model, mmproj, addr, gpu, ctx, backend } => {
+            let gpu = service_gpu(backend, true) || gpu;
             ai00_engine::audio::asr::run(ai00_engine::audio::asr::AsrOptions { addr, model_dir, model, mmproj, gpu, ctx })?;
         }
-        Cmd::Embed { model, mmproj, addr, marker } => {
+        Cmd::Embed { model, mmproj, addr, marker, backend } => {
+            service_gpu(backend, false);
             ai00_engine::embed::run(ai00_engine::embed::EmbedOptions { model, mmproj, addr, marker })?;
         }
-        Cmd::Hidden { model, addr } => {
+        Cmd::Hidden { model, addr, backend } => {
+            service_gpu(backend, false);
             ai00_engine::rwkv7::hidden::run(ai00_engine::rwkv7::hidden::HiddenOptions { model, addr })?;
         }
-        Cmd::Features { model, data, out } => {
+        Cmd::Features { model, data, out, backend } => {
+            service_gpu(backend, false);
             ai00_engine::rwkv7::hidden::run_features(ai00_engine::rwkv7::hidden::FeaturesOptions { model, data, out })?;
         }
         Cmd::VisionProbe { model, mmproj, system_prompt, manifest, out, layers, max_new, meta, mut engine } => {
@@ -2984,7 +3017,8 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             engine.ds_env()?;
             ai00_engine::rwkv7::bench_batch(g, &batch, steps, reps, check)?;
         }
-        Cmd::Tts { model_dir, quant, addr, gpu, ctx } => {
+        Cmd::Tts { model_dir, quant, addr, gpu, ctx, backend } => {
+            let gpu = service_gpu(backend, true) || gpu;
             ai00_engine::audio::tts::run(ai00_engine::audio::tts::TtsOptions { addr, model_dir, quant, gpu, ctx })?;
         }
         Cmd::RpcWorker { model, addr, mut engine } => {

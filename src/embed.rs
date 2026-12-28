@@ -169,7 +169,7 @@ impl<'a> EmbedModel<'a> {
             });
         }
         Ok(Self {
-            tok_embd: Mat::load(g, "token_embd.weight")?,
+            tok_embd: Mat::load_host(g, "token_embd.weight")?,
             per_layer_model_proj: Mat::load(g, "per_layer_model_proj.weight")?,
             per_layer_proj_norm: vec_f32(g, "per_layer_proj_norm.weight")?,
             out_norm: vec_f32(g, "output_norm.weight")?,
@@ -468,6 +468,7 @@ pub fn run(opts: EmbedOptions) -> Result<()> {
     let g: &'static Gguf = Box::leak(Box::new(Gguf::open(&opts.model).with_context(|| format!("open {}", opts.model.display()))?));
     let tok = Tokenizer::from_gguf(g)?;
     let model = EmbedModel::new(g)?;
+    crate::deepseek::mat::check_service_gpu()?;
     let projector = opts.mmproj.as_deref().map(VisionProjector::open).transpose()?;
     let meta_u = |k: &str| g.meta.get(k).and_then(|v| v.as_u64()).map(|v| v as u32);
     let add_bos = g.meta.get("tokenizer.ggml.add_bos_token").and_then(|v| v.as_u64()) == Some(1);

@@ -2648,6 +2648,15 @@ pub(super) fn plan_deepseek(groups: &[(usize, usize, Option<usize>)]) {
 }
 
 /// (backend, resident expert slots, bytes of all uploaded weights) when the GPU path is open.
+pub(crate) fn check_service_gpu() -> anyhow::Result<()> {
+    if std::env::var_os("AI00_REQUIRE_MAT_GPU").is_some() {
+        let Some((backend, _, bytes)) = dev_info() else { anyhow::bail!("requested matrix backend unavailable") };
+        anyhow::ensure!(bytes > 0, "{backend}: no resident model weights");
+        crate::say!("matrix offload: {backend}, {} MiB resident", bytes >> 20);
+    }
+    Ok(())
+}
+
 pub fn dev_info() -> Option<(&'static str, usize, usize)> {
     dev::get().map(|d| d.lock().unwrap().info())
 }

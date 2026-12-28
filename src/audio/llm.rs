@@ -83,6 +83,7 @@ impl TextLlm {
         let mode = if gpu {
             match Self::gpu_mode(model, ctx, chunk) {
                 Ok(m) => m,
+                Err(e) if std::env::var_os("AI00_AUDIO_BACKEND").is_some() => return Err(e),
                 Err(e) => {
                     crate::say!("audio: GPU load failed ({e:#}); using the CPU path");
                     Mode::Cpu(Box::new(State::new(&model.cfg)))
@@ -95,7 +96,8 @@ impl TextLlm {
     }
 
     fn gpu_mode(model: &'static Model<'static>, ctx: usize, chunk: usize) -> Result<Mode> {
-        let be = crate::backend::open(None, 0).context("opening GPU device 0")?;
+        let be = crate::backend::open(std::env::var("AI00_AUDIO_BACKEND").ok().as_deref(), 0).context("opening GPU device 0")?;
+        crate::say!("audio: decoder backend {}", be.name());
         let types = crate::gpu_model::gpu_weight_types(model.w.g);
         be.preflight(&types, false).context("GPU preflight")?;
         let g = GpuModel::load(model, be, ctx, chunk, 0, 0).context("GpuModel::load")?;
