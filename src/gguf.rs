@@ -718,6 +718,28 @@ fn push_gguf_kv(buf: &mut Vec<u8>, n: &mut u64, k: &str, ty: u32, payload: &[u8]
     *n += 1;
 }
 
+/// GUI package v1. Each entry is a byte-exact GGML I8 tensor, not a requantized matrix.
+pub fn pack_gui(dir: &Path, output: &Path) -> anyhow::Result<()> {
+    let mut kv = Vec::new();
+    let mut n = 0;
+    for (key, value) in [("general.architecture", "ai00_gui"), ("ai00_gui.format", "ncnn-v1")] {
+        let mut payload = Vec::new();
+        push_gguf_str(&mut payload, value);
+        push_gguf_kv(&mut kv, &mut n, key, GGUF_TYPE_STRING, &payload);
+    }
+    let mut entries = Vec::new();
+    for name in ["uitag", "screen", "det", "rec"] {
+        for ext in ["param", "bin", "json"] {
+            if name == "det" && ext == "json" { continue; }
+            let key = format!("{name}.{ext}");
+            let data = std::fs::read(dir.join(&key)).with_context(|| format!("read {key}"))?;
+            anyhow::ensure!(!data.is_empty(), "empty {key}");
+            entries.push((key, vec![data.len() as u64], 24, std::borrow::Cow::Owned(data)));
+        }
+    }
+    write_gguf_file(output, &kv, n, &entries)
+}
+
 fn write_gguf_file(out_gguf: &Path, kvs: &[u8], nkv: u64, prepared: &[(String, Vec<u64>, u32, std::borrow::Cow<'_, [u8]>)]) -> anyhow::Result<()> {
     use std::io::{BufWriter, Write};
     let mut tensor_infos = Vec::new();

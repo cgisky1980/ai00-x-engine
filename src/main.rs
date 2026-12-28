@@ -16,6 +16,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::{collections::BTreeMap, net::{TcpListener, TcpStream}, sync::atomic::Ordering::Relaxed, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime}};
 
 mod vision_probe;
+mod gui;
 
 #[derive(Parser)]
 #[command(name = "ai00-engine", version, about = "Ai00-X standalone inference engine for GGUF models (RWKV-7, Qwen, Gemma, DeepSeek, ...)")]
@@ -2325,10 +2326,17 @@ enum Cmd {
         #[arg(long, default_value_t = 4096)]
         ctx: usize,
     },
-    /// Detect UI elements and text in a local screenshot with NCNN Vulkan. Writes JSON to stdout.
-    GuiParse {
+    /// Pack converted UITag, ScreenParser and PP-OCRv5 files into one GUI GGUF.
+    GuiPack {
         #[arg(long)]
         model_dir: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Detect UI elements and text in a local screenshot with native Vulkan. Writes JSON to stdout.
+    GuiParse {
+        #[arg(long, alias = "model-dir")]
+        model: PathBuf,
         #[arg(long)]
         image: PathBuf,
         #[arg(long, default_value = "all", value_parser = ["all", "uitag", "screen", "ocr"])]
@@ -3109,17 +3117,9 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             let gpu = service_gpu(backend, true) || gpu;
             ai00_engine::audio::asr::run(ai00_engine::audio::asr::AsrOptions { addr, model_dir, model, mmproj, gpu, ctx })?;
         }
-        Cmd::GuiParse { model_dir, image, task, device } => {
-            // Embed the trusted worker in the executable. Model directories contain only data.
-            let mut cmd = std::process::Command::new("uv");
-            cmd.args(["run", "--no-project", "--no-config", "--script", "-", "--model-dir"])
-                .arg(model_dir).arg("--image").arg(image).arg("--task").arg(task)
-                .arg("--device").arg(device.to_string()).stdin(std::process::Stdio::piped());
-            let mut child = cmd.spawn().context("gui-parse requires uv on PATH")?;
-            let write = std::io::Write::write_all(&mut child.stdin.take().unwrap(), include_bytes!("gui_vulkan.py"));
-            let status = child.wait()?;
-            write?;
-            anyhow::ensure!(status.success(), "Vulkan GUI worker exited with {status}");
+        Cmd::GuiPack { model_dir, output } => ai00_engine::gguf::pack_gui(&model_dir, &output)?,
+        Cmd::GuiParse { model, image, task, device } => {
+            println!("{}", gui::parse(&model, &image, &task, device)?);
         }
         Cmd::Embed { model, mmproj, addr, marker, backend } => {
             if mmproj.is_some() && backend.is_some() {
