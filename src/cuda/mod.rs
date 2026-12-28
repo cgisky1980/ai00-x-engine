@@ -1055,7 +1055,7 @@ impl Gpu {
         for n in kernel_names_with(i8_gemm, dp4a_gemm).into_iter().chain(["nemo_scores".to_string(), "nemo_select".to_string(), "nemo_attend".to_string(),
             "nemo_l2".to_string(), "nemo_scan".to_string(), "nemo_norm".to_string(), "nemo_relu_sqr".to_string(), "minicpm5_moe_route".to_string(), "minicpm5_router_topk".to_string(), "minicpm5_sigmoid_mul".to_string(),
             "qwen3a_ln".to_string(), "qwen3a_conv_bias_pos".to_string(), "qwen3a_gelu_bias".to_string(), "qwen3a_attn".to_string(),
-            "qwen3a_mel_im2col".to_string(), "qwen3a_conv_im2col".to_string(), "qwen3a_features".to_string(), "gui_ops".to_string(),
+            "qwen3a_mel_im2col".to_string(), "qwen3a_conv_im2col".to_string(), "qwen3a_features".to_string(), "gui_ops".to_string(), "gui_pointwise".to_string(), "gui_single".to_string(),
             "sample_apply_penalty".to_string(), "sample_commit".to_string(), "sample_full".to_string(), "sample_candidates".to_string(),
             "tts_predict_input".to_string(),
             "bias_add".to_string(), "fill_range_ids".to_string(), "tts_row_by_code".to_string(),
@@ -1829,8 +1829,16 @@ impl Backend for Gpu {
         self.serial_audio = std::env::var_os("STRATA_TTS_PARALLEL_BATCH").is_none();
     }
     fn name(&self) -> &'static str { "cuda" }
-    unsafe fn gui_op(&self, arena: u64, weights: u64, params: u64, n: usize, _fp16: bool) -> anyhow::Result<()> {
-        launch!(self, "gui_ops", Self::grid(n), arena, weights, params);
+    unsafe fn gui_op(&self, arena: u64, weights: u64, params: u64, n: usize, _fp16: bool, batch: usize, stride: u32, pointwise: bool) -> anyhow::Result<()> {
+        if pointwise {
+            launch!(self, "gui_pointwise", Self::grid(n), arena, weights, params);
+            return Ok(());
+        }
+        if batch == 1 {
+            launch!(self, "gui_single", Self::grid(n), arena, weights, params);
+        } else {
+            launch!(self, "gui_ops", cfg((n.div_ceil(256) as u32, batch as u32), 256, 0), arena, weights, params, stride);
+        }
         Ok(())
     }
     fn device(&self) -> String { self.ctx.name().unwrap_or_default() }

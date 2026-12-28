@@ -8,6 +8,12 @@ target/release/ai00-engine.exe gui-parse --model E:/models/gui-eval/ai00-gui-v3-
 
 Use auto for CUDA first with a Vulkan fallback at device initialization. Use cuda or vulkan to require a specific backend. Select all, uitag, screen or ocr. Output JSON reports the actual backend, pixel boxes, labels/text and scores. Timings include preprocessing and postprocessing but exclude device initialization and weight loading. Horizontal text is assumed. Icons may be misread as text.
 
+## GPU execution
+
+OCR submits up to eight crops per recognition graph, with one contiguous upload and one compact readback per group. The recognition workspace grows from about 9 MiB to 74 MiB at eight crops. Allocation failures halve the group size down to one. The final partial group only dispatches actual crops.
+
+CUDA uses Tensor Core instructions on supported GPUs for aligned FP16 YOLO 1×1 convolutions. Set AI00_GUI_NO_TC=1 to compare with the generic path. Rounding may change confidence scores slightly. Other shapes and FP32 models keep the generic path. No model repacking is needed.
+
 ## Offline conversion
 
 gui-pack converts the original FP32 buffers to engine-v3-f16 GGUF. Weight tensors remain FP16 in GPU memory. CUDA and Vulkan expand values on read and accumulate in FP32. Activations remain FP32. The engine still accepts engine-v2 FP32 GGUF and unpacked FP32 directories. Repack existing conversion directories without repeating the ONNX export. The OCR kernel returns only the best character and probability at each of 40 steps (320 bytes per crop). The old ncnn-v1 GGUF cannot be used. Regenerate from trusted original checkpoints. The converter uses PyTorch and ONNX tools only offline. Review weight licenses before distribution.

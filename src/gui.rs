@@ -50,6 +50,8 @@ struct Plan {
 }
 
 struct Model<'a> {
+    tc: bool,
+    capacity: usize,
     rt: &'a dyn Backend,
     plan: Plan,
     arena: Buf,
@@ -106,14 +108,32 @@ impl<'a> Model<'a> {
             data.len() == plan.weights * if half { 2 } else { 4 },
             "invalid {name} weight size"
         );
-        // Vulkan loads two half values per word, including the final odd element.
+        // Keep the allocation word aligned even for an odd number of half weights.
         let weights = rt.alloc(data.len().next_multiple_of(4))?;
         rt.htod(&data, &weights, 0)?;
+        let mut capacity = if name == "rec" { OCR_BATCH } else { 1 };
+        let arena = loop {
+            let extra = if capacity > 1 { plan.input } else { 0 };
+            match rt.alloc((plan.arena + extra) * capacity * 4) {
+                Ok(buf) => break buf,
+                Err(_) if capacity > 1 => capacity /= 2,
+                Err(e) => return Err(e),
+            }
+        };
+        let tc = half
+            && rt.name() == "cuda"
+            && matches!(name, "uitag" | "screen")
+            && std::env::var_os("AI00_GUI_NO_TC").is_none();
         let instructions: Vec<_> = plan
             .ops
             .iter()
-            .flat_map(|op| {
+            .enumerate()
+            .flat_map(|(idx, op)| {
                 let mut args = *op;
+                if idx == 0 && capacity > 1 {
+                    args[3] = (capacity * plan.arena) as i32;
+                    args[0] |= 1024;
+                }
                 if half {
                     args[0] |= 256;
                 }
@@ -123,9 +143,10 @@ impl<'a> Model<'a> {
             .collect();
         let params = rt.alloc(instructions.len())?;
         rt.htod(&instructions, &params, 0)?;
-        let arena = rt.alloc(plan.arena * 4)?;
         rt.sync()?;
         Ok(Self {
+            tc,
+            capacity,
             rt,
             plan,
             arena,
@@ -144,13 +165,20 @@ impl<'a> Model<'a> {
         cols: usize,
         rows: usize,
     ) -> Result<Vec<f32>> {
+        let batch = input.len() / self.plan.input;
         ensure!(
-            input.len() == 3 * w * h
-                && input.len() == self.plan.input
+            input.len() == batch * self.plan.input
+                && (1..=self.capacity).contains(&batch)
+                && 3 * w * h == self.plan.input
                 && cols * rows == self.plan.output,
             "incorrect GUI shape"
         );
-        self.rt.htod(bytes(input), &self.arena, 0)?;
+        let offset = if self.capacity > 1 {
+            self.capacity * self.plan.arena * 4
+        } else {
+            0
+        };
+        self.rt.htod(bytes(input), &self.arena, offset)?;
         for (idx, op) in self.plan.ops.iter().enumerate() {
             // SAFETY: instructions are compiled into the engine, never provided by the GGUF.
             // All device allocations live until readback completes.
@@ -165,6 +193,16 @@ impl<'a> Model<'a> {
                         _ => op[1] as usize,
                     },
                     self.half,
+                    batch,
+                    self.plan.arena as u32,
+                    self.tc
+                        && op[0] == 1
+                        && op[6] % 16 == 0
+                        && op[9] % 16 == 0
+                        && (op[7] * op[8]) % 16 == 0
+                        && op[12..] == [1, 1, 1, 1, 0, 0]
+                        && op[4] < 0
+                        && op[5] < 0,
                 )?;
             }
         }
@@ -174,7 +212,14 @@ impl<'a> Model<'a> {
             .ops
             .last()
             .is_some_and(|op| op[0] == 17 && op[6] > 1024);
-        let mut y = vec![0f32; if compact { rows * 2 } else { self.plan.output }];
+        let mut y = vec![
+            0f32;
+            if compact {
+                rows * 2 * batch
+            } else {
+                self.plan.output
+            }
+        ];
         // SAFETY: all bit patterns are valid f32, and y is exclusively borrowed for readback.
         let buf = unsafe { std::slice::from_raw_parts_mut(y.as_mut_ptr().cast(), y.len() * 4) };
         self.rt.dtoh(&self.arena, self.plan.offset * 4, buf)?;
@@ -336,6 +381,8 @@ fn regions(p: &[f32], w: usize, h: usize) -> Vec<[usize; 4]> {
     boxes
 }
 
+const OCR_BATCH: usize = 8;
+
 fn ocr(det: &Model, rec: &Model, img: &RgbImage) -> Result<Vec<Value>> {
     let x = resize(img, [640, 640], [0, 0, 640, 640], 0., false, |v, c| {
         (v / 255. - [0.485, 0.456, 0.406][c]) / [0.229, 0.224, 0.225][c]
@@ -343,31 +390,42 @@ fn ocr(det: &Model, rec: &Model, img: &RgbImage) -> Result<Vec<Value>> {
     let probs = det.infer(&x, 640, 640, 640, 640)?;
     let (sx, sy) = (img.width() as f32 / 640., img.height() as f32 / 640.);
     let mut results = Vec::new();
-    for [l, t, r, b] in regions(&probs, 640, 640) {
-        let pad = (r - l).min(b - t) as f32 * 0.7;
-        let Some(rect @ [x, y, right, bottom]) = clip(
-            [
-                (l as f32 - pad) * sx,
-                (t as f32 - pad) * sy,
-                (r as f32 + pad) * sx,
-                (b as f32 + pad) * sy,
-            ],
-            img,
-        ) else {
+    let boxes = regions(&probs, 640, 640);
+    for group in boxes.chunks(rec.capacity) {
+        let mut inputs = Vec::with_capacity(group.len() * rec.plan.input);
+        let mut rects = Vec::with_capacity(group.len());
+        for &[l, t, r, b] in group {
+            let pad = (r - l).min(b - t) as f32 * 0.7;
+            let Some(rect @ [x, y, right, bottom]) = clip(
+                [
+                    (l as f32 - pad) * sx,
+                    (t as f32 - pad) * sy,
+                    (r as f32 + pad) * sx,
+                    (b as f32 + pad) * sy,
+                ],
+                img,
+            ) else {
+                continue;
+            };
+            let crop = imageops::crop_imm(img, x, y, right - x, bottom - y).to_image();
+            let width = ((crop.width() as f32 * 48. / crop.height() as f32).round_ties_even()
+                as usize)
+                .clamp(1, 320);
+            let input = resize(&crop, [320, 48], [0, 0, width, 48], 0., false, |v, _| {
+                v / 127.5 - 1.
+            });
+            inputs.extend(input);
+            rects.push(rect);
+        }
+        if rects.is_empty() {
             continue;
-        };
-        let crop = imageops::crop_imm(img, x, y, right - x, bottom - y).to_image();
-        let width = ((crop.width() as f32 * 48. / crop.height() as f32).round_ties_even() as usize)
-            .clamp(1, 320);
-        let input = resize(&crop, [320, 48], [0, 0, width, 48], 0., false, |v, _| {
-            v / 127.5 - 1.
-        });
-        let (text, score) = decode(
-            &rec.infer(&input, 320, 48, rec.labels.len(), 40)?,
-            &rec.labels,
-        );
-        if score >= 0.5 && !text.trim().is_empty() {
-            results.push(((y, x), json!({"box":rect,"text":text,"score":score})));
+        }
+        let predictions = rec.infer(&inputs, 320, 48, rec.labels.len(), 40)?;
+        for (rect @ [x, y, _, _], tokens) in rects.into_iter().zip(predictions.chunks_exact(80)) {
+            let (text, score) = decode(tokens, &rec.labels);
+            if score >= 0.5 && !text.trim().is_empty() {
+                results.push(((y, x), json!({"box":rect,"text":text,"score":score})));
+            }
         }
     }
     results.sort_by_key(|v| v.0);
@@ -432,6 +490,26 @@ pub fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recognition_batch_uses_disjoint_inputs_and_compact_outputs() {
+        let plan: Plan = serde_json::from_str(include_str!("gui_plans/rec.graph")).unwrap();
+        assert_eq!(plan.input, 320 * 48 * 3);
+        assert_eq!(plan.ops[0][3], 0);
+        let last = plan.ops.last().unwrap();
+        assert_eq!((last[0], last[1], last[6]), (17, 40, 18385));
+        assert_eq!(last[2] as usize, plan.offset);
+        let logits = last[3] as usize;
+        assert!(logits + plan.output <= plan.offset);
+        assert!(plan.offset + 80 * OCR_BATCH <= plan.arena);
+        for batch in 1..=OCR_BATCH {
+            for item in 0..batch {
+                let shift = item * plan.arena;
+                let src = OCR_BATCH * plan.arena + item * plan.input - shift;
+                assert!(shift + src >= batch * plan.arena);
+                assert!(shift + src + plan.input <= OCR_BATCH * (plan.arena + plan.input));
+            }
+        }
+    }
     #[test]
     fn fixed_graph_outputs_and_dispatch_sizes() {
         for (graph, output) in [

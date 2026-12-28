@@ -282,7 +282,7 @@ pub trait Backend: Send {
     /// # Safety
     /// The caller must validate dimensions, offsets and dispatch width against the trusted plan
     /// and keep all three device allocations alive through sync.
-    unsafe fn gui_op(&self, _arena: u64, _weights: u64, _params: u64, _n: usize, _fp16: bool) -> anyhow::Result<()> {
+    unsafe fn gui_op(&self, _arena: u64, _weights: u64, _params: u64, _n: usize, _fp16: bool, _batch: usize, _stride: u32, _pointwise: bool) -> anyhow::Result<()> {
         anyhow::bail!("{} does not support GUI inference", self.name())
     }
     /// The GPU's name as the driver reports it.

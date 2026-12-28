@@ -9,15 +9,19 @@
 #define GUI_SQRT sqrtf
 #define GUI_MAX fmaxf
 #define GUI_MIN fminf
-extern "C" __global__ void gui_ops(float *arena,const float *weights,const int *params) {
+template<bool batched>
+__device__ __forceinline__ void gui_execute(float *arena,const float *weights,const int *params,unsigned stride) {
+    int sample_id=batched ? int(blockIdx.y) : 0;
+    int shift=sample_id*int(stride);
+    arena+=shift;
     __shared__ float partial[256];
     __shared__ int winner[256];
 #define GUI_SYNC() __syncthreads()
     int i=int(blockIdx.x*blockDim.x+threadIdx.x);
 #else
 #define GUI_WEIGHT(j) (GUI_FP16 ? float(uint16BitsToHalf(U16(uint64_t(pc.weights)).v[j])) : uintBitsToFloat(pc.weights.v[j]))
-#define GUI_READ(base,j) ((base)<0 ? GUI_WEIGHT((j)-(base)-1) : pc.arena.v[(base)+(j)])
-#define GUI_WRITE(j,val) pc.arena.v[dst+(j)]=(val)
+#define GUI_READ(base,j) ((base)<0 ? GUI_WEIGHT((j)-(base)-1) : pc.arena.v[shift+(base)+(j)])
+#define GUI_WRITE(j,val) pc.arena.v[shift+dst+(j)]=(val)
 #define GUI_P(j) int(pc.params.v[(j)])
 #define GUI_EXP exp
 #define GUI_SQRT sqrt
@@ -27,17 +31,22 @@ shared float partial[256];
 shared int winner[256];
 #define GUI_SYNC() barrier()
 void main() {
+    int sample_id=GUI_BATCH ? int(gl_WorkGroupID.y) : 0;
+    int shift=sample_id*int(pc.stride);
     int i=int(gl_GlobalInvocationID.x);
 #endif
     bool fp16w=(GUI_P(0)&256)!=0;
     int op=GUI_P(0)&255, n=GUI_P(1), dst=GUI_P(2);
     int src=GUI_P(3), bsrc=GUI_P(4), bias=GUI_P(5);
+    if((GUI_P(0)&1024)!=0) src+=sample_id*46080-shift;
 #define X(j) GUI_READ(src,(j))
 #define B(j) GUI_READ(bsrc,(j))
 #define D(j) GUI_P(6+(j))
     int a=D(0), b=D(1), c=D(2), d=D(3), e=D(4), f=D(5);
     // One workgroup per OCR token, reducing across the 18k character alphabet.
     if(op==17 && a>1024) {
+        // The final softmax has a dedicated output region in the first arena.
+        dst+=sample_id*n*2-shift;
         int lane=i%256, start=i/256*a;
         float m=-3.4e38f;
         int best=lane;
@@ -178,6 +187,66 @@ void main() {
     }
     GUI_WRITE(i,z);
 }
+#ifdef __CUDACC__
+extern "C" __global__ void gui_ops(float *arena,const float *weights,const int *params,unsigned stride) {
+    gui_execute<true>(arena,weights,params,stride);
+}
+extern "C" __global__ void gui_single(float *arena,const float *weights,const int *params) {
+    gui_execute<false>(arena,weights,params,0);
+}
+// Keep MMA registers out of the generic kernel, including the OCR hot path.
+extern "C" __global__ void gui_pointwise(float *arena,const float *weights,const int *params) {
+    int i=int(blockIdx.x*blockDim.x+threadIdx.x);
+    if(i>=params[1]/8) return;
+    int dst=params[2],src=params[3],bsrc=params[4],bias=params[5];
+    int a=D(0),b=D(1),c=D(2);
+    const bool fp16w=true;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750 && !MMA_FMA
+    // One warp computes 16 output channels by 16 pixels of a 1x1 convolution.
+    // A second MMA on the activation residual reduces FP16 rounding error.
+    {
+        int plane=b*c, tile=i/32, lane=i%32, row=lane/4, pair=lane%4*2;
+        int oc=tile/(plane/16)*16, pos=tile%(plane/16)*16;
+        const u16 *w=((const u16*)weights)+(-1-bsrc);
+        float acc[2][4]={{0}};
+        for(int k=0;k<a;k+=16) {
+            u32 wa[4];
+            #pragma unroll
+            for(int j=0;j<4;j++) {
+                int off=(oc+row+8*(j%2))*a+k+pair+8*(j/2);
+                wa[j]=u32(w[off])|(u32(w[off+1])<<16);
+            }
+            #pragma unroll
+            for(int t=0;t<2;t++) {
+                u32 hi[2],lo[2];
+                #pragma unroll
+                for(int j=0;j<2;j++) {
+                    int off=(k+pair+j*8)*plane+pos+row+t*8;
+                    float u=X(off),v=X(off+plane);
+                    hi[j]=h2pack(u,v);
+                    lo[j]=h2pack(u-h2f(f2h(u)),v-h2f(f2h(v)));
+                }
+                mma16816(acc[t],wa[0],wa[1],wa[2],wa[3],hi[0],hi[1]);
+                mma16816(acc[t],wa[0],wa[1],wa[2],wa[3],lo[0],lo[1]);
+            }
+        }
+        for(int t=0;t<2;t++) for(int j=0;j<4;j++) {
+            int channel=oc+row+8*(j/2);
+            GUI_WRITE(channel*plane+pos+t*8+pair+j%2,acc[t][j]+GUI_READ(bias,channel));
+        }
+        return;
+    }
+#else
+    int plane=b*c, pos=i%plane, oc=i/plane*8;
+    for(int j=0;j<8;j++) {
+        float sum=GUI_READ(bias,oc+j);
+        for(int k=0;k<a;k++) sum+=X(k*plane+pos)*B((oc+j)*a+k);
+        GUI_WRITE((oc+j)*plane+pos,sum);
+    }
+#endif
+
+}
+#endif
 #undef X
 #undef B
 #undef D
