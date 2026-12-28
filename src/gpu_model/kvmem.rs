@@ -1,0 +1,504 @@
+//! KVMem integration for `GpuModel` (Phase 1 MVP).
+//!
+//! Raw K/V capture reads the f16 KV cache rows right after a chunk is prefilled and undoes the NEOX RoPE on the CPU
+//! (the Phase 0 probe showed that round trip is lossless for f16 caches). The history prefix is ingested into the
+//! workspace block store, the execution view is planned with Mean-K (raw K of the tail history tokens as the query
+//! proxy), assembled and installed with `kvmem_view_store`, the recurrent state saved at the end of the history is
+//! restored, and the query tokens are replayed on top of the view.
+
+use super::{GpuModel, Mixer};
+use crate::kvmem::{KvGeom, KvMemConfig, KvMemManager, KvMemStats, QueryVectors, ViewDevice};
+use anyhow::{ensure, Context};
+use half::f16;
+use std::time::Instant;
+
+/// Tokens of history whose raw K seeds the Mean-K query vectors (the tail before the query).
+const QUERY_TOKENS: usize = 64;
+
+/// Per attention layer raw K or V rows (f16 bits, `[token][kv head][head_dim]`).
+type RawLayers = Vec<Vec<u16>>;
+
+/// One KVMem request's report (`timings.kvmem` and `/api/stats`).
+#[derive(Clone, Debug, Default)]
+pub struct KvMemReport {
+    pub workspace_tokens: usize,
+    pub blocks_total: usize,
+    pub blocks_selected: usize,
+    pub sink_tokens: usize,
+    pub recent_tokens: usize,
+    pub selected_tokens: usize,
+    pub view_tokens: usize,
+    pub query_tokens: usize,
+    pub prompt_tokens: usize,
+    pub reused_workspace_tokens: usize,
+    pub ingest_ms: f64,
+    pub retrieve_ms: f64,
+    pub assemble_ms: f64,
+    pub install_ms: f64,
+    pub replay_ms: f64,
+    pub fallback: bool,
+}
+
+impl KvMemReport {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "workspace_tokens": self.workspace_tokens,
+            "blocks_total": self.blocks_total,
+            "blocks_selected": self.blocks_selected,
+            "sink_tokens": self.sink_tokens,
+            "recent_tokens": self.recent_tokens,
+            "selected_tokens": self.selected_tokens,
+            "view_tokens": self.view_tokens,
+            "query_tokens": self.query_tokens,
+            "prompt_tokens": self.prompt_tokens,
+            "reused_workspace_tokens": self.reused_workspace_tokens,
+            "ingest_ms": self.ingest_ms,
+            "retrieve_ms": self.retrieve_ms,
+            "assemble_ms": self.assemble_ms,
+            "install_ms": self.install_ms,
+            "replay_ms": self.replay_ms,
+            "fallback": self.fallback,
+        })
+    }
+}
+
+/// Per-model KVMem state.
+pub(super) struct KvMemState {
+    pub(super) mgr: KvMemManager,
+    pub(super) dev: ViewDevice,
+    pub(super) geom: KvGeom,
+    /// Index into `GpuModel::layers` of each attention layer, in attention-layer order.
+    pub(super) attn_layers: Vec<usize>,
+    pub(super) last: Option<KvMemReport>,
+    pub(super) requests: u64,
+    pub(super) fallbacks: u64,
+}
+
+fn trace_on() -> bool { std::env::var("STRATA_KVMEM_TRACE").is_ok_and(|v| v != "0") }
+
+/// Undoes NEOX RoPE on one f16 row (`nkv` heads of `hd` values, first `n_rot` dims of each head) in place.
+///
+/// Mirrors `rope_cs`/`kvmem_view_store`: `theta = pos * base^(-2i / n_rot)` in f64, sin/cos rounded to f32, pairs
+/// `(i, i + half)`.
+pub(crate) fn inv_rope_neox_row(row: &mut [u16], nkv: usize, hd: usize, n_rot: usize, pos: usize, base: f32) {
+    let half = n_rot / 2;
+    if half == 0 {
+        return;
+    }
+    let mut sc = Vec::with_capacity(half);
+    for i in 0..half {
+        let theta = pos as f64 * (base as f64).powf(-2.0 * i as f64 / n_rot as f64);
+        sc.push((theta.sin() as f32, theta.cos() as f32));
+    }
+    for h in 0..nkv {
+        let head = &mut row[h * hd..h * hd + hd];
+        for i in 0..half {
+            let (s, c) = sc[i];
+            let a = f16::from_bits(head[i]).to_f32();
+            let b = f16::from_bits(head[i + half]).to_f32();
+            // Forward: a' = a*c - b*s, b' = a*s + b*c.
+            let ra = a * c + b * s;
+            let rb = -a * s + b * c;
+            head[i] = f16::from_f32(ra).to_bits();
+            head[i + half] = f16::from_f32(rb).to_bits();
+        }
+    }
+}
+
+impl GpuModel<'_> {
+    /// Enables KVMem on this model. Rejects models/backends the Phase 1 path does not cover (the caller logs the
+    /// reason and keeps running without KVMem).
+    pub fn enable_kvmem(&mut self, mut cfg: KvMemConfig) -> anyhow::Result<()> {
+        let c = &self.m.cfg;
+        ensure!(self.next.is_none() && self.rpc.is_empty(), "split or RPC models are not supported");
+        ensure!(self.seqs.len() == 1, "--parallel > 1 is not supported");
+        ensure!(self.gpu.name() == "cuda", "only the CUDA backend is supported (got {})", self.gpu.name());
+        ensure!(self.qsa.is_none(), "models with a QSA indexer are not supported yet");
+        ensure!(self.ple_ring.is_none(), "models with PLE are not supported yet");
+        ensure!(self.mtp.is_none(), "the MTP draft head must be off (--mtp 0)");
+        ensure!(self.dflash.is_none() && self.ext_draft.is_none(), "draft models are not supported");
+        ensure!(self.pf.is_some(), "the prefill buffer is required");
+        ensure!(!c.attn_sinks, "attention sinks are not supported");
+        ensure!(!c.spark() && c.arch != "minicpm5_moe", "this attention variant is not supported yet");
+        ensure!(c.n_rot.is_multiple_of(2) && c.n_rot <= c.head_dim, "unsupported RoPE dimensions {} / {}", c.n_rot, c.head_dim);
+        let row = c.n_head_kv * c.head_dim;
+        let total = self.ctx * row;
+        ensure!(self.gpu.kv_words(total, c.head_dim) == total && self.gpu.kv_words_v(total, c.head_dim) == total,
+            "needs a symmetric f16 KV cache (--kv f16, no --k/--v split or turbo)");
+        let mut attn_layers = Vec::new();
+        for (i, l) in self.layers.iter().enumerate() {
+            if !matches!(l.mixer, Mixer::Attn { .. }) {
+                continue;
+            }
+            let il = self.first + i;
+            ensure!(!c.swa.get(il).copied().unwrap_or(false), "sliding-window attention layers are not supported");
+            let (nr, base) = c.layer_rope(il);
+            ensure!(nr == c.n_rot && base == c.rope_base, "per-layer RoPE differs at layer {il}");
+            attn_layers.push(i);
+        }
+        ensure!(!attn_layers.is_empty(), "no attention layers");
+        // Keep the view budget plus the generation reserve within the slot's context.
+        let ctx = self.ctx;
+        if cfg.budget_tokens + cfg.gen_budget > ctx {
+            let budget = ctx.saturating_sub(cfg.gen_budget);
+            if budget >= cfg.block_tokens {
+                crate::say!("kvmem: --kvmem-budget {} + --kvmem-gen-budget {} exceeds --ctx {ctx}; using budget {budget}",
+                    cfg.budget_tokens, cfg.gen_budget);
+                cfg.budget_tokens = budget;
+            } else {
+                let gen_tokens = (ctx / 4).max(1);
+                let budget = ctx.saturating_sub(gen_tokens).max(cfg.block_tokens).min(ctx);
+                crate::say!("kvmem: --kvmem-budget {} + --kvmem-gen-budget {} exceeds --ctx {ctx}; using budget {budget}, gen {gen_tokens}",
+                    cfg.budget_tokens, cfg.gen_budget);
+                cfg.gen_budget = gen_tokens;
+                cfg.budget_tokens = budget;
+            }
+            cfg.sink_tokens = cfg.sink_tokens.min(cfg.budget_tokens);
+            cfg.recent_tokens = cfg.recent_tokens.min(cfg.budget_tokens);
+        }
+        let geom = KvGeom { n_attn: attn_layers.len(), nkv: c.n_head_kv, head_dim: c.head_dim, n_rot: c.n_rot, rope_base: c.rope_base };
+        let mgr = KvMemManager::new(cfg, geom.clone())?;
+        crate::say!("kvmem: enabled on {} attention layer(s), block {} tokens, view budget {}, gen budget {}, sink {}, recent {}, workspace {} tokens, store {} MB",
+            attn_layers.len(), mgr.config().block_tokens, mgr.config().budget_tokens, mgr.config().gen_budget,
+            mgr.config().sink_tokens, mgr.config().recent_tokens, mgr.config().workspace_tokens, mgr.config().cpu_bytes >> 20);
+        self.kvmem = Some(KvMemState { mgr, dev: ViewDevice::new(), geom, attn_layers, last: None, requests: 0, fallbacks: 0 });
+        Ok(())
+    }
+
+    pub fn kvmem_enabled(&self) -> bool { self.kvmem.is_some() }
+    pub fn kvmem_stats(&self) -> Option<KvMemStats> { self.kvmem.as_ref().map(|k| k.mgr.stats()) }
+    pub fn kvmem_report(&self) -> Option<KvMemReport> { self.kvmem.as_ref().and_then(|k| k.last.clone()) }
+    pub fn kvmem_config(&self) -> Option<&KvMemConfig> { self.kvmem.as_ref().map(|k| k.mgr.config()) }
+    /// Requests handled through KVMem and those that fell back to the normal path.
+    pub fn kvmem_counts(&self) -> Option<(u64, u64, u64)> {
+        self.kvmem.as_ref().map(|k| (k.requests, k.fallbacks, k.mgr.stats().evictions))
+    }
+
+    /// Whether `prefill_cached` should take the KVMem path for this prompt (lazy: only beyond the view budget, or
+    /// always with `--kvmem-always`).
+    pub(super) fn kvmem_overflow_wanted(&self, tokens: &[u32]) -> bool {
+        let Some(k) = self.kvmem.as_ref() else { return false };
+        let cfg = k.mgr.config();
+        tokens.len() > self.ctx || tokens.len() > cfg.budget_tokens || cfg.always
+    }
+
+    /// Resets the model after a failed KVMem attempt and records the fallback.
+    pub(super) fn kvmem_fallback(&mut self) -> anyhow::Result<()> {
+        if let Some(k) = self.kvmem.as_mut() {
+            k.fallbacks += 1;
+            k.last = Some(KvMemReport { fallback: true, ..Default::default() });
+        }
+        self.reset()
+    }
+
+    /// Reads f16 KV rows `row0..row1` of the current slot for every attention layer and undoes the RoPE on K using
+    /// the row index as the position (the kernels rope at `step[0]`, which is the row index).
+    fn kvmem_read_rows(&self, row0: usize, row1: usize) -> anyhow::Result<(RawLayers, RawLayers)> {
+        let k = self.kvmem.as_ref().context("kvmem not enabled")?;
+        let (nkv, hd, n_rot, base) = (k.geom.nkv, k.geom.head_dim, k.geom.n_rot, k.geom.rope_base);
+        let row = nkv * hd;
+        let n = row1 - row0;
+        let g = &self.gpu;
+        let mut ks = Vec::with_capacity(k.attn_layers.len());
+        let mut vs = Vec::with_capacity(k.attn_layers.len());
+        for &li in &k.attn_layers {
+            let Mixer::Attn { kc, vc, .. } = &self.layers[li].mixer else { unreachable!() };
+            let mut kbuf = g.get::<u16>(&kc[self.cur], row0 * row, n * row)?;
+            let vbuf = g.get::<u16>(&vc[self.cur], row0 * row, n * row)?;
+            for t in 0..n {
+                inv_rope_neox_row(&mut kbuf[t * row..(t + 1) * row], nkv, hd, n_rot, row0 + t, base);
+            }
+            ks.push(kbuf);
+            vs.push(vbuf);
+        }
+        Ok((ks, vs))
+    }
+
+    /// Records the history prefix of a normal (non-overflow) prompt into the workspace, reading the KV rows the
+    /// prompt just wrote. Never fails the request: KVMem is an optimization for later overflow requests.
+    pub(super) fn kvmem_record_normal(&mut self, tokens: &[u32], keep: usize) {
+        if self.kvmem.is_none() || keep == 0 || keep > tokens.len() || self.rope_offset != 0 || self.mrope || self.windowed(self.cur) {
+            return;
+        }
+        let hist = &tokens[..keep];
+        let res = (|| -> anyhow::Result<()> {
+            let owner = self.owner;
+            let (ws, matched) = { self.kvmem.as_mut().unwrap().mgr.match_workspace(owner, hist)? };
+            if matched >= keep {
+                return Ok(());
+            }
+            let (k, v) = self.kvmem_read_rows(matched, keep)?;
+            let st = self.kvmem.as_mut().unwrap();
+            st.mgr.append(ws, &hist[matched..], &k, &v)?;
+            Ok(())
+        })();
+        if let Err(e) = res {
+            crate::detail!("kvmem: workspace record skipped: {e:#}");
+        }
+    }
+
+    /// The KVMem overflow path for `prefill_cached`: ingests the history `tokens[..q0]` (`q0 = keep`, else the last
+    /// token), plans and installs a compact view, restores the state saved at `q0` and replays `tokens[q0..]`.
+    /// Returns the logits and the number of view tokens reported as reused.
+    pub(super) fn kvmem_prefill_cached(&mut self, tokens: &[u32], sys: usize, keep: usize, between: &mut dyn FnMut(&mut Self) -> anyhow::Result<()>)
+        -> anyhow::Result<(Vec<f32>, usize)> {
+        ensure!(sys <= keep && keep < tokens.len(), "kvmem: sys {sys}, keep {keep} of {} tokens", tokens.len());
+        let (cfg, geom, sample) = {
+            let k = self.kvmem.as_ref().context("kvmem not enabled")?;
+            (k.mgr.config().clone(), k.geom.clone(), k.mgr.sample().to_vec())
+        };
+        let n = tokens.len();
+        let q0 = if keep > 0 { keep } else { n - 1 };
+        ensure!(q0 > 0 && q0 <= cfg.workspace_tokens, "kvmem: history {q0} tokens outside --kvmem-workspace {}", cfg.workspace_tokens);
+        ensure!(self.rope_offset == 0 && !self.mrope, "kvmem: only text prompts are supported");
+        let row = geom.row_elems();
+        let n_attn = geom.n_attn;
+
+        // 1. Workspace match on the history tokens.
+        let t_ingest = Instant::now();
+        let (ws, matched) = { let k = self.kvmem.as_mut().unwrap(); k.mgr.match_workspace(self.owner, &tokens[..q0])? };
+
+        // 2. Ingest the history: reset the slot, prefill the history in chunks, capture raw K/V and save the state.
+        self.reset()?;
+        // Hold the whole slot capacity for the history: the history prefix is prefilled in chunks, and once the cache
+        // is full the oldest rows slide out (rows are shifted down, positions stay row indices). Only the raw K/V of
+        // each chunk (captured right after it runs) matters; the recurrent state runs over the whole history.
+        self.kv_need(self.cur, self.ctx)?;
+        let chunk = self.pf_chunk().max(1).min(self.ctx.max(1));
+        ensure!(self.kv_rows() >= chunk.min(q0), "kvmem: KV cache of {} rows cannot hold a chunk of {chunk} tokens", self.kv_rows());
+        ensure!(!self.windowed(self.cur), "kvmem: the slot already has a sliding window");
+        let mut raw_k: RawLayers = vec![Vec::new(); n_attn];
+        let mut raw_v: RawLayers = vec![Vec::new(); n_attn];
+        let qwin = QUERY_TOKENS.min(q0);
+        let mut tail_q: Vec<Vec<f32>> = vec![Vec::new(); sample.len()];
+        let mut p = 0usize;
+        while p < q0 {
+            let end = (p + chunk).min(q0);
+            let ch = &tokens[p..end];
+            if self.pos + ch.len() > self.ctx {
+                let need = self.pos + ch.len() - self.ctx;
+                let d = need.next_multiple_of(128).min(self.pos);
+                ensure!(d > 0, "kvmem: a chunk of {} tokens does not fit --ctx {}", ch.len(), self.ctx);
+                self.kv_shift(self.cur, d, self.pos)?;
+                self.pos -= d;
+                self.gpu.graph_clear()?;
+            }
+            let row0 = self.pos;
+            self.kv_room(ch.len())?;
+            self.prefill_chunk_to(ch, None, None, None)?;
+            let (k, v) = self.kvmem_read_rows(row0, row0 + ch.len())?;
+            let from = matched.saturating_sub(p);
+            if from < ch.len() {
+                for ai in 0..n_attn {
+                    raw_k[ai].extend_from_slice(&k[ai][from * row..]);
+                    raw_v[ai].extend_from_slice(&v[ai][from * row..]);
+                }
+            }
+            for (si, &ai) in sample.iter().enumerate() {
+                for t in from..ch.len() {
+                    tail_q[si].extend(k[ai][t * row..(t + 1) * row].iter().map(|&u| f16::from_bits(u).to_f32()));
+                }
+                let keep_floats = qwin * row;
+                if tail_q[si].len() > keep_floats {
+                    let cut = tail_q[si].len() - keep_floats;
+                    tail_q[si].drain(..cut);
+                }
+            }
+            p = end;
+        }
+        self.save_state()?;
+        if !self.kv_cap.is_empty() {
+            self.kv_win[self.cur] = 0;
+            self.kv_drop[self.cur] = 0;
+        }
+        self.gpu.graph_clear()?;
+        if matched < q0 {
+            let st = self.kvmem.as_mut().unwrap();
+            st.mgr.append(ws, &tokens[matched..q0], &raw_k, &raw_v)?;
+        }
+        let ingest_ms = t_ingest.elapsed().as_secs_f64() * 1e3;
+
+        // 3. Plan the execution view (raw K of the tail history tokens as the query proxy).
+        let q_tokens = tail_q.first().map_or(0, |d| d.len() / row);
+        let query = QueryVectors::new(tail_q, q_tokens);
+        let q_len = n - q0;
+        let t_plan = Instant::now();
+        let plan = { let st = self.kvmem.as_mut().unwrap(); st.mgr.plan(ws, &query, q_len, self.ctx)? };
+        let retrieve_ms = t_plan.elapsed().as_secs_f64() * 1e3;
+        ensure!(plan.view_tokens > 0, "kvmem: the view budget leaves no room for history (max view {}, query {q_len}, gen {})",
+            plan.max_view_tokens, cfg.gen_budget);
+
+        // 4. Assemble the view.
+        let t_asm = Instant::now();
+        let staging = { let st = self.kvmem.as_ref().unwrap(); st.mgr.assemble(&plan) };
+        let assemble_ms = t_asm.elapsed().as_secs_f64() * 1e3;
+
+        // 5. Make room in the slot's KV cache, install the view at rows 0..V, restore the history state and set pos = V.
+        self.kv_need(self.cur, self.ctx)?;
+        ensure!(self.kv_rows() >= plan.view_tokens + q_len, "kvmem: KV cache of {} rows cannot hold view {} + query {q_len}",
+            self.kv_rows(), plan.view_tokens);
+        let caches: Vec<(u64, u64)> = {
+            let st = self.kvmem.as_ref().unwrap();
+            st.attn_layers.iter().map(|&li| match &self.layers[li].mixer {
+                Mixer::Attn { kc, vc, .. } => (kc[self.cur].addr(), vc[self.cur].addr()),
+                _ => unreachable!(),
+            }).collect()
+        };
+        self.gpu.put(&[0i32, 0], &self.step_buf, 0)?;
+        let t_inst = Instant::now();
+        {
+            let gpu = &*self.gpu;
+            let step = self.step_buf.addr();
+            let st = self.kvmem.as_mut().unwrap();
+            st.dev.install(gpu, &staging, &caches, geom.n_rot, step, geom.rope_base)?;
+        }
+        let install_ms = t_inst.elapsed().as_secs_f64() * 1e3;
+        self.restore_state()?;
+        self.pos = plan.view_tokens;
+        self.saved_ids.clear();
+        self.saved_owner = 0;
+        self.sys = None;
+        self.reply_base.clear();
+        self.reply_mark = 0;
+        self.reply_kept = false;
+
+        // 6. Replay the query tokens on top of the view.
+        let t_rep = Instant::now();
+        crate::term::reused(plan.view_tokens);
+        let logits = self.prefill_with(&tokens[q0..], between)?;
+        let replay_ms = t_rep.elapsed().as_secs_f64() * 1e3;
+
+        let stats = self.kvmem.as_ref().unwrap().mgr.stats();
+        let ws_tokens = self.kvmem.as_ref().unwrap().mgr.workspace_tokens(ws).map_or(0, |t| t.len());
+        let report = KvMemReport {
+            workspace_tokens: ws_tokens,
+            blocks_total: stats.sealed_blocks + stats.tail_blocks,
+            blocks_selected: plan.blocks.len(),
+            sink_tokens: plan.sink_tokens,
+            recent_tokens: plan.recent_tokens,
+            selected_tokens: plan.selected_tokens,
+            view_tokens: plan.view_tokens,
+            query_tokens: q_len,
+            prompt_tokens: n,
+            reused_workspace_tokens: matched,
+            ingest_ms,
+            retrieve_ms,
+            assemble_ms,
+            install_ms,
+            replay_ms,
+            fallback: false,
+        };
+        if trace_on() {
+            let top = plan.candidate_scores.first().map_or("none".to_string(), |(i, s)| format!("{i}:{s:.4}"));
+            crate::say!("kvmem trace: prompt {n} (history {q0} + query {q_len}), workspace {ws} matched {matched}, view {} ({} blocks: sink {}, recent {}, selected {}), top score {top}, ingest {ingest_ms:.1} ms, retrieve {retrieve_ms:.1} ms, assemble {assemble_ms:.1} ms, install {install_ms:.1} ms, replay {replay_ms:.1} ms",
+                plan.view_tokens, plan.blocks.len(), plan.sink_tokens, plan.recent_tokens, plan.selected_tokens);
+        }
+        let st = self.kvmem.as_mut().unwrap();
+        st.requests += 1;
+        st.last = Some(report);
+        Ok((logits, plan.view_tokens))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops;
+    use crate::gguf::Gguf;
+    use crate::model::Model;
+    use crate::kvmem::LayerSample;
+
+    fn tiny_cfg() -> KvMemConfig {
+        KvMemConfig {
+            enabled: true,
+            block_tokens: 8,
+            budget_tokens: 24,
+            gen_budget: 8,
+            sink_tokens: 8,
+            recent_tokens: 8,
+            layers: LayerSample::All,
+            workspace_tokens: 512,
+            cpu_bytes: 64 << 20,
+            max_workspaces: 4,
+            always: false,
+        }
+    }
+
+    /// The KVMem overflow path on a tiny dense model: a prompt beyond the view budget is ingested, planned,
+    /// installed and replayed, both when the history fits `--ctx` and when it rolls past it.
+    #[test]
+    fn overflow_prefill_runs_on_a_tiny_model() {
+        let dir = std::env::temp_dir().join(format!("strata_kvmem_overflow_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.gguf");
+        crate::testutil::make_qwen3(&path, 0);
+        let gg = Gguf::open(&path).unwrap();
+        let m = Model::load(&gg).unwrap();
+        let Ok(bk) = crate::backend::open(Some("cuda"), 0) else {
+            eprintln!("SKIP: no CUDA backend");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        };
+        let ctx = 96usize;
+        let mut gm = GpuModel::load(&m, bk, ctx, 32, 0, 0).unwrap();
+        let row = m.cfg.n_head_kv * m.cfg.head_dim;
+        if gm.gpu.kv_words(ctx * row, m.cfg.head_dim) != ctx * row || gm.gpu.kv_words_v(ctx * row, m.cfg.head_dim) != ctx * row {
+            eprintln!("SKIP: KV cache is not f16");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+        gm.enable_kvmem(tiny_cfg()).unwrap();
+        assert!(gm.kvmem_enabled());
+
+        // History fits --ctx (47 tokens): 3 blocks of 8 fill the 24-token view, 1 query token is replayed.
+        let ids: Vec<u32> = (0..48).map(|i| (i % 7 + 1) as u32).collect();
+        let (logits, reused) = gm.prefill_cached(&ids, 0, ids.len() - 1).unwrap();
+        assert_eq!(logits.len(), m.cfg.n_vocab);
+        assert!(logits.iter().all(|v| v.is_finite()));
+        // Recent (tail 7 + block 4) + sink (block 0) = 23 tokens; no whole 8-token block fits the 1 token left.
+        assert_eq!(reused, 23);
+        let rep = gm.kvmem_report().unwrap();
+        assert!(!rep.fallback);
+        assert_eq!(rep.view_tokens, 23);
+        assert_eq!(rep.prompt_tokens, 48);
+        assert_eq!(rep.workspace_tokens, 47);
+        assert_eq!(gm.kvmem_stats().unwrap().sealed_blocks, 5);
+
+        // History longer than --ctx (149 tokens): the ingest slides rows out, the view still fits and replays.
+        let ids2: Vec<u32> = (0..150).map(|i| ((i * 3 + 2) % 7 + 1) as u32).collect();
+        let (logits2, reused2) = gm.prefill_cached(&ids2, 0, ids2.len() - 1).unwrap();
+        assert_eq!(logits2.len(), m.cfg.n_vocab);
+        assert!(logits2.iter().all(|v| v.is_finite()));
+        // Recent (tail 5 + block 17) + sink (block 0) = 21 tokens; the remaining 3 tokens fit no whole block.
+        assert_eq!(reused2, 21);
+        let rep2 = gm.kvmem_report().unwrap();
+        assert!(!rep2.fallback);
+        assert_eq!(rep2.workspace_tokens, 149);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn inv_rope_round_trips_f16_rows() {
+        let (nkv, hd, n_rot, base) = (2usize, 32usize, 16usize, 1e6f32);
+        let row_elems = nkv * hd;
+        for pos in [0usize, 1, 7, 513, 4096] {
+            let mut raw = vec![0f32; row_elems];
+            for (j, v) in raw.iter_mut().enumerate() {
+                *v = ((j as f32 * 0.37 + pos as f32 * 0.11).sin()) * 1.7;
+            }
+            // The cache stores the forward-RoPE'd f16 values; inverting them gives back the raw f16 row.
+            let mut roped = raw.clone();
+            for h in 0..nkv {
+                ops::rope_neox(&mut roped[h * hd..(h + 1) * hd], n_rot, pos, base);
+            }
+            let mut bits: Vec<u16> = roped.iter().map(|&v| f16::from_f32(v).to_bits()).collect();
+            inv_rope_neox_row(&mut bits, nkv, hd, n_rot, pos, base);
+            let got: Vec<f32> = bits.iter().map(|&u| f16::from_bits(u).to_f32()).collect();
+            for (j, (&g, &r)) in got.iter().zip(&raw).enumerate() {
+                let want = f16::from_f32(r).to_f32();
+                assert!((g - want).abs() <= 2e-3 * (1.0 + want.abs()), "pos {pos} elem {j}: {g} vs {want}");
+            }
+        }
+    }
+}

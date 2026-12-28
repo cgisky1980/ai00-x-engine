@@ -75,9 +75,8 @@ impl ViewDevice {
             backend.put(&staging.k[li], kbuf, li * layer_floats)?;
             backend.put(&staging.v[li], vbuf, li * layer_floats)?;
         }
-        for li in 0..n_attn {
+        for (li, &(kc, vc)) in caches.iter().enumerate() {
             let off = (li * layer_floats * std::mem::size_of::<f32>()) as u64;
-            let (kc, vc) = caches[li];
             backend.kvmem_view_store(kbuf.addr() + off, vbuf.addr() + off, kc, vc,
                 staging.n_tokens, staging.nkv, staging.head_dim, n_rot, step, base)?;
         }

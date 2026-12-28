@@ -56,7 +56,7 @@ impl Default for KvMemConfig {
 
 impl KvMemConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
-        ensure!(self.block_tokens >= 4 && self.block_tokens % 4 == 0, "kvmem: block_tokens {} must be a positive multiple of 4", self.block_tokens);
+        ensure!(self.block_tokens >= 4 && self.block_tokens.is_multiple_of(4), "kvmem: block_tokens {} must be a positive multiple of 4", self.block_tokens);
         ensure!(self.budget_tokens > 0, "kvmem: budget_tokens must be positive");
         ensure!(self.gen_budget > 0, "kvmem: gen_budget must be positive");
         ensure!(self.sink_tokens <= self.budget_tokens && self.recent_tokens <= self.budget_tokens, "kvmem: sink/recent exceed budget_tokens");
@@ -118,9 +118,8 @@ impl KvMemManager {
         let row = geom.row_elems();
         let block_bytes = cfg.block_tokens * 4 + cfg.block_tokens * row * 2 * 2 * geom.n_attn + sample.len() * row * 4;
         ensure!(cfg.cpu_bytes >= block_bytes, "kvmem: cpu_bytes {} is smaller than one block ({block_bytes} B)", cfg.cpu_bytes);
-        let mut stats = KvMemStats::default();
-        stats.store_budget_bytes = cfg.cpu_bytes;
         let cpu_bytes = cfg.cpu_bytes;
+        let stats = KvMemStats { store_budget_bytes: cpu_bytes, ..Default::default() };
         Ok(KvMemManager { cfg, geom, sample, store: BlockStore::new(cpu_bytes), workspaces: HashMap::new(), next_ws: 1, tick: 0, stats })
     }
 
@@ -139,11 +138,11 @@ impl KvMemManager {
     }
 
     fn create_workspace(&mut self, owner: u64) -> u64 {
-        if self.workspaces.len() >= self.cfg.max_workspaces {
-            if let Some(id) = self.workspaces.values().min_by_key(|w| w.last_used).map(|w| w.id) {
-                self.workspaces.remove(&id);
-                self.store.remove_workspace(id);
-            }
+        if self.workspaces.len() >= self.cfg.max_workspaces
+            && let Some(id) = self.workspaces.values().min_by_key(|w| w.last_used).map(|w| w.id)
+        {
+            self.workspaces.remove(&id);
+            self.store.remove_workspace(id);
         }
         let id = self.next_ws;
         self.next_ws += 1;
@@ -176,7 +175,7 @@ impl KvMemManager {
         for ws in self.workspaces.values() {
             if ws.owner != owner { continue; }
             let lcp = ws.tokens.iter().zip(ids).take_while(|(a, b)| a == b).count();
-            if lcp > 0 && best.map_or(true, |(_, bl)| lcp > bl) { best = Some((ws.id, lcp)); }
+            if lcp > 0 && best.is_none_or(|(_, bl)| lcp > bl) { best = Some((ws.id, lcp)); }
         }
         let Some((ws_id, lcp)) = best else { return Ok((self.create_workspace(owner), 0)); };
         let full = self.workspaces[&ws_id].tokens.len();

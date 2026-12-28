@@ -616,8 +616,24 @@ impl GpuModel<'_> {
     /// `prefill_cached` with `prefill_with`'s `between`.
     pub fn prefill_cached_with(&mut self, tokens: &[u32], sys: usize, keep: usize, between: &mut dyn FnMut(&mut Self) -> anyhow::Result<()>)
         -> anyhow::Result<(Vec<f32>, usize)> {
+        if let Some(k) = self.kvmem.as_mut() {
+            k.last = None;
+        }
+        if self.kvmem_overflow_wanted(tokens) {
+            match self.kvmem_prefill_cached(tokens, sys, keep, between) {
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    crate::say!("kvmem: {e:#}; falling back to the normal prompt path");
+                    self.kvmem_fallback()?;
+                    if tokens.len() > self.ctx {
+                        anyhow::bail!("{} (kvmem: {e:#})", crate::serve::too_long(tokens.len(), self.ctx));
+                    }
+                }
+            }
+        }
         let r = self.prefill_cached_body(tokens, sys, keep, between);
         if r.is_err() { let _ = self.pf_end(); }
+        if r.is_ok() { self.kvmem_record_normal(tokens, keep); }
         r
     }
 

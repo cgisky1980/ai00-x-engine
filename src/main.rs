@@ -140,6 +140,41 @@ struct Engine {
     /// directory path must end with `/`.
     #[arg(long, value_name = "PATH")]
     prompt_cache: Option<PathBuf>,
+    /// Enable KVMem (Phase 1): prompts beyond the view budget or `--ctx` are served from a retrieved compact KV view
+    /// (host block store, Mean-K block selection, CUDA + f16 KV cache, single slot, text only). Off by default.
+    #[arg(long)]
+    kvmem: bool,
+    /// Run KVMem even when the prompt fits the view budget (debugging / evaluation).
+    #[arg(long)]
+    kvmem_always: bool,
+    /// KVMem block size in tokens (a multiple of 4) [default: 32].
+    #[arg(long, value_name = "N", default_value_t = 32)]
+    kvmem_block: usize,
+    /// KVMem history tokens selected into the execution view each step [default: 32768].
+    #[arg(long, value_name = "N", default_value_t = 32768)]
+    kvmem_budget: usize,
+    /// KVMem tokens reserved in `--ctx` for the reply [default: 4096].
+    #[arg(long, value_name = "N", default_value_t = 4096)]
+    kvmem_gen_budget: usize,
+    /// KVMem tokens always kept from the start of the history [default: 128].
+    #[arg(long, value_name = "N", default_value_t = 128)]
+    kvmem_sink: usize,
+    /// KVMem tokens always kept from the end of the history [default: 2048].
+    #[arg(long, value_name = "N", default_value_t = 2048)]
+    kvmem_recent: usize,
+    /// Attention layers whose Mean-K vectors score history blocks: `spread3`, `all`, or a comma list of attention-layer
+    /// indices (0-based, in model order) [default: spread3].
+    #[arg(long, value_name = "SPEC", default_value = "spread3")]
+    kvmem_layers: String,
+    /// KVMem host block store budget in MB [default: 4096].
+    #[arg(long, value_name = "MB", default_value_t = 4096)]
+    kvmem_cpu_mb: usize,
+    /// KVMem logical workspace capacity in tokens [default: 1048576].
+    #[arg(long, value_name = "N", default_value_t = 1 << 20)]
+    kvmem_workspace: usize,
+    /// Reuse exact prefix checkpoints alongside KVMem (accepted; KVMem always keeps the normal prefix cache on).
+    #[arg(long)]
+    kvmem_prefix_cache: bool,
     /// Sampling temperature; 0 is greedy [default: the GGUF's `general.sampling.temp`, else 0].
     #[arg(long, value_parser = range(0.0, f32::MAX, false))]
     temp: Option<f32>,
@@ -714,7 +749,46 @@ fn parse_host_share(value: &str) -> Result<i32, String> {
         .ok_or_else(|| "host share must be 0 or at least 2".into())
 }
 
+/// Parses `--kvmem-layers`: `all`, `spreadN`, or a comma-separated list of attention-layer indices.
+fn parse_kvmem_layers(s: &str) -> anyhow::Result<ai00_engine::kvmem::LayerSample> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("all") {
+        return Ok(ai00_engine::kvmem::LayerSample::All);
+    }
+    if let Some(rest) = s.strip_prefix("spread") {
+        let n = rest.parse::<usize>().ok().filter(|&n| n > 0)
+            .with_context(|| format!("--kvmem-layers {s}: spreadN needs N >= 1"))?;
+        return Ok(ai00_engine::kvmem::LayerSample::Spread(n));
+    }
+    let v = s.split(',').map(|x| x.trim().parse::<usize>().map_err(|_| anyhow::anyhow!("--kvmem-layers {s}: bad attention-layer index `{}`", x.trim())))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(!v.is_empty(), "--kvmem-layers {s}: no layers");
+    Ok(ai00_engine::kvmem::LayerSample::List(v))
+}
+
 impl Engine {
+    /// The KVMem configuration from the `--kvmem*` flags (`None` when `--kvmem` is off).
+    fn kvmem_config(&self) -> anyhow::Result<Option<ai00_engine::kvmem::KvMemConfig>> {
+        if !self.kvmem {
+            return Ok(None);
+        }
+        let cfg = ai00_engine::kvmem::KvMemConfig {
+            enabled: true,
+            block_tokens: self.kvmem_block,
+            budget_tokens: self.kvmem_budget,
+            gen_budget: self.kvmem_gen_budget,
+            sink_tokens: self.kvmem_sink,
+            recent_tokens: self.kvmem_recent,
+            layers: parse_kvmem_layers(&self.kvmem_layers)?,
+            workspace_tokens: self.kvmem_workspace,
+            cpu_bytes: self.kvmem_cpu_mb.saturating_mul(1 << 20),
+            max_workspaces: 8,
+            always: self.kvmem_always,
+        };
+        cfg.validate()?;
+        Ok(Some(cfg))
+    }
+
     fn status_options(&self) -> anyhow::Result<(Duration, bool, bool)> {
         let interval = configured_status_interval(self.status_interval, std::env::var("STRATA_STATUS_INTERVAL").ok().as_deref(), self.pretty)?;
         Ok((interval, self.pretty, self.graph))
@@ -1175,6 +1249,19 @@ impl Engine {
             let path = prompt_cache_path(p, model);
             if let Err(e) = g.load_prompt_cache(&path) {
                 say!("warning: could not load prompt cache {}: {e:#}", path.display());
+            }
+        }
+        if self.kvmem {
+            if self.parallel > 1 {
+                say!("kvmem: --parallel {} is not supported yet; KVMem stays off", self.parallel);
+            } else {
+                match self.kvmem_config() {
+                    Ok(Some(cfg)) => if let Err(e) = g.enable_kvmem(cfg) {
+                        say!("kvmem: disabled: {e:#}");
+                    },
+                    Ok(None) => {}
+                    Err(e) => say!("kvmem: disabled: {e:#}"),
+                }
             }
         }
         Ok(Runner::Gpu(Box::new(g)))
@@ -6769,6 +6856,24 @@ fn gpu_model_stats(g: &GpuModel, s: &mut serve::Stats) {
     s.experts = g.parts().any(|p| p.cache.is_some()).then(|| g.parts().fold((0, 0), |a, p| (a.0 + p.hits as u64, a.1 + p.misses as u64)));
     s.drafts = (g.drafts.0 > 0).then_some((g.drafts.0 as u64, g.drafts.1 as u64));
     s.draft_kind = (g.drafts.0 > 0).then(|| gpu_draft_kind(g));
+    s.kvmem = g.kvmem_stats().map(|st| {
+        let (requests, fallbacks, evictions) = g.kvmem_counts().unwrap_or((0, 0, 0));
+        json!({
+            "workspaces": st.workspaces,
+            "sealed_blocks": st.sealed_blocks,
+            "tail_blocks": st.tail_blocks,
+            "store_blocks": st.store_blocks,
+            "store_bytes": st.store_bytes,
+            "store_budget_bytes": st.store_budget_bytes,
+            "evictions": evictions,
+            "appends": st.appends,
+            "plans": st.plans,
+            "last_view_tokens": st.last_view_tokens,
+            "last_selected_blocks": st.last_selected_blocks,
+            "requests": requests,
+            "fallbacks": fallbacks,
+        })
+    });
 }
 
 fn idle_slot(g: &GpuModel, i: usize) -> serve::SlotSnapshot {
@@ -7274,7 +7379,7 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
         Ok(write!(w, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{b}", b.len(), cors = serve::cors(w))?)
     };
     // A malformed request gets a 400 (best effort: the client may be gone) and is still logged.
-    let serve::Request { method, path, host, auth, json, form, body, .. } = match q {
+    let serve::Request { method, path, host, auth, json, form, body, workspace, .. } = match q {
         Ok(q) => q,
         Err(err) => {
             let _ = send(&mut w, "400 Bad Request", json!({"error": {"message": format!("{err:#}"), "type": "invalid_request_error"}}));
@@ -7982,7 +8087,13 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
             if anth && anthropic_refused(&mut w, &l.r) { return Ok(()); }
             let mut _live = term::Live::start();
             let (r, tok, tpl, jinja, name) = (&mut l.r, &l.tok, l.tpl, l.jinja, l.name.as_str());
-            match r { Runner::Gpu(g) => g.owner = who.id, Runner::Slot(c) => (c.owner, c.conn) = (who.id, w.try_clone().ok()), _ => {} }
+            // `X-Ai00-Workspace` names a conversation's KVMem workspace; without it the API key's id isolates them.
+            let owner = if workspace.is_empty() { who.id } else {
+                let mut h = who.id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                for &b in workspace.as_bytes() { h ^= b as u64; h = h.wrapping_mul(0x100_0000_01B3); }
+                h
+            };
+            match r { Runner::Gpu(g) => g.owner = owner, Runner::Slot(c) => (c.owner, c.conn) = (owner, w.try_clone().ok()), _ => {} }
             let mut req = match if anth { serve::messages_body(&body) } else { Ok(body.clone()) }.and_then(|b| serve::chat_request(&b)) {
                 Ok(q) => q,
                 Err(err) => return send(&mut w, "400 Bad Request", json!({"error": {"message": format!("{err:#}"), "type": "invalid_request_error"}})),
@@ -8126,7 +8237,18 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                 Ok(c) => c,
                 Err(err) => return send(&mut w, "400 Bad Request", json!({"error": {"message": format!("{err:#}"), "type": "invalid_request_error"}})),
             };
-            let n = room(e, ids.len(), req.max_tokens.unwrap_or(usize::MAX).min(s.max_tokens));
+            let kvmem_cfg = match &*r { Runner::Gpu(g) => g.kvmem_config().cloned(), _ => None };
+            let want = req.max_tokens.unwrap_or(usize::MAX).min(s.max_tokens);
+            let n = match &kvmem_cfg {
+                Some(cfg) if ids.len() > e.ctx || ids.len() > cfg.budget_tokens || cfg.always => {
+                    if ids.len() > cfg.workspace_tokens {
+                        return send(&mut w, "400 Bad Request", json!({"error": {"message": serve::too_long(ids.len(), cfg.workspace_tokens), "type": "invalid_request_error"}}));
+                    }
+                    // The view, the query and the generation reserve fit `--ctx`; the reply gets the reserve.
+                    want.min(cfg.gen_budget)
+                }
+                _ => room(e, ids.len(), want),
+            };
             if n == 0 { return send(&mut w, "400 Bad Request", json!({"error": {"message": serve::too_long(ids.len(), e.ctx), "type": "invalid_request_error"}})); }
             let id = format!("chatcmpl-{i}");
             let chunk = |delta: serde_json::Value, finish: Option<&str>| json!({"id": id, "object": "chat.completion.chunk", "created": created, "model": name,
@@ -8275,7 +8397,9 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
                     if prefilled || !gone { log(&last, &experts, &drafts); }
                     if !req.stream && !gone {
                         say!("request {i}: {err:#}");
-                        let sent = send(&mut w, "500 Internal Server Error", json!({"error": {"message": format!("{err:#}"), "type": "server_error"}}));
+                        let msg = format!("{err:#}");
+                        let (status, ty) = if msg.starts_with("prompt is too long") { ("400 Bad Request", "invalid_request_error") } else { ("500 Internal Server Error", "server_error") };
+                        let sent = send(&mut w, status, json!({"error": {"message": msg, "type": ty}}));
                         serve::exit_if_gpu_dead(&err);
                         return sent;
                     }
@@ -8311,7 +8435,10 @@ fn handle(mut w: TcpStream, q: anyhow::Result<serve::Request>, l: Option<&mut Lo
             let called = calls.is_some() && (whole || stop);
             last.completion_tokens = out.len();
             last.finish = if called { "tool_calls" } else if stop { "stop" } else { "length" }.into();
-            let timings = llama_timings(&last, draft_counts.map(|(_, proposed, accepted)| (proposed, accepted)));
+            let mut timings = llama_timings(&last, draft_counts.map(|(_, proposed, accepted)| (proposed, accepted)));
+            if let Runner::Gpu(g) = &*r && let Some(rep) = g.kvmem_report() {
+                timings["kvmem"] = rep.json();
+            }
             log(&last, &experts, &drafts);
             s.stats.lock().unwrap().record(last);
             let calls_json = |(content, calls): &(String, Vec<(String, String)>), stream: bool| {

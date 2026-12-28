@@ -23,6 +23,8 @@ pub struct Request {
     pub body: Vec<u8>,
     /// Set by the accept loop for a streamed chat that waits in the queue (`Queued`).
     pub queued: Option<std::sync::Arc<Queued>>,
+    /// `X-Ai00-Workspace`: an optional stable workspace name the client gives a conversation (KVMem).
+    pub workspace: String,
 }
 
 /// Default limit on an HTTP request body (8 MiB); raised with `serve --max-body`.
@@ -76,6 +78,7 @@ pub fn read_request_limited(r: &mut impl BufRead, max_body: usize, big: &dyn Fn(
     let (method, path) = (it.next().context("empty request")?.to_string(), it.next().context("no path")?.to_string());
     let (mut len, mut host, mut auth, mut json, mut form, mut proxied, mut chunked) = (0, String::new(), String::new(), false, false, false, false);
     let (mut origin, mut cors_headers) = (String::new(), String::new());
+    let mut workspace = String::new();
     loop {
         line.clear();
         if h.read_line(&mut line)? == 0 { bail!("headers cut off or too long"); }
@@ -98,13 +101,14 @@ pub fn read_request_limited(r: &mut impl BufRead, max_body: usize, big: &dyn Fn(
             "forwarded" | "x-real-ip" => proxied = true,
             "origin" => origin = v.to_string(),
             "access-control-request-headers" => cors_headers = v.to_string(),
+            "x-ai00-workspace" => workspace = v.to_string(),
             _ if k.starts_with("x-forwarded-") => proxied = true,
             _ => {}
         }
     }
     // A saved chat holds its images, and a file for the sandbox may be 32 MB as base64: those two routes take more,
     // but only from someone the guard lets in.
-    let mut q = Request { method, path, host, auth, json, form, proxied, origin, cors_headers, body: Vec::new(), queued: None };
+    let mut q = Request { method, path, host, auth, json, form, proxied, origin, cors_headers, body: Vec::new(), queued: None, workspace };
     let max: usize = match q.path.split('?').next().unwrap_or_default() {
         "/api/chat" if q.method == "POST" && big(&q) => max_body.max(256 << 20),
         "/api/sandbox/file" if q.method == "POST" && big(&q) => max_body.max(48 << 20),
@@ -1191,6 +1195,9 @@ pub struct Stats {
     pub completion_tokens: u64,
     /// The latest requests, oldest first (at most 40).
     pub recent: std::collections::VecDeque<Last>,
+    /// KVMem state when enabled on the loaded model (`/api/stats`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kvmem: Option<serde_json::Value>,
 }
 
 /// One answered chat request.
@@ -1402,7 +1409,7 @@ impl Default for Stats {
             slot_list: Vec::new(),
             state: "idle", live_prompt: 0, live_prompt_read: 0, live_prefill_tok_s: 0.0,
             prefill_base: 0, prefill_started: None,
-            requests: 0, prompt_tokens: 0, cached_tokens: 0, completion_tokens: 0, recent: Default::default(),
+            requests: 0, prompt_tokens: 0, cached_tokens: 0, completion_tokens: 0, recent: Default::default(), kvmem: None,
         }
     }
 }
