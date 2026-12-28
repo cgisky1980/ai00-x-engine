@@ -77,6 +77,14 @@ impl BlockStore {
         self.entries.contains_key(&key) || self.spill.as_ref().is_some_and(|s| s.contains(key))
     }
 
+    /// A block for planning: the in-memory block, or a metadata-only block (empty `k`/`v`, `mean_k` filled) when the
+    /// block is spilled to disk. The caller loads the selected blocks back with `get` before staging the view.
+    pub fn plan_block(&self, key: BlockKey) -> Option<Arc<KvBlock>> {
+        if let Some(e) = self.entries.get(&key) { return Some(e.block.clone()); }
+        let m = self.spill.as_ref()?.meta(key)?;
+        Some(Arc::new(KvBlock { key, tokens: vec![0; m.len], pos0: m.pos0, k: Vec::new(), v: Vec::new(), mean_k: m.mean_k.clone(), bytes: m.bytes }))
+    }
+
     /// Inserts a block (replacing an existing one at the same key), evicting LRU blocks not in `protected` until it
     /// fits. Fails when the block alone is larger than the budget or only protected blocks could be freed.
     pub fn insert(&mut self, block: KvBlock, protected: &HashSet<BlockKey>) -> anyhow::Result<Arc<KvBlock>> {

@@ -36,6 +36,15 @@ struct SpillLoc {
     bytes: u32,
 }
 
+/// Lightweight metadata of a spilled block kept in memory so planning can score it without reading the K/V back.
+#[derive(Clone, Debug)]
+pub struct BlockMeta {
+    pub len: usize,
+    pub pos0: usize,
+    pub mean_k: Vec<Vec<f32>>,
+    pub bytes: usize,
+}
+
 /// Disk-backed slots holding evicted blocks (LRU inside the spill budget).
 pub struct SpillStore {
     file: File,
@@ -44,6 +53,7 @@ pub struct SpillStore {
     n_slots: usize,
     free: Vec<u32>,
     map: HashMap<BlockKey, SpillLoc>,
+    metas: HashMap<BlockKey, BlockMeta>,
     by_use: BTreeMap<u64, BlockKey>,
     tick: u64,
     writes: u64,
@@ -70,7 +80,7 @@ impl SpillStore {
         Ok(SpillStore {
             file, path, slot_bytes, n_slots,
             free: (0..n_slots as u32).rev().collect(),
-            map: HashMap::new(), by_use: BTreeMap::new(), tick: 0, writes: 0, evictions: 0,
+            map: HashMap::new(), metas: HashMap::new(), by_use: BTreeMap::new(), tick: 0, writes: 0, evictions: 0,
         })
     }
 
@@ -92,6 +102,7 @@ impl SpillStore {
         let victim = self.by_use.iter().next().map(|(&t, &k)| (t, k))?;
         self.by_use.remove(&victim.0);
         let loc = self.map.remove(&victim.1)?;
+        self.metas.remove(&victim.1);
         self.evictions += 1;
         Some(loc.slot)
     }
@@ -113,14 +124,19 @@ impl SpillStore {
         let tick = self.tick + 1;
         self.tick = tick;
         self.map.insert(block.key, SpillLoc { slot, bytes: (4 + data.len()) as u32 });
+        self.metas.insert(block.key, BlockMeta { len: block.tokens.len(), pos0: block.pos0, mean_k: block.mean_k.clone(), bytes: block.bytes });
         self.by_use.insert(tick, block.key);
         self.writes += 1;
         Ok(true)
     }
 
+    /// Metadata of a spilled block (kept in memory; lets planning score blocks without reading them back).
+    pub fn meta(&self, key: BlockKey) -> Option<&BlockMeta> { self.metas.get(&key) }
+
     /// Reads the block for `key` (if spilled) and frees its slot; the caller moves it back into memory.
     pub fn take(&mut self, key: BlockKey) -> anyhow::Result<Option<KvBlock>> {
         let Some(loc) = self.map.remove(&key) else { return Ok(None); };
+        self.metas.remove(&key);
         // Drop the LRU entry for this key.
         if let Some((&t, _)) = self.by_use.iter().find(|(_, k)| **k == key) { self.by_use.remove(&t); }
         let mut len = [0u8; 4];
@@ -139,6 +155,7 @@ impl SpillStore {
             if let Some((&t, _)) = self.by_use.iter().find(|(_, k)| **k == key) { self.by_use.remove(&t); }
             self.free.push(loc.slot);
         }
+        self.metas.remove(&key);
     }
 
     pub fn remove_workspace(&mut self, ws: u64) -> usize {

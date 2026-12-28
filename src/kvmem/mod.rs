@@ -289,12 +289,19 @@ impl KvMemManager {
         let sealed = self.workspaces.get(&ws_id).ok_or_else(|| anyhow::anyhow!("kvmem: unknown workspace {ws_id}"))?.sealed_blocks;
         let mut blocks: Vec<Arc<KvBlock>> = Vec::with_capacity(sealed + 1);
         for bi in 0..sealed {
-            if let Some(b) = self.store.get((ws_id, bi as u32)) { blocks.push(b); }
+            if let Some(b) = self.store.plan_block((ws_id, bi as u32)) { blocks.push(b); }
         }
         if let Some(t) = self.workspaces.get(&ws_id).and_then(|w| w.tail.clone()) { blocks.push(t); }
         let mut cfg = self.cfg.plan_config();
         cfg.sink_tokens = sink_tokens.min(cfg.budget_tokens);
-        let plan = plan_view(&blocks, &cfg, query, self.geom.nkv, self.geom.head_dim, query_len, ctx);
+        let mut plan = plan_view(&blocks, &cfg, query, self.geom.nkv, self.geom.head_dim, query_len, ctx);
+        // Load the selected blocks that were scored from spill metadata back into memory.
+        for slot in &mut plan.blocks {
+            if slot.k.is_empty() {
+                let key = slot.key;
+                *slot = self.store.get(key).ok_or_else(|| anyhow::anyhow!("kvmem: spilled block {key:?} could not be loaded"))?;
+            }
+        }
         for b in &plan.blocks { self.store.touch(b.key); }
         self.touch_ws(ws_id);
         self.stats.plans += 1;
