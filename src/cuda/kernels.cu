@@ -5709,6 +5709,40 @@ extern "C" __global__ void rope_cs(float2* cs, const int* step, const u64* kvt, 
     sincos((double)pos * fr[e % half], &ds, &dc);
     cs[e] = make_float2((float)ds, (float)dc);
 }
+// KVMem view store: `n` tokens of raw K (pre-RoPE, f32) and V (f32), rows of nkv * hd values, written into the cache
+// at positions step[0] .. step[0] + n - 1. K gets NEOX RoPE at its target position (first n_rot dims of each head);
+// V is stored as-is. One block per token: the first n_rot / 2 threads compute the token's sin/cos into shared memory
+// once, then the warps split the (kv head, 32-value chunk) pairs so each quantized store (kv_put) sees one
+// warp-cooperative block. `fr` is the rope_freq table of base and n_rot, or null to compute it here.
+extern "C" __global__ void kvmem_view_store(const float* k, const float* v, u16* kc, u16* vc, int n, int nkv, int hd,
+                                            int n_rot, const int* step, float base, const double* fr) {
+    extern __shared__ __align__(16) signed char kvs_sc[];
+    float2* sc = (float2*)kvs_sc;
+    if ((int)blockIdx.x >= n) return;
+    int half = n_rot / 2, pos = step[0] + (int)blockIdx.x;
+    if ((int)threadIdx.x < half) {
+        double theta = (double)pos * (fr ? fr[threadIdx.x] : rope_f(base, threadIdx.x, n_rot));
+        sc[threadIdx.x] = make_float2((float)sin(theta), (float)cos(theta));
+    }
+    __syncthreads();
+    int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, warps = blockDim.x >> 5;
+    int chunks = hd / 32, pairs = nkv * chunks;
+    const float* kr = k + (size_t)blockIdx.x * nkv * hd;
+    const float* vr = v + (size_t)blockIdx.x * nkv * hd;
+    for (int p = warp; p < pairs; p += warps) {
+        int head = p / chunks, c0 = (p % chunks) * 32, j = c0 + lane;
+        const float* kh = kr + (size_t)head * hd;
+        float kv = kh[j];
+        if (j < n_rot) {
+            float2 q = sc[j < half ? j : j - half];
+            float partner = kh[j < half ? j + half : j - half];
+            kv = j < half ? kv * q.y - partner * q.x : partner * q.x + kv * q.y;
+        }
+        size_t e = ((size_t)pos * nkv + head) * hd + j;
+        kv_store_one<K_MODE, TQ_KBITS>(kc, e, hd, kv, 1.0f);
+        kv_store_one<V_MODE, TQ_VBITS>(vc, e, hd, vr[(size_t)head * hd + j], 1.0f);
+    }
+}
 // fr: the rope_freq table of base and n_rot, or null to compute it here. cs: the rope_cs table of these tokens, or null.
 extern "C" __global__ void rms_norm_rope(const float* x, int x_stride, const float* w, float* out, int n, float eps, int per,
                                          int n_rot, const int* step, float base, const float* v, u16* kc, u16* vc,

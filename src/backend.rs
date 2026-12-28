@@ -1177,6 +1177,13 @@ pub trait Backend: Send {
     fn ple_conv(&self, _r: u64, _gated: u64, _norm: u64, _kw: u64, _ring: u64, _step: u64, _d: usize, _nt: usize) -> anyhow::Result<()> { anyhow::bail!("{}: PLE not implemented", self.name()) }
     /// Store `t` tokens of `n` values at positions step[0] ...
     fn kv_store(&self, k: u64, v: u64, kc: u64, vc: u64, n: usize, t: usize, step: u64, hd: usize) -> anyhow::Result<()>;
+    /// KVMem view store: `n` tokens of raw K (pre-RoPE, f32) and V (f32), rows of nkv * hd values, written into the
+    /// cache at positions step[0] .. step[0] + n - 1. K gets NEOX RoPE at its target position (first n_rot dims of
+    /// each head); V is stored as-is. Each side uses the backend's K/V cache mode (turbo modes are not supported yet).
+    #[allow(clippy::too_many_arguments)]
+    fn kvmem_view_store(&self, _k: u64, _v: u64, _kc: u64, _vc: u64, _n: usize, _nkv: usize, _hd: usize, _n_rot: usize, _step: u64, _base: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: kvmem_view_store not implemented", self.name())
+    }
     /// Decode attention for `nt` query tokens, token t over positions 0 ..= step[2 t] (rows of q, qg, out and step per
     /// token, `part` holds `nh * ATT_SPLITS * (hd + 2)` floats per token). `qg` 0: no output gate.
     fn attn_decode(&self, q: u64, kc: u64, vc: u64, qg: u64, out: u64, part: u64, step: u64, nh: usize, nkv: usize, hd: usize, scale: f32, nt: usize) -> anyhow::Result<()> {

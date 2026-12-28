@@ -20,9 +20,9 @@ pub(crate) const QTYPES: [GgmlType; 30] = {
     use GgmlType::*;
     [F32, BF16, F8E4M3, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K, IQ1S, IQ1M, IQ2XXS, IQ2XS, IQ2S, IQ3XXS, IQ3S, IQ4XS, IQ4NL, Q2_0, TQ1_0, PTQ1_0, TQ2_0, TQ2T, TQK6, TQK7, Q4_1, Q5_1, Q4_0, Q5_0, NVFP4]
 };
-pub(crate) const KERNELS: [&str; 100] = [
+pub(crate) const KERNELS: [&str; 101] = [
     "lora_a", "lora_b", "ds_rope", "rope_freq", "rope_cs", "qsa_pool", "qsa_score", "qsa_score_s", "qsa_select", "rms_norm", "quant_xq", "argmax_part", "argmax_rows", "topk_part", "topk_rows", "l2_norm", "rope_neox", "rms_norm_rope", "add", "swiglu", "swiglu_clamp", "situ", "situ_q", "softcap", "swiglu_q", "ssm_gates", "conv_silu", "deltanet_seq", "norm_gate",
-    "hc_mix_q", "hc_write_norm", "kv_store", "kv_store_turbo", "attn_merge", "ha_post", "ha_wait", "router_topk", "moe_combine", "moe_route", "conv_seq", "conv_state",
+    "hc_mix_q", "hc_write_norm", "kv_store", "kv_store_turbo", "kvmem_view_store", "attn_merge", "ha_post", "ha_wait", "router_topk", "moe_combine", "moe_route", "conv_seq", "conv_state",
     "moe_combine_seq", "moe_prefetch", "attn_prefill_64", "attn_prefill_128", "attn_prefill_256", "attn_prefill_gather", "quant_q8", "gemm_splitk_sum", "x_to_f16",
     "hc_silu", "hc_mix", "hc_write", "ple_gate", "ple_conv", "dflash_capture", "dflash2_conv", "hadamard",
     "ink_mix", "ink_ctrl_gate", "ink_ctrl_out", "ink_ctrl_gate_b", "ink_ctrl_out_b", "ink_conv", "ink_conv_batch", "ink_clip", "ink_attn", "ink_attn_128", "ink_attn_128_g3", "ink_attn_128_q4", "ink_attn_128_q5", "ink_attn_merge", "ink_attn_merge_ws",
@@ -3363,6 +3363,24 @@ impl Backend for Gpu {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn kvmem_view_store(&self, k: u64, v: u64, kc: u64, vc: u64, n: usize, nkv: usize, hd: usize, n_rot: usize, step: u64, base: f32) -> anyhow::Result<()> {
+        // One block per token; each warp stores one 32-value chunk of one KV head per pass, so the quantized stores
+        // (kv_put) keep their warp-cooperative layout.
+        anyhow::ensure!(hd % 32 == 0, "kvmem_view_store: head_dim {hd} is not a multiple of 32");
+        anyhow::ensure!(n_rot % 2 == 0 && n_rot <= hd.min(512), "kvmem_view_store: n_rot {n_rot} for head_dim {hd}");
+        anyhow::ensure!(!kv_turbo(self.kv_k_mode) && !kv_turbo(self.kv_v_mode),
+            "kvmem_view_store: turbo KV cache is not supported yet (k={}, v={})", self.kv_k_mode, self.kv_v_mode);
+        anyhow::ensure!(self.kv_k_mode <= 3 || self.kv_k_mode == 7, "kvmem_view_store: unsupported K mode {}", self.kv_k_mode);
+        anyhow::ensure!(self.kv_v_mode <= 3 || self.kv_v_mode == 7, "kvmem_view_store: unsupported V mode {}", self.kv_v_mode);
+        if n == 0 || nkv == 0 { return Ok(()); }
+        let fr = self.rope_fr(base, n_rot)?;
+        let smem = ((n_rot / 2) * 8).div_ceil(16) * 16;
+        launch!(self, "kvmem_view_store", cfg((n as u32, 1), 128, smem as u32),
+            k, v, kc, vc, n as i32, nkv as i32, hd as i32, n_rot as i32, step, base, fr);
+        Ok(())
+    }
+
     /// One launch serves all tokens, their blocks side by side, so they read the same K/V rows from L2. Below ATT_GQA_MIN positions one block serves one head
     /// (ATT_SPLITS_1 splits), from it on one block serves all query heads of a KV head (ATT_SPLITS splits). Both
     /// kernels are launched (only one when gq_min is 0 or i32::MAX); the step decides which one works.
@@ -4084,8 +4102,8 @@ mod tests {
     #[test]
     fn kernel_names() {
         let (sm70, sm80) = (super::kernel_names_with(false, false), super::kernel_names_with(true, false));
-        assert_eq!(sm80.len(), 598);
-        assert_eq!(sm70.len(), 526);
+        assert_eq!(sm80.len(), 599);
+        assert_eq!(sm70.len(), 527);
         assert!(sm70.iter().any(|n| n == "ink_attn_128_q5"));
         assert!(sm70.iter().all(|n| !n.starts_with("gemmi") && !n.starts_with("gemmd")),
             "sm_70 must not load the int8 prefill GEMM: {:?}",
@@ -4100,11 +4118,61 @@ mod tests {
     #[test]
     fn kernel_names_tu11x_dp4a() {
         let tu11x = super::kernel_names_with(false, true);
-        assert_eq!(tu11x.len(), 574);
+        assert_eq!(tu11x.len(), 575);
         assert!(tu11x.contains(&"gemmi_q4_k".to_string()));
         assert!(tu11x.contains(&"gemmis_q8_0".to_string()));
         assert!(tu11x.iter().all(|n| !n.starts_with("gemmd")),
             "TU11x dp4a path must not require sm_80 gemmd_* kernels");
+    }
+
+    /// KVMem view store matches the `rope_neox` + per-row `kv_store` reference bit-for-bit on the symmetric KV modes
+    /// the kernel supports (f16/q8/q4).
+    #[test]
+    fn kvmem_view_store_matches_rope_store() {
+        if !unsafe { sys::is_culib_present() } {
+            eprintln!("skipping kvmem_view_store test: no CUDA driver");
+            return;
+        }
+        for (k_name, v_name) in [("f16", "f16"), ("q8", "q8"), ("q4", "q4")] {
+            let (k, v) = (super::parse_kv_mode(k_name), super::parse_kv_mode(v_name));
+            let gpu = Gpu::with_kv_modes(0, k, v).expect("CUDA kvmem_view_store test: kernel compile/init");
+            let g: &dyn Backend = &gpu;
+            const N: usize = 5; const NKV: usize = 4; const HD: usize = 256; const NROT: usize = 64; const POS0: usize = 32;
+            let rows = POS0 + N;
+            let n = NKV * HD;
+            let total = rows * n;
+            let mut seed = 0x1234_5678u32;
+            let mut random = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) as f32 / 16777216.0 - 0.5 };
+            let raw_k: Vec<f32> = (0..N * n).map(|_| random()).collect();
+            let raw_v: Vec<f32> = (0..N * n).map(|_| random()).collect();
+            let (kc, vc) = (vec![0u16; super::kv_mode_words(k, total, HD)], vec![0u16; super::kv_mode_words(v, total, HD)]);
+            let (gkc, gvc) = (g.alloc(2 * kc.len()).unwrap(), g.alloc(2 * vc.len()).unwrap());
+            let (gkc_ref, gvc_ref) = (g.alloc(2 * kc.len()).unwrap(), g.alloc(2 * vc.len()).unwrap());
+            let (gk, gv) = (g.alloc(4 * raw_k.len()).unwrap(), g.alloc(4 * raw_v.len()).unwrap());
+            let gk_rot = g.alloc(4 * raw_k.len()).unwrap();
+            let gstep = g.alloc(8).unwrap();
+            let gstep1 = g.alloc(8).unwrap();
+            g.put(&raw_k, &gk, 0).unwrap();
+            g.put(&raw_k, &gk_rot, 0).unwrap();
+            g.put(&raw_v, &gv, 0).unwrap();
+            g.put(&[POS0 as i32, 0], &gstep, 0).unwrap();
+            g.kvmem_view_store(gk.addr(), gv.addr(), gkc.addr(), gvc.addr(), N, NKV, HD, NROT, gstep.addr(), 1e7).unwrap();
+            g.rope_neox(gk_rot.addr(), HD, N * NKV, NKV, NROT, gstep.addr(), 1e7).unwrap();
+            for p in 0..N {
+                g.put(&[(POS0 + p) as i32, 0], &gstep1, 0).unwrap();
+                g.kv_store(gk_rot.addr() + (p * n * 4) as u64, gv.addr() + (p * n * 4) as u64, gkc_ref.addr(), gvc_ref.addr(), n, 1, gstep1.addr(), HD).unwrap();
+            }
+            g.sync().unwrap();
+            let got_k: Vec<u16> = g.get(&gkc, 0, kc.len()).unwrap();
+            let got_v: Vec<u16> = g.get(&gvc, 0, vc.len()).unwrap();
+            let ref_k: Vec<u16> = g.get(&gkc_ref, 0, kc.len()).unwrap();
+            let ref_v: Vec<u16> = g.get(&gvc_ref, 0, vc.len()).unwrap();
+            let dk = got_k.iter().zip(&ref_k).filter(|(a, b)| a != b).count();
+            let dv = got_v.iter().zip(&ref_v).filter(|(a, b)| a != b).count();
+            eprintln!("CUDA kvmem_view_store K={k_name} V={v_name}: diff words K={dk}/{} V={dv}/{}", got_k.len(), got_v.len());
+            assert_eq!(dk, 0, "K cache differs from rope_neox + kv_store (K={k_name}, V={v_name})");
+            assert_eq!(dv, 0, "V cache differs from rope_neox + kv_store (K={k_name}, V={v_name})");
+        }
     }
 
     /// M1-T7/M2-T3, CPU-only: the per-family dynamic shared memory a launch can ask for, from the launcher's tile
