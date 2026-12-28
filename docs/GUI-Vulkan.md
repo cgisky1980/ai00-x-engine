@@ -8,11 +8,22 @@ target/release/ai00-engine.exe gui-parse --model E:/models/gui-eval/ai00-gui-v3-
 
 Use auto for CUDA first with a Vulkan fallback at device initialization. Use cuda or vulkan to require a specific backend. Select all, uitag, screen or ocr. Output JSON reports the actual backend, pixel boxes, labels/text and scores. Timings include preprocessing and postprocessing but exclude device initialization and weight loading. Horizontal text is assumed. Icons may be misread as text.
 
+## Resident inference
+
+Replace --image with --stream to keep the selected networks in GPU memory. Write one JSON object per line to stdin. Each request returns one result or error line. Close stdin to unload. Restart the worker after a model update. CUDA records one graph per network and batch size. STRATA_NO_GRAPH=1 disables capture for comparison.
+
+```json
+{"image":"docs/media/console-overview.png"}
+{"image":"docs/media/console-models.png","incremental":true}
+```
+
+Incremental requests compare decoded pixels with the last successful frame. An identical frame reuses results. A small change uses a padded region with full-screen output coordinates. A resolution change or large region triggers full inference. Region inference can differ from full-frame recognition due to resizing and context. Omit incremental for a full refresh.
+
 ## GPU execution
 
 OCR submits up to eight crops per recognition graph, with one contiguous upload and one compact readback per group. The recognition workspace grows from about 9 MiB to 74 MiB at eight crops. Allocation failures halve the group size down to one. The final partial group only dispatches actual crops.
 
-CUDA uses Tensor Core instructions on supported GPUs for aligned FP16 YOLO 1×1 convolutions. Set AI00_GUI_NO_TC=1 to compare with the generic path. Rounding may change confidence scores slightly. Other shapes and FP32 models keep the generic path. No model repacking is needed.
+CUDA uses Tensor Core instructions on supported GPUs for aligned FP16 YOLO 1×1 and 3×3 convolutions. Set AI00_GUI_NO_TC=1 to compare with the generic path. Rounding may change confidence scores slightly. Other shapes and FP32 models keep the generic path. No model repacking is needed.
 
 ## Offline conversion
 

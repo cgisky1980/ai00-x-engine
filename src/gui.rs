@@ -179,32 +179,41 @@ impl<'a> Model<'a> {
             0
         };
         self.rt.htod(bytes(input), &self.arena, offset)?;
-        for (idx, op) in self.plan.ops.iter().enumerate() {
-            // SAFETY: instructions are compiled into the engine, never provided by the GGUF.
-            // All device allocations live until readback completes.
-            unsafe {
-                self.rt.gui_op(
-                    self.arena.addr(),
-                    self.weights.addr(),
-                    self.params.addr() + (idx * 72) as u64,
-                    match op[0] {
-                        1 if op[9] % 8 == 0 => op[1] as usize / 8,
-                        17 if op[6] > 1024 => op[1] as usize * 256,
-                        _ => op[1] as usize,
-                    },
-                    self.half,
-                    batch,
-                    self.plan.arena as u32,
-                    self.tc
-                        && op[0] == 1
-                        && op[6] % 16 == 0
-                        && op[9] % 16 == 0
-                        && (op[7] * op[8]) % 16 == 0
-                        && op[12..] == [1, 1, 1, 1, 0, 0]
-                        && op[4] < 0
-                        && op[5] < 0,
-                )?;
+        let mut submit = || -> Result<()> {
+            for (idx, op) in self.plan.ops.iter().enumerate() {
+                // SAFETY: instructions are compiled into the engine, never provided by the GGUF.
+                // All device allocations live until readback completes.
+                unsafe {
+                    self.rt.gui_op(
+                        self.arena.addr(),
+                        self.weights.addr(),
+                        self.params.addr() + (idx * 72) as u64,
+                        match op[0] {
+                            1 if op[9] % 8 == 0 => op[1] as usize / 8,
+                            17 if op[6] > 1024 => op[1] as usize * 256,
+                            _ => op[1] as usize,
+                        },
+                        self.half,
+                        batch,
+                        self.plan.arena as u32,
+                        self.tc
+                            && op[0] == 1
+                            && op[6] % 16 == 0
+                            && op[9] % 16 == 0
+                            && (op[10] * op[11]) % 16 == 0
+                            && (op[12..] == [1, 1, 1, 1, 0, 0] || op[12..14] == [3, 3])
+                            && op[4] < 0
+                            && op[5] < 0,
+                    )?;
+                }
             }
+            Ok(())
+        };
+        if self.rt.name() == "cuda" {
+            self.rt
+                .graph(self.arena.addr() + batch as u64, &mut submit)?;
+        } else {
+            submit()?;
         }
         // The OCR output kernel returns one winning token and confidence per timestep.
         let compact = self
@@ -432,13 +441,23 @@ fn ocr(det: &Model, rec: &Model, img: &RgbImage) -> Result<Vec<Value>> {
     Ok(results.into_iter().map(|v| v.1).collect())
 }
 
+impl Drop for Model<'_> {
+    fn drop(&mut self) {
+        if self.rt.name() == "cuda" {
+            for batch in 1..=self.capacity {
+                let _ = self.rt.graph_drop(self.arena.addr() + batch as u64);
+            }
+        }
+    }
+}
+
 pub fn parse(
     model: &Path,
-    image: &Path,
+    image: Option<&Path>,
     task: &str,
     device: usize,
     backend: &str,
-) -> Result<Value> {
+) -> Result<()> {
     let pkg = if model.is_dir() {
         Package::Directory(model)
     } else {
@@ -453,8 +472,6 @@ pub fn parse(
         );
         Package::File(g)
     };
-    let img = ai00_engine::vision::decode_bytes(&std::fs::read(image)?)?;
-    ensure!(img.width() > 0 && img.height() > 0, "empty screenshot");
     let rt: Box<dyn Backend> = match backend {
         "cuda" => Box::new(ai00_engine::cuda::Gpu::new(device)?),
         "vulkan" => Box::new(ai00_engine::vulkan::Vk::new(device)?),
@@ -467,29 +484,191 @@ pub fn parse(
         },
         _ => anyhow::bail!("invalid backend"),
     };
-    let mut output = json!({"backend":rt.name(),"device":device,"width":img.width(),"height":img.height(),"milliseconds":{}});
+    let mut models = Vec::new();
     for name in ["uitag", "screen", "ocr"] {
-        if task != "all" && task != name {
+        if task != "all" && name != task {
             continue;
         }
         let net = Model::open(rt.as_ref(), &pkg, if name == "ocr" { "det" } else { name })?;
         let rec = (name == "ocr")
             .then(|| Model::open(rt.as_ref(), &pkg, "rec"))
             .transpose()?;
-        let start = Instant::now();
-        let items = match rec.as_ref() {
-            Some(rec) => ocr(&net, rec, &img)?,
-            None => detect(&net, &img)?,
-        };
-        output[name] = Value::Array(items);
-        output["milliseconds"][name] = json!(start.elapsed().as_secs_f64() * 1000.);
+        models.push((name, net, rec));
     }
-    Ok(output)
+    drop(pkg);
+    let mut previous: Option<(RgbImage, Value)> = None;
+    let mut process = |path: &Path, incremental: bool| -> Result<Value> {
+        let img = ai00_engine::vision::decode_bytes(&std::fs::read(path)?)?;
+        ensure!(img.width() > 0 && img.height() > 0, "empty screenshot");
+        let mut output = json!({"backend":rt.name(),"device":device,"width":img.width(),"height":img.height(),"milliseconds":{}});
+        let mut roi = None;
+        if incremental
+            && let Some((old, prior)) = &previous
+            && old.dimensions() == img.dimensions()
+        {
+            match changed_region(old, &img) {
+                None => {
+                    let mut cached = prior.clone();
+                    cached["mode"] = json!("cached");
+                    cached["milliseconds"] = json!({});
+                    if let Some(obj) = cached.as_object_mut() {
+                        obj.remove("region");
+                    }
+                    return Ok(cached);
+                }
+                Some(r)
+                    if (r[2] - r[0]) as u64 * (r[3] - r[1]) as u64 * 2
+                        < img.width() as u64 * img.height() as u64 =>
+                {
+                    // Include entire intersecting boxes so a crop edge cannot erase
+                    // the unmodified half of a long label. Large spans force a full frame.
+                    roi = expand_region(r, prior, img.width(), img.height())?;
+                }
+                _ => {}
+            }
+        }
+        let crop = roi.map(|[l, t, r, b]| imageops::crop_imm(&img, l, t, r - l, b - t).to_image());
+        let frame = crop.as_ref().unwrap_or(&img);
+        for (name, net, rec) in &models {
+            let start = Instant::now();
+            let mut items = match rec {
+                Some(rec) => ocr(net, rec, frame)?,
+                None => detect(net, frame)?,
+            };
+            if let Some([l, t, r, b]) = roi {
+                for item in &mut items {
+                    for (j, v) in [l, t, l, t].into_iter().enumerate() {
+                        item["box"][j] =
+                            json!(item["box"][j].as_u64().context("invalid box")? + v as u64);
+                    }
+                }
+                if let Some((_, prior)) = &previous {
+                    for item in prior[*name].as_array().context("invalid previous result")? {
+                        let [x, y, u, v]: [u32; 4] = serde_json::from_value(item["box"].clone())?;
+                        if u <= l || x >= r || v <= t || y >= b {
+                            items.push(item.clone());
+                        }
+                    }
+                }
+                if *name == "ocr" {
+                    items.sort_by_key(|v| (v["box"][1].as_u64(), v["box"][0].as_u64()));
+                } else {
+                    items.sort_by(|a, b| {
+                        b["score"]
+                            .as_f64()
+                            .partial_cmp(&a["score"].as_f64())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    items.truncate(500);
+                }
+            }
+            output[*name] = Value::Array(items);
+            output["milliseconds"][*name] = json!(start.elapsed().as_secs_f64() * 1000.);
+        }
+        if image.is_none() {
+            output["mode"] = json!(if roi.is_some() { "region" } else { "full" });
+            if let Some(r) = roi {
+                output["region"] = json!(r);
+            }
+            previous = Some((img, output.clone()));
+        }
+        Ok(output)
+    };
+    if let Some(path) = image {
+        println!("{}", process(path, false)?);
+        return Ok(());
+    }
+    use std::io::{BufRead, Write};
+    #[derive(serde::Deserialize)]
+    struct Request {
+        image: std::path::PathBuf,
+        #[serde(default)]
+        incremental: bool,
+    }
+    for line in std::io::stdin().lock().lines() {
+        let line = line?;
+        let result = serde_json::from_str::<Request>(&line)
+            .map_err(anyhow::Error::from)
+            .and_then(|q| process(&q.image, q.incremental));
+        println!(
+            "{}",
+            result.unwrap_or_else(|e| json!({"error":e.to_string()}))
+        );
+        std::io::stdout().flush()?;
+    }
+    Ok(())
+}
+
+fn expand_region(mut area: [u32; 4], prior: &Value, w: u32, h: u32) -> Result<Option<[u32; 4]>> {
+    let boxes = ["uitag", "screen", "ocr"]
+        .into_iter()
+        .filter_map(|k| prior[k].as_array())
+        .flatten()
+        .map(|v| serde_json::from_value::<[u32; 4]>(v["box"].clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    for _ in 0..8 {
+        let before = area;
+        for &[x, y, u, v] in &boxes {
+            let [l, t, r, b] = area;
+            if u > l && x < r && v > t && y < b {
+                area = [l.min(x), t.min(y), r.max(u), b.max(v)];
+            }
+        }
+        let [l, t, r, b] = area;
+        if (r - l) as u64 * (b - t) as u64 * 2 >= w as u64 * h as u64 {
+            return Ok(None);
+        }
+        if area == before {
+            return Ok(Some(area));
+        }
+    }
+    Ok(None)
+}
+
+fn changed_region(old: &RgbImage, new: &RgbImage) -> Option<[u32; 4]> {
+    let (w, h) = new.dimensions();
+    let (mut l, mut t, mut r, mut b) = (w, h, 0u32, 0u32);
+    for (i, (a, z)) in old.pixels().zip(new.pixels()).enumerate() {
+        if a == z {
+            continue;
+        }
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        l = l.min(x);
+        t = t.min(y);
+        r = r.max(x + 1);
+        b = b.max(y + 1);
+    }
+    (r > 0).then(|| {
+        [
+            l.saturating_sub(96),
+            t.saturating_sub(64),
+            r.saturating_add(96).min(w),
+            b.saturating_add(64).min(h),
+        ]
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn region_includes_crossing_text_and_falls_back_for_large_spans() -> Result<()> {
+        let prior = json!({"ocr":[{"box":[2,3,80,12]}]});
+        assert_eq!(
+            expand_region([40, 4, 90, 20], &prior, 200, 100)?,
+            Some([2, 3, 90, 20])
+        );
+        assert_eq!(expand_region([40, 4, 90, 20], &prior, 100, 22)?, None);
+        Ok(())
+    }
+    #[test]
+    fn frame_delta_clips_context_at_edges() {
+        let a = RgbImage::new(400, 300);
+        let mut b = a.clone();
+        assert_eq!(changed_region(&a, &b), None);
+        b.put_pixel(399, 0, image::Rgb([1, 2, 3]));
+        assert_eq!(changed_region(&a, &b), Some([303, 0, 400, 65]));
+    }
     #[test]
     fn recognition_batch_uses_disjoint_inputs_and_compact_outputs() {
         let plan: Plan = serde_json::from_str(include_str!("gui_plans/rec.graph")).unwrap();

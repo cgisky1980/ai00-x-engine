@@ -205,30 +205,40 @@ extern "C" __global__ void gui_pointwise(float *arena,const float *weights,const
     // One warp computes 16 output channels by 16 pixels of a 1x1 convolution.
     // A second MMA on the activation residual reduces FP16 rounding error.
     {
-        int plane=b*c, tile=i/32, lane=i%32, row=lane/4, pair=lane%4*2;
+        int plane=D(4)*D(5), tile=i/32, lane=i%32, row=lane/4, pair=lane%4*2;
+        int taps=D(6)*D(7);
         int oc=tile/(plane/16)*16, pos=tile%(plane/16)*16;
         const u16 *w=((const u16*)weights)+(-1-bsrc);
         float acc[2][4]={{0}};
+        for(int tap=0;tap<taps;tap++) {
+        int pixels[2];
+        for(int t=0;t<2;t++) {
+            int p=pos+row+t*8;
+            int y=p/D(5)*D(8)+tap/D(7)-D(10);
+            int x=p%D(5)*D(9)+tap%D(7)-D(11);
+            pixels[t]=(y>=0 && x>=0 && y<b && x<c) ? y*c+x : -1;
+        }
         for(int k=0;k<a;k+=16) {
             u32 wa[4];
             #pragma unroll
             for(int j=0;j<4;j++) {
-                int off=(oc+row+8*(j%2))*a+k+pair+8*(j/2);
-                wa[j]=u32(w[off])|(u32(w[off+1])<<16);
+                int off=((oc+row+8*(j%2))*a+k+pair+8*(j/2))*taps+tap;
+                wa[j]=u32(w[off])|(u32(w[off+taps])<<16);
             }
             #pragma unroll
             for(int t=0;t<2;t++) {
                 u32 hi[2],lo[2];
                 #pragma unroll
                 for(int j=0;j<2;j++) {
-                    int off=(k+pair+j*8)*plane+pos+row+t*8;
-                    float u=X(off),v=X(off+plane);
+                    int off=(k+pair+j*8)*b*c+pixels[t];
+                    float u=pixels[t]<0 ? 0.0f : X(off),v=pixels[t]<0 ? 0.0f : X(off+b*c);
                     hi[j]=h2pack(u,v);
                     lo[j]=h2pack(u-h2f(f2h(u)),v-h2f(f2h(v)));
                 }
                 mma16816(acc[t],wa[0],wa[1],wa[2],wa[3],hi[0],hi[1]);
                 mma16816(acc[t],wa[0],wa[1],wa[2],wa[3],lo[0],lo[1]);
             }
+        }
         }
         for(int t=0;t<2;t++) for(int j=0;j<4;j++) {
             int channel=oc+row+8*(j/2);
@@ -237,10 +247,14 @@ extern "C" __global__ void gui_pointwise(float *arena,const float *weights,const
         return;
     }
 #else
-    int plane=b*c, pos=i%plane, oc=i/plane*8;
+    int plane=D(4)*D(5), pos=i%plane, oc=i/plane*8;
     for(int j=0;j<8;j++) {
         float sum=GUI_READ(bias,oc+j);
-        for(int k=0;k<a;k++) sum+=X(k*plane+pos)*B((oc+j)*a+k);
+        for(int tap=0;tap<D(6)*D(7);tap++) {
+            int y=pos/D(5)*D(8)+tap/D(7)-D(10), x=pos%D(5)*D(9)+tap%D(7)-D(11);
+            if(y>=0 && x>=0 && y<b && x<c)
+                for(int k=0;k<a;k++) sum+=X(k*b*c+y*c+x)*B(((oc+j)*a+k)*D(6)*D(7)+tap);
+        }
         GUI_WRITE((oc+j)*plane+pos,sum);
     }
 #endif
