@@ -74,6 +74,7 @@ const SPV: &[(&str, &[u8])] = &[
     ("ink_mix", include_bytes!("spv/ink_mix.spv")),
     ("ink_route", include_bytes!("spv/ink_route.spv")),
     ("kv_store", include_bytes!("spv/kv_store.spv")),
+    ("kvmem_view_store_f16", include_bytes!("spv/kvmem_view_store_f16.spv")),
     ("l2_norm", include_bytes!("spv/l2_norm.spv")),
     ("moe_combine", include_bytes!("spv/moe_combine.spv")),
     ("moe_down_combine", include_bytes!("spv/moe_down_combine.spv")),
@@ -133,6 +134,7 @@ const SPV_NOFP64: &[(&str, &[u8])] = &[
     ("attn_merge", include_bytes!("spv/attn_merge_nofp64.spv")),
     ("ink_clip", include_bytes!("spv/ink_clip_nofp64.spv")),
     ("kv_store", include_bytes!("spv/kv_store_nofp64.spv")),
+    ("kvmem_view_store_f16", include_bytes!("spv/kvmem_view_store_f16_nofp64.spv")),
     ("norm_gate", include_bytes!("spv/norm_gate_nofp64.spv")),
     ("qsa_pool", include_bytes!("spv/qsa_pool_nofp64.spv")),
     ("quant_q8", include_bytes!("spv/quant_q8_nofp64.spv")),
@@ -2510,6 +2512,18 @@ impl Backend for Vk {
         let turbo = crate::cuda::kv_turbo(self.0.kv_k_mode) || crate::cuda::kv_turbo(self.0.kv_v_mode);
         ensure!(!turbo || hd % 128 == 0, "turbo KV cache: head_dim {hd} is not a multiple of 128");
         self.run("kv_store", &[], [(n * t).div_ceil(256), 1, 1], &[&k, &v, &kc, &vc, &step, &(n as u32), &((n * t) as u32), &(hd as u32)])
+    }
+    fn kvmem_view_store_f16(&self, k: u64, v: u64, kc: u64, vc: u64, n: usize, nkv: usize, hd: usize, n_rot: usize, step: u64, base: f32) -> anyhow::Result<()> {
+        ensure!(hd % 32 == 0, "kvmem_view_store_f16: head_dim {hd} is not a multiple of 32");
+        ensure!(n_rot % 2 == 0 && n_rot <= hd.min(512), "kvmem_view_store_f16: n_rot {n_rot} for head_dim {hd}");
+        let (km, vm) = (self.0.kv_k_mode, self.0.kv_v_mode);
+        ensure!(!crate::cuda::kv_turbo(km) && !crate::cuda::kv_turbo(vm),
+            "kvmem_view_store_f16: turbo KV cache is not supported yet (k={km}, v={vm})");
+        ensure!(km <= 3 || km == 7, "kvmem_view_store_f16: unsupported K mode {km}");
+        ensure!(vm <= 3 || vm == 7, "kvmem_view_store_f16: unsupported V mode {vm}");
+        if n == 0 || nkv == 0 { return Ok(()); }
+        let ts = if n_rot == 0 { 1.0 } else { (base as f64).powf(-2.0 / n_rot as f64) };
+        self.run("kvmem_view_store_f16", &[], [n, 1, 1], &[&k, &v, &kc, &vc, &step, &Ts(ts, self.0.fp64), &(n as u32), &(nkv as u32), &(hd as u32), &(n_rot as u32)])
     }
     fn attn_decode_gq(&self, q: u64, kc: u64, vc: u64, qg: u64, out: u64, part: u64, step: u64, nh: usize, nkv: usize, hd: usize, scale: f32, gq_min: i32, nt: usize, sink: u64, win: usize) -> anyhow::Result<()> {
         self.attn(q, kc, vc, qg, out, part, step, nh, nkv, hd, scale, gq_min, nt, 0, 0, 0, sink, win, 0, ATT_SPLITS)

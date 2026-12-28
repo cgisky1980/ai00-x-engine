@@ -7,7 +7,8 @@ only on the view size.
 
 ## Requirements
 
-- CUDA backend only; symmetric f16 KV cache (`--kv f16`; no `--k/--v` split, turbo, or q8/q4 cache).
+- CUDA and Vulkan backends (HIP is not supported); symmetric f16 KV cache (`--kv f16`; no `--k/--v` split, turbo,
+  or q8/q4 cache). CUDA uses pinned host view staging; Vulkan uses pageable staging.
 - Main engine, single slot (`--parallel 1`), text only (no images / M-RoPE).
 - No MTP draft head (`--mtp 0`), QSA indexer, PLE, attention sinks, sliding-window attention layers, or the
   spark / minicpm5 attention paths. Unsupported models log `kvmem: disabled: ...` and keep the normal behavior.
@@ -55,7 +56,7 @@ budget takes the rest), and sink/recent are clamped to the budget.
 - Query vectors use raw K of the last 64 history tokens as the Q proxy (validated in Phase 0); real raw-Q capture is
   not wired yet.
 - f16 KV caches only; q8/q4 caches need raw K capture to be enabled.
-- `--parallel > 1`, Vulkan, QSA/PLE, and image/M-RoPE are not supported yet.
+- `--parallel > 1`, QSA/PLE, and image/M-RoPE are not supported yet.
 - The `STRATKM` spill file is a runtime second-level cache (per process, truncated on start); cross-process workspace
   persistence / warm start is not implemented yet.
 - Views are rebuilt each step (no differential update or layered double-buffer pipeline yet).

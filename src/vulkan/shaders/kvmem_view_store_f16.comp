@@ -1,0 +1,31 @@
+#version 460
+layout(local_size_x = 128) in;
+#include "common.glsl"
+// KVMem view store, f16 input: one workgroup per token; each 32-lane warp writes one 32-value chunk of one KV head per
+// pass. K gets NEOX RoPE over the first n_rot dims before the store; V is stored as-is. Mirrors the CUDA
+// kvmem_view_store_f16 (src/cuda/kernels.cu) for the non-turbo KV modes (f16/q8/q4/q2/q5).
+layout(push_constant) uniform P { U16 k; U16 v; U16 kc; U16 vc; I32 step; TS_T ts; uint n; uint nkv; uint hd; uint n_rot; } p;
+void main() {
+    uint t = gl_WorkGroupID.x;
+    if (t >= p.n) return;
+    uint lane = gl_LocalInvocationID.x & 31u, warp = gl_LocalInvocationID.x >> 5u;
+    uint chunks = p.hd / 32u, pairs = p.nkv * chunks, row = p.nkv * p.hd, half_ = p.n_rot / 2u;
+    int ipos = p.step.v[0] + int(t);
+    POS_T pos = POS_T(ipos);
+    for (uint pair = warp; pair < pairs; pair += 4u) {
+        uint head = pair / chunks, j = (pair % chunks) * 32u + lane;
+        uint base = t * row + head * p.hd;
+        float kv = float(uint16BitsToHalf(p.k.v[base + j]));
+        if (j < p.n_rot) {
+            uint r = j < half_ ? j : j - half_;
+            uint pj = j < half_ ? j + half_ : j - half_;
+            float partner = float(uint16BitsToHalf(p.k.v[base + pj]));
+            float sn, cs;
+            rope_cs(pos, p.ts, r, sn, cs);
+            kv = j < half_ ? kv * cs - partner * sn : partner * sn + kv * cs;
+        }
+        uint e = uint(ipos) * row + head * p.hd + j;
+        kv_put_ex(p.kc, e, p.hd, kv, 1.0, true, KV_MODE, TQ_KBITS);
+        kv_put_ex(p.vc, e, p.hd, float(uint16BitsToHalf(p.v.v[base + j])), 1.0, true, VKV_MODE, TQ_VBITS);
+    }
+}

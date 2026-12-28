@@ -290,16 +290,18 @@ mod tests {
     }
 
     /// End to end through the GPU: `ViewDevice` stages every layer (pinned host memory when available) and writes
-    /// the cache rows exactly as `rope_neox` + per-row `kv_store` would on the f16-decoded values (skipped without a
-    /// CUDA backend or on a non-f16 cache).
-    #[test]
-    fn install_writes_layers_through_the_view_kernel() {
-        let Ok(backend) = crate::backend::open(Some("cuda"), 0) else {
-            eprintln!("skipping kvmem install test: no CUDA backend");
+    /// the cache rows exactly as `rope_neox` + per-row `kv_store` would on the f16-decoded values (skipped without the
+    /// backend or on a non-f16 cache).
+    fn run_install_test(kind: Option<&str>) {
+        let Ok(backend) = crate::backend::open(kind, 0) else {
+            eprintln!("skipping kvmem install test: no backend {kind:?}");
             return;
         };
         let g = backend.as_ref();
-        let geom = KvGeom { n_attn: 2, nkv: 2, head_dim: 64, n_rot: 16, rope_base: 1e4 };
+        for geom in [
+            KvGeom { n_attn: 2, nkv: 2, head_dim: 64, n_rot: 16, rope_base: 1e4 },
+            KvGeom { n_attn: 1, nkv: 4, head_dim: 256, n_rot: 64, rope_base: 1e6 },
+        ] {
         let row = geom.row_elems();
         let block_tokens = 4usize;
         let rows = 2 * block_tokens;
@@ -380,5 +382,12 @@ mod tests {
                 assert_eq!(got_v, ref_v, "pass {pass} layer {li} V cache differs from kv_store");
             }
         }
+        }
     }
+
+    #[test]
+    fn install_writes_layers_through_the_view_kernel() { run_install_test(Some("cuda")); }
+
+    #[test]
+    fn install_writes_layers_through_the_vulkan_view_kernel() { run_install_test(Some("vulkan")); }
 }

@@ -143,7 +143,7 @@ impl GpuModel<'_> {
         let c = &self.m.cfg;
         ensure!(self.next.is_none() && self.rpc.is_empty(), "split or RPC models are not supported");
         ensure!(self.seqs.len() == 1, "--parallel > 1 is not supported");
-        ensure!(self.gpu.name() == "cuda", "only the CUDA backend is supported (got {})", self.gpu.name());
+        ensure!(matches!(self.gpu.name(), "cuda" | "vulkan"), "only the CUDA and Vulkan backends are supported (got {})", self.gpu.name());
         ensure!(self.qsa.is_none(), "models with a QSA indexer are not supported yet");
         ensure!(self.ple_ring.is_none(), "models with PLE are not supported yet");
         ensure!(self.mtp.is_none(), "the MTP draft head must be off (--mtp 0)");
@@ -477,7 +477,8 @@ impl GpuModel<'_> {
         };
         if trace_on() {
             let top = plan.candidate_scores.first().map_or("none".to_string(), |(i, s)| format!("{i}:{s:.4}"));
-            crate::say!("kvmem trace: prompt {n} (history {q0} + query {q_len}), workspace {ws} matched {matched} prefix {start}, view {} ({} blocks: sink {}, recent {}, selected {}), top score {top}, ingest {ingest_ms:.1} ms, retrieve {retrieve_ms:.1} ms, assemble {assemble_ms:.1} ms, install {install_ms:.1} ms, replay {replay_ms:.1} ms, pinned staging {pinned_staging}",
+            let keys: Vec<u32> = plan.blocks.iter().map(|b| b.key.1).collect();
+            crate::say!("kvmem trace: prompt {n} (history {q0} + query {q_len}), workspace {ws} matched {matched} prefix {start}, view {} ({} blocks: sink {}, recent {}, selected {}), blocks {keys:?}, top score {top}, ingest {ingest_ms:.1} ms, retrieve {retrieve_ms:.1} ms, assemble {assemble_ms:.1} ms, install {install_ms:.1} ms, replay {replay_ms:.1} ms, pinned staging {pinned_staging}",
                 plan.view_tokens, plan.blocks.len(), plan.sink_tokens, plan.recent_tokens, plan.selected_tokens);
         }
         let st = self.kvmem.as_mut().unwrap();
