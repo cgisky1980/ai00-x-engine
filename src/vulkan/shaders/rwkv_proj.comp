@@ -1,0 +1,56 @@
+#version 460
+#ifdef QUANT
+layout(local_size_x = 32) in;
+#else
+layout(local_size_x = 128) in;
+#endif
+#include "common.glsl"
+#extension GL_EXT_integer_dot_product : require
+// One logical warp per output row. Fused projections use z for R/K/V or W/A/V/G.
+layout(constant_id = 4) const uint TYPE = 8;
+layout(constant_id = 1) const uint XS = 0;
+layout(constant_id = 2) const uint YS = 0;
+layout(constant_id = 3) const uint SCALE = 0x3f800000;
+layout(push_constant) uniform P {
+    U16 w[4]; F32 x[4]; F32 y[4];
+    uint rows[4]; uint cols[4];
+} p;
+
+void main() {
+    uint m = gl_WorkGroupID.z, t = gl_WorkGroupID.y;
+    uint n = p.cols[m];
+#ifdef QUANT
+    uint c = gl_WorkGroupID.x * 256;
+    if (c < n) {
+        quant_x(p.x[m], c, min(256, n-c), F32(0ul), 0.0, F32(0ul), U32(p.y[m]), c/4,
+                F32(uint64_t(p.y[m])+n), c/32, F32(0ul), 0);
+    }
+#else
+    uint row = gl_WorkGroupID.x * NWARPS + WARP;
+    if (row >= p.rows[m]) return;
+    precise float sum = 0;
+    if (TYPE == 8) {
+        // Each projection reads one prequantized vector followed by its per-block scales.
+        for (uint j = 8*LANE; j < n; j += 256) {
+            float dx = p.x[m].v[n/4+j/32];
+            U32 q = U32(p.x[m]);
+            uint base = (row*(n/32) + j/32)*17;
+            float d = unpackHalf2x16(uint(p.w[m].v[base])).x;
+            uint a = base + 1 + (j%32)/2;
+            uint lo = uint(p.w[m].v[a]) | (uint(p.w[m].v[a+1]) << 16);
+            uint hi = uint(p.w[m].v[a+2]) | (uint(p.w[m].v[a+3]) << 16);
+            int dp = dotPacked4x8EXT(int(lo), int(q.v[j/4]))
+                   + dotPacked4x8EXT(int(hi), int(q.v[j/4+1]));
+            sum = fma(d*dx, float(dp), sum);
+        }
+    } else {
+        for (uint j = LANE; j < n; j += 32) {
+            uint k = row*n+j;
+            float w = TYPE == 1 ? unpackHalf2x16(uint(p.w[m].v[k])).x : F32(p.w[m]).v[k];
+            sum += w * p.x[m].v[t*XS+j];
+        }
+    }
+    sum = warp_sum(sum);
+    if (LANE == 0) p.y[m].v[t*YS+row] = sum * uintBitsToFloat(SCALE);
+#endif
+}

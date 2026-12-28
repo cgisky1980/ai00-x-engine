@@ -1,8 +1,9 @@
 //! KVMem (KV-context virtualization) core: workspace/block store, Mean-K index, view planning and assembly.
 //!
 //! Phase 1 MVP scope: a host-memory block store, Mean-K retrieval, compact execution views written with the batched
-//! `kvmem_view_store_f16` kernel (f16 staging; the f32 `kvmem_view_store` remains in the backend for reference).
-//! `KvMemManager` is the integration surface `GpuModel` and the server call.
+//! `kvmem_view_store_f16` kernel (f16 staging in pinned host memory when the backend offers it; the f32
+//! `kvmem_view_store` remains in the backend for reference). `KvMemManager` is the integration surface `GpuModel` and
+//! the server call.
 
 pub mod block;
 pub mod index;
@@ -14,7 +15,7 @@ pub use block::{BlockKey, KvBlock, KvGeom};
 pub use index::{sample_layers, score_candidates, LayerSample, QueryVectors};
 pub use plan::{plan_view, PlanConfig, ViewPlan};
 pub use store::BlockStore;
-pub use view::{gather_view, ViewDevice, ViewStaging};
+pub use view::{gather_view, StagedView, ViewDevice, ViewStaging};
 
 use anyhow::ensure;
 use std::collections::{HashMap, HashSet};

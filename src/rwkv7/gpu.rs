@@ -425,10 +425,18 @@ impl Rwkv7Gpu {
         // column count the GEMM tile cannot take, else the GEMM. Batched decode of Q8_0 weights runs on the int8
         // tensor cores straight from the GGUF Q8_0 upload; other batched shapes use a padded weight copy for
         // columns not a multiple of 64.
+        // Keep narrow Q8 matrices on integer dots instead of the half tile. At small
+        // widths one multi-vector dispatch avoids split-K reduction and matches single-slot order.
+        let vk_dot = |t: &GpuTensor| {
+            per_slot && be.name() == "vulkan" && t.ty == GgmlType::Q8_0
+                && (rows <= 32 || !t.cols.is_multiple_of(128))
+        };
         let mv = |m: &Mat, x: u64, x_stride: usize, y: u64, y_stride: usize| -> Result<()> {
             let t = gpu_tensor(&guard, self.part, m)?;
             if rows == 1 {
                 be.gemv(t, x, y)?;
+            } else if vk_dot(t) {
+                be.gemvn(t, x, x_stride, y, y_stride, rows)?;
             } else if per_slot && rows > 4 {
                 if self.imma && t.ty == GgmlType::Q8_0 {
                     let kpad = t.cols.next_multiple_of(128);
@@ -645,7 +653,7 @@ impl Rwkv7Gpu {
                     } else {
                         be.rwkv_imma_kgemm(ht.ty, ht.ptr, xq_addr, xs_addr, xsum_addr, part_addr, self.part_cap, logits_addr, ht.rows, kpad, ht.cols, rows)?;
                     }
-                } else if rows <= 4 || ht.cols % 64 != 0 {
+                } else if rows <= 4 || ht.cols % 64 != 0 || vk_dot(ht) {
                     be.gemvn(ht, h_addr, c, logits_addr, ht.rows, rows)?;
                 } else {
                     be.gemm_dense(ht, rows, h_addr, c, logits_addr, ht.rows, gemm_act)?;

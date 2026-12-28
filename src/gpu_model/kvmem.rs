@@ -328,9 +328,13 @@ impl GpuModel<'_> {
         ensure!(plan.view_tokens > 0, "kvmem: the view budget leaves no room for history (max view {}, query {q_len}, gen {})",
             plan.max_view_tokens, cfg.gen_budget);
 
-        // 4. Assemble the view.
+        // 4. Stage the view into pinned host memory (gather the f16 blocks directly, no intermediate Vec).
         let t_asm = Instant::now();
-        let staging = { let st = self.kvmem.as_ref().unwrap(); st.mgr.assemble(&plan) };
+        let staged = {
+            let gpu = &*self.gpu;
+            let st = self.kvmem.as_mut().unwrap();
+            st.dev.stage_plan(gpu, &plan, &geom)?
+        };
         let assemble_ms = t_asm.elapsed().as_secs_f64() * 1e3;
 
         // 5. Make room in the slot's KV cache, install the view at rows 0..V, restore the history state and set pos = V.
@@ -350,9 +354,10 @@ impl GpuModel<'_> {
             let gpu = &*self.gpu;
             let step = self.step_buf.addr();
             let st = self.kvmem.as_mut().unwrap();
-            st.dev.install(gpu, &staging, &caches, geom.n_rot, step, geom.rope_base)?;
+            st.dev.install_staged(gpu, &staged, &caches, geom.n_rot, step, geom.rope_base)?;
         }
         let install_ms = t_inst.elapsed().as_secs_f64() * 1e3;
+        let pinned_staging = self.kvmem.as_ref().unwrap().dev.pinned();
         self.restore_state()?;
         self.pos = plan.view_tokens;
         self.saved_ids.clear();
@@ -390,7 +395,7 @@ impl GpuModel<'_> {
         };
         if trace_on() {
             let top = plan.candidate_scores.first().map_or("none".to_string(), |(i, s)| format!("{i}:{s:.4}"));
-            crate::say!("kvmem trace: prompt {n} (history {q0} + query {q_len}), workspace {ws} matched {matched}, view {} ({} blocks: sink {}, recent {}, selected {}), top score {top}, ingest {ingest_ms:.1} ms, retrieve {retrieve_ms:.1} ms, assemble {assemble_ms:.1} ms, install {install_ms:.1} ms, replay {replay_ms:.1} ms",
+            crate::say!("kvmem trace: prompt {n} (history {q0} + query {q_len}), workspace {ws} matched {matched}, view {} ({} blocks: sink {}, recent {}, selected {}), top score {top}, ingest {ingest_ms:.1} ms, retrieve {retrieve_ms:.1} ms, assemble {assemble_ms:.1} ms, install {install_ms:.1} ms, replay {replay_ms:.1} ms, pinned staging {pinned_staging}",
                 plan.view_tokens, plan.blocks.len(), plan.sink_tokens, plan.recent_tokens, plan.selected_tokens);
         }
         let st = self.kvmem.as_mut().unwrap();

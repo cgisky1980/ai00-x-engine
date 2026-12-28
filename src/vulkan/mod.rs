@@ -103,6 +103,8 @@ const SPV: &[(&str, &[u8])] = &[
     ("rwkv_ops", include_bytes!("spv/rwkv_ops.spv")),
     ("rwkv_tail", include_bytes!("spv/rwkv_tail.spv")),
     ("rwkv_decode", include_bytes!("spv/rwkv_decode.spv")),
+    ("rwkv_proj", include_bytes!("spv/rwkv_proj.spv")),
+    ("rwkv_quant", include_bytes!("spv/rwkv_quant.spv")),
     ("spark_mix", include_bytes!("spv/spark_mix.spv")),
     ("swiglu", include_bytes!("spv/swiglu.spv")),
     ("swiglu_clamp", include_bytes!("spv/swiglu_clamp.spv")),
@@ -133,6 +135,7 @@ const SPV_NOFP64: &[(&str, &[u8])] = &[
     ("norm_gate", include_bytes!("spv/norm_gate_nofp64.spv")),
     ("qsa_pool", include_bytes!("spv/qsa_pool_nofp64.spv")),
     ("quant_q8", include_bytes!("spv/quant_q8_nofp64.spv")),
+    ("rwkv_quant", include_bytes!("spv/rwkv_quant_nofp64.spv")),
     ("quant_xq", include_bytes!("spv/quant_xq_nofp64.spv")),
     ("rms_norm", include_bytes!("spv/rms_norm_nofp64.spv")),
     ("rope_neox", include_bytes!("spv/rope_neox_nofp64.spv")),
@@ -1195,7 +1198,7 @@ impl Vk {
                 d.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, *qp, 2 * names.len() as u32); } } }
             d.cmd_dispatch(cb, groups[0] as u32, groups[1] as u32, groups[2] as u32);
         }
-        if !st.batch || name == "quant_xq" { self.0.barrier(cb, false); }
+        if !st.batch || matches!(name, "quant_xq" | "rwkv_quant") { self.0.barrier(cb, false); }
         if st.rec.is_none() { if let Some((qp, names, _)) = &mut st.prof { if names.len() < 32767 {
             let label = match (name, spec.get(1).copied()) {
                 ("gemv_q", Some(11)) => "gemv_q:Q3_K",
@@ -1286,6 +1289,56 @@ impl Vk {
         ensure!(dv % (sgs as usize / l) == 0 && dv % rows == 0, "deltanet: head dims {dk}/{dv} unsupported");
         Ok((nc, sgs, rows))
     }
+    // Four sets of addresses and dimensions exactly fill the Vulkan minimum 128-byte push range.
+    fn rwkv_project<const N: usize>(&self, w: [&GpuTensor; N], x: [u64; N], y: [u64; N], nt: usize, xs: usize, ys: usize) -> anyhow::Result<()> {
+        let ty = match w[0].ty {
+            GgmlType::F32 => 0,
+            GgmlType::F16 => 1,
+            GgmlType::Q8_0 => 8,
+            _ => anyhow::bail!("unsupported RWKV projection format"),
+        };
+        let mut ptr = [0u64; 4];
+        let mut src = [0u64; 4];
+        let mut dst = [0u64; 4];
+        let mut rows = [0u32; 4];
+        let mut cols = [0u32; 4];
+        for (i, t) in w.iter().enumerate() {
+            ensure!(t.ty == w[0].ty && t.cols % t.ty.block_elems() == 0, "invalid RWKV projection");
+            if N > 1 && t.scale != w[0].scale {
+                for j in 0..N { self.gemv(w[j], x[j], y[j])?; }
+                return Ok(());
+            }
+            ptr[i] = t.ptr;
+            src[i] = x[i];
+            dst[i] = y[i];
+            rows[i] = t.rows as u32;
+            cols[i] = t.cols as u32;
+        }
+        if ty == 8 {
+            ensure!(nt == 1 && self.0.llama == 0, "RWKV Q8 fusion requires one vector with block scales");
+            let mut q = [0u64; 4];
+            let mut bytes = 0;
+            for i in 0..N {
+                q[i] = self.1.addr() + bytes as u64;
+                bytes += w[i].cols * 9 / 8;
+            }
+            ensure!(bytes <= XQ, "RWKV quantized inputs exceed scratch capacity");
+            let blocks = cols.iter().max().unwrap().div_ceil(256) as usize;
+            self.run("rwkv_quant", &[], [blocks, 1, N], &[
+                &ptr[0], &ptr[1], &ptr[2], &ptr[3], &src[0], &src[1], &src[2], &src[3],
+                &q[0], &q[1], &q[2], &q[3], &rows[0], &rows[1], &rows[2], &rows[3],
+                &cols[0], &cols[1], &cols[2], &cols[3],
+            ])?;
+            src = q;
+        }
+        let spec = [0, xs as u32, ys as u32, w[0].scale.to_bits(), ty];
+        self.run("rwkv_proj", &spec, [w.iter().map(|t| t.rows).max().unwrap().div_ceil(4), nt, N], &[
+            &ptr[0], &ptr[1], &ptr[2], &ptr[3], &src[0], &src[1], &src[2], &src[3],
+            &dst[0], &dst[1], &dst[2], &dst[3], &rows[0], &rows[1], &rows[2], &rows[3],
+            &cols[0], &cols[1], &cols[2], &cols[3],
+        ])
+    }
+
     fn wspec(&self, ty: GgmlType) -> [u32; 5] {
         let id = (0..256).find(|&i| GgmlType::from_u32(i).is_ok_and(|t| t == ty)).unwrap();
         let t = self.2.addr();
@@ -1306,7 +1359,14 @@ impl Vk {
         let key = Some([x, x_stride as u64, n_x as u64, cols as u64]);
         if q8.1 == key { return Ok(Some(q8.0.addr())); }
         let need = n_x * (cols + cols / 8 + cols / 4);
-        if q8.0.len() < need { q8.0 = self.alloc(need)?; }  // dropping the old buffer waits for work that uses it
+        if q8.0.len() < need {
+            // Recorded batch widths can still reference the old address after a larger warm-up.
+            if q8.0.len() != 0 {
+                ensure!(self.0.st().rec.is_none(), "warm up larger GEMM scratch before graph capture");
+                self.graph_clear()?;
+            }
+            q8.0 = self.alloc(need)?;
+        }
         let xq = q8.0.addr();
         self.run("quant_q8", &[self.0.llama], [n_x, 1, 1], &[&x, &xq, &(x_stride as u32), &(cols as u32)])?;
         q8.1 = key;
@@ -1778,6 +1838,12 @@ impl Backend for Vk {
         self.gemm_raw(ty, rows, cols, tiles, n_tiles, 0, 0, x, x_stride, n_x, xrow, y, y_stride, act, 1.0f32)
     }
     fn gemm_dense(&self, w: &GpuTensor, n: usize, x: u64, x_stride: usize, y: u64, y_stride: usize, act: i32) -> anyhow::Result<()> {
+        // Raw RWKV half weights are not encoded by deq.glsl. Q8 batches use the ordinary
+        // gemm_raw cooperative matrix / integer dot dispatch, including split-K for small batches.
+        if w.ty == GgmlType::F16 {
+            ensure!(act & 3 == 0, "raw F16 projection does not support fused activations");
+            return self.rwkv_project([w], [x], [y], n, x_stride, y_stride);
+        }
         self.gemm_raw(w.ty, w.rows, w.cols, 0, n.div_ceil(128), w.ptr, n, x, x_stride, n, 0, y, y_stride, act, w.scale)
     }
     fn int8_gemm(&self, ty: GgmlType) -> bool { Vk::mmq(self, ty) }
@@ -1800,6 +1866,9 @@ impl Backend for Vk {
         Ok(())
     }
     fn gemvq(&self, w: &GpuTensor, x: u64, x_stride: usize, xq: u64, y: u64, y_stride: usize, nt: usize) -> anyhow::Result<()> {
+        if w.ty == GgmlType::F16 {
+            return self.rwkv_project([w], [x], [y], nt, x_stride, y_stride);
+        }
         ensure!((1..=crate::cpu_worker::TMAX).contains(&nt), "gemvn: {nt} inputs (1 to {})", crate::cpu_worker::TMAX);
         let (nc, spec) = (gemv_cols(self.0.llama, w.ty, w.cols)?, [&self.wspec(w.ty)[..], &[nt as u32]].concat());
         if w.ty.float_x() {
@@ -1997,6 +2066,21 @@ impl Backend for Vk {
     }
 
     fn rwkv_supported(&self) -> bool { true }
+    fn rwkv_proj_supported(&self, ty: GgmlType) -> bool {
+        matches!(ty, GgmlType::F32 | GgmlType::F16) || (ty == GgmlType::Q8_0 && self.0.llama == 0)
+    }
+    fn rwkv_proj3(&self, w: [&GpuTensor; 3], x: [u64; 3], y: [u64; 3], rows: usize, cols: usize) -> anyhow::Result<()> {
+        ensure!(w.iter().all(|t| (t.rows, t.cols) == (rows, cols)), "RWKV RKV shape mismatch");
+        self.rwkv_project(w, x, y, 1, 0, 0)
+    }
+    fn rwkv_lora1(&self, w: [&GpuTensor; 4], x: [u64; 4], y: [u64; 4], rows: [usize; 4], cols: usize) -> anyhow::Result<()> {
+        ensure!(w.map(|t| t.rows) == rows && w.iter().all(|t| t.cols == cols), "RWKV low-rank input shape mismatch");
+        self.rwkv_project(w, x, y, 1, 0, 0)
+    }
+    fn rwkv_lora2(&self, w: [&GpuTensor; 4], x: [u64; 4], y: [u64; 4], rows: usize, cols: [usize; 4]) -> anyhow::Result<()> {
+        ensure!(w.map(|t| t.cols) == cols && w.iter().all(|t| t.rows == rows), "RWKV low-rank output shape mismatch");
+        self.rwkv_project(w, x, y, 1, 0, 0)
+    }
     fn rwkv_ln(&self, x: u64, x_stride: usize, res: u64, w: u64, b: u64, out: u64, rows: usize, n: usize, eps: f32) -> anyhow::Result<()> {
         self.run("rwkv_ops", &[], [1, rows, 1], &[
             &x, &out, &w, &b, &res, &0u32, &(rows as u32), &(n as u32), &(x_stride as u32), &((res != 0) as u32), &eps,
@@ -2732,6 +2816,64 @@ mod tests {
         let y = be.alloc(24).unwrap();
         be.c2w_convt_finish(col.addr(), y.addr(), state.addr(), bias.addr(), 6, 2, 1).unwrap();
         assert_eq!(be.get::<f32>(&y, 0, 6).unwrap(), [4.5, 2.5, 7.5, 0.5, 9.5, 0.5]);
+    }
+
+    #[test]
+    fn vulkan_rwkv_projection_formats() -> anyhow::Result<()> {
+        let Ok(vk) = Vk::new(0) else { eprintln!("SKIP: no Vulkan device"); return Ok(()); };
+        let be: &dyn Backend = &vk;
+        let x = be.alloc(4 * 256)?;
+        let y = be.alloc(4 * 256)?;
+        let input: Vec<f32> = (0..256).map(|j| if j % 16 == 7 { 127. } else { (j % 7) as f32 - 3. }).collect();
+        be.put(&input, &x, 0)?;
+        for ty in [GgmlType::Q8_0, GgmlType::F16, GgmlType::F32] {
+            let weight = |r: usize, j: usize| ((r * 7 + j * 13) % 255) as i32 - 127;
+            let matrix = |rows: usize, cols: usize| -> anyhow::Result<GpuTensor> {
+                let mut data = Vec::new();
+                for r in 0..rows {
+                    for j in 0..cols {
+                        let q = weight(r, j);
+                        if ty == GgmlType::Q8_0 {
+                            if j % 32 == 0 { data.extend(half::f16::from_f32(0.5).to_le_bytes()); }
+                            data.push(q as u8);
+                        } else if ty == GgmlType::F16 {
+                            data.extend(half::f16::from_f32(q as f32 * 0.5).to_le_bytes());
+                        } else {
+                            data.extend((q as f32 * 0.5).to_le_bytes());
+                        }
+                    }
+                }
+                let buf = be.alloc(data.len())?;
+                be.htod(&data, &buf, 0)?;
+                Ok(GpuTensor::new(ty, rows, cols, buf))
+            };
+            let xs = std::array::from_fn(|i| x.addr() + 4 * i as u64);
+            let ys = std::array::from_fn(|i| y.addr() + 256 * i as u64);
+            let check = |w: &[&GpuTensor]| -> anyhow::Result<()> {
+                let out = be.get::<f32>(&y, 0, 256)?;
+                for (i, t) in w.iter().enumerate() {
+                    for r in 0..t.rows {
+                        let want: f32 = (0..t.cols).map(|j| input[i+j] * weight(r, j) as f32 * 0.5).sum();
+                        assert_eq!(out[64*i+r], want, "{} matrix {i}, row {r}", ty.name());
+                    }
+                }
+                Ok(())
+            };
+            let a = matrix(5, 32)?;
+            let b = matrix(5, 96)?;
+            let c = matrix(7, 32)?;
+            be.rwkv_proj3([&a; 3], [xs[0], xs[1], xs[2]], [ys[0], ys[1], ys[2]], 5, 32)?;
+            check(&[&a; 3])?;
+            be.rwkv_lora1([&a, &c, &c, &a], xs, ys, [5, 7, 7, 5], 32)?;
+            check(&[&a, &c, &c, &a])?;
+            be.rwkv_lora2([&a, &b, &a, &b], xs, ys, 5, [32, 96, 32, 96])?;
+            check(&[&a, &b, &a, &b])?;
+            if ty == GgmlType::F16 {
+                be.gemm_dense(&b, 4, x.addr(), 1, y.addr(), 64, 0)?;
+                check(&[&b; 4])?;
+            }
+        }
+        Ok(())
     }
 
     #[test]

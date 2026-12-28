@@ -218,9 +218,19 @@ pub trait PrefillRead {
 }
 
 /// Page-locked host memory that every device may copy from and to directly (the prefill hand-off between the parts
-/// of a `--device` split). Freed on drop.
+/// of a `--device` split, KVMem view staging). Freed on drop.
 pub trait SharedHost: Send {
     fn f32s(&mut self) -> &mut [f32];
+    /// The same buffer as bytes (for f16 / raw byte staging). Covers `size_of_val(f32s())` bytes.
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        let (p, n) = {
+            let s = self.f32s();
+            (s.as_mut_ptr(), std::mem::size_of_val(s))
+        };
+        // SAFETY: the pointer and length cover the live `f32` slice returned by `f32s()`; `u8` has no alignment or
+        // validity requirements beyond the memory being initialised by the caller before it is read.
+        unsafe { std::slice::from_raw_parts_mut(p.cast::<u8>(), n) }
+    }
 }
 
 pub trait DeviceTimer {
