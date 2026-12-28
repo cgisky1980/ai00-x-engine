@@ -1194,6 +1194,12 @@ pub trait Backend: Send {
     fn kvmem_view_store(&self, _k: u64, _v: u64, _kc: u64, _vc: u64, _n: usize, _nkv: usize, _hd: usize, _n_rot: usize, _step: u64, _base: f32) -> anyhow::Result<()> {
         anyhow::bail!("{}: kvmem_view_store not implemented", self.name())
     }
+    /// `kvmem_view_store` with raw K/V as f16 bits (`k`, `v` point to rows of `nkv * hd` u16 values, as the host block
+    /// store keeps them): no f32 staging, half the upload.
+    #[allow(clippy::too_many_arguments)]
+    fn kvmem_view_store_f16(&self, _k: u64, _v: u64, _kc: u64, _vc: u64, _n: usize, _nkv: usize, _hd: usize, _n_rot: usize, _step: u64, _base: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: kvmem_view_store_f16 not implemented", self.name())
+    }
     /// Decode attention for `nt` query tokens, token t over positions 0 ..= step[2 t] (rows of q, qg, out and step per
     /// token, `part` holds `nh * ATT_SPLITS * (hd + 2)` floats per token). `qg` 0: no output gate.
     fn attn_decode(&self, q: u64, kc: u64, vc: u64, qg: u64, out: u64, part: u64, step: u64, nh: usize, nkv: usize, hd: usize, scale: f32, nt: usize) -> anyhow::Result<()> {

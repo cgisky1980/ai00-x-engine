@@ -3,7 +3,7 @@
 //! Raw K/V capture reads the f16 KV cache rows right after a chunk is prefilled and undoes the NEOX RoPE on the CPU
 //! (the Phase 0 probe showed that round trip is lossless for f16 caches). The history prefix is ingested into the
 //! workspace block store, the execution view is planned with Mean-K (raw K of the tail history tokens as the query
-//! proxy), assembled and installed with `kvmem_view_store`, the recurrent state saved at the end of the history is
+//! proxy), assembled and installed with `kvmem_view_store_f16`, the recurrent state saved at the end of the history is
 //! restored, and the query tokens are replayed on top of the view.
 
 use super::{GpuModel, Mixer};

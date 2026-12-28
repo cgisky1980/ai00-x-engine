@@ -1,21 +1,20 @@
-//! View assembly: gather the selected blocks into a contiguous f32 staging buffer and write it into the KV caches.
+//! View assembly: gather the selected blocks into a contiguous f16 staging buffer and write it into the KV caches.
 
 use super::block::KvGeom;
 use super::plan::ViewPlan;
 use crate::backend::{Backend, Buf};
-use half::f16;
 
-/// Contiguous execution-view rows ready for `kvmem_view_store`: per attention layer, `n_tokens` rows of
-/// `nkv * head_dim` f32 values (raw K and V, in view order).
+/// Contiguous execution-view rows ready for `kvmem_view_store_f16`: per attention layer, `n_tokens` rows of
+/// `nkv * head_dim` f16 values (raw K and V bits, in view order).
 pub struct ViewStaging {
     pub n_tokens: usize,
     pub nkv: usize,
     pub head_dim: usize,
-    pub k: Vec<Vec<f32>>,
-    pub v: Vec<Vec<f32>>,
+    pub k: Vec<Vec<u16>>,
+    pub v: Vec<Vec<u16>>,
 }
 
-/// Gathers the plan's blocks (chronological) into staging, converting the stored f16 bits back to f32.
+/// Gathers the plan's blocks (chronological) into staging, keeping the stored f16 bits (no f32 conversion).
 pub fn gather_view(plan: &ViewPlan, geom: &KvGeom) -> ViewStaging {
     let row = geom.row_elems();
     let n = plan.view_tokens;
@@ -25,8 +24,8 @@ pub fn gather_view(plan: &ViewPlan, geom: &KvGeom) -> ViewStaging {
         let mut kk = Vec::with_capacity(n * row);
         let mut vv = Vec::with_capacity(n * row);
         for b in &plan.blocks {
-            kk.extend(b.k[ai].iter().map(|&u| f16::from_bits(u).to_f32()));
-            vv.extend(b.v[ai].iter().map(|&u| f16::from_bits(u).to_f32()));
+            kk.extend_from_slice(&b.k[ai]);
+            vv.extend_from_slice(&b.v[ai]);
         }
         k.push(kk);
         v.push(vv);
@@ -38,24 +37,24 @@ pub fn gather_view(plan: &ViewPlan, geom: &KvGeom) -> ViewStaging {
 pub struct ViewDevice {
     k: Option<Buf>,
     v: Option<Buf>,
-    cap_floats: usize,
+    cap_elems: usize,
 }
 
 impl ViewDevice {
-    pub fn new() -> Self { ViewDevice { k: None, v: None, cap_floats: 0 } }
-    pub fn cap_floats(&self) -> usize { self.cap_floats }
+    pub fn new() -> Self { ViewDevice { k: None, v: None, cap_elems: 0 } }
+    pub fn cap_elems(&self) -> usize { self.cap_elems }
 
-    fn ensure(&mut self, backend: &dyn Backend, floats: usize) -> anyhow::Result<()> {
-        if self.cap_floats < floats {
-            let bytes = floats * std::mem::size_of::<f32>();
+    fn ensure(&mut self, backend: &dyn Backend, elems: usize) -> anyhow::Result<()> {
+        if self.cap_elems < elems {
+            let bytes = elems * std::mem::size_of::<u16>();
             self.k = Some(backend.alloc(bytes)?);
             self.v = Some(backend.alloc(bytes)?);
-            self.cap_floats = floats;
+            self.cap_elems = elems;
         }
         Ok(())
     }
 
-    /// Uploads `staging` and writes it into the attention-layer caches with `kvmem_view_store`.
+    /// Uploads `staging` and writes it into the attention-layer caches with `kvmem_view_store_f16`.
     ///
     /// `caches` holds `(kc, vc)` device pointers per attention layer, in the same order as `KvGeom::n_attn`.
     /// `step` points to the device `[pos0, 0]` i32 pair (normally `pos0 = 0`: the compact view starts at row 0).
@@ -63,21 +62,21 @@ impl ViewDevice {
         let n_attn = staging.k.len();
         anyhow::ensure!(staging.v.len() == n_attn && caches.len() == n_attn,
             "kvmem install: {} K / {} V layers vs {} caches", n_attn, staging.v.len(), caches.len());
-        let layer_floats = staging.n_tokens * staging.nkv * staging.head_dim;
-        let total = layer_floats * n_attn;
+        let layer_elems = staging.n_tokens * staging.nkv * staging.head_dim;
+        let total = layer_elems * n_attn;
         if total == 0 { return Ok(()); }
         self.ensure(backend, total)?;
         let kbuf = self.k.as_ref().expect("allocated above");
         let vbuf = self.v.as_ref().expect("allocated above");
         for li in 0..n_attn {
-            anyhow::ensure!(staging.k[li].len() == layer_floats && staging.v[li].len() == layer_floats,
-                "kvmem install: layer {li} has {} / {} values, expected {layer_floats}", staging.k[li].len(), staging.v[li].len());
-            backend.put(&staging.k[li], kbuf, li * layer_floats)?;
-            backend.put(&staging.v[li], vbuf, li * layer_floats)?;
+            anyhow::ensure!(staging.k[li].len() == layer_elems && staging.v[li].len() == layer_elems,
+                "kvmem install: layer {li} has {} / {} values, expected {layer_elems}", staging.k[li].len(), staging.v[li].len());
+            backend.put(&staging.k[li], kbuf, li * layer_elems)?;
+            backend.put(&staging.v[li], vbuf, li * layer_elems)?;
         }
         for (li, &(kc, vc)) in caches.iter().enumerate() {
-            let off = (li * layer_floats * std::mem::size_of::<f32>()) as u64;
-            backend.kvmem_view_store(kbuf.addr() + off, vbuf.addr() + off, kc, vc,
+            let off = (li * layer_elems * std::mem::size_of::<u16>()) as u64;
+            backend.kvmem_view_store_f16(kbuf.addr() + off, vbuf.addr() + off, kc, vc,
                 staging.n_tokens, staging.nkv, staging.head_dim, n_rot, step, base)?;
         }
         Ok(())
@@ -93,6 +92,7 @@ mod tests {
     use super::*;
     use crate::kvmem::block::KvBlock;
     use crate::kvmem::index::LayerSample;
+    use half::f16;
     use std::sync::Arc;
 
     #[test]
@@ -118,18 +118,20 @@ mod tests {
         let b1 = mk(1, vec![5, 6, 7, 8]);
         let plan = ViewPlan { blocks: vec![b0, b1], view_tokens: 8, sink_tokens: 0, recent_tokens: 0, selected_tokens: 8, candidate_scores: vec![], max_view_tokens: 8 };
         let st = gather_view(&plan, &geom);
+        let val = |u: u16| f16::from_bits(u).to_f32();
         assert_eq!(st.n_tokens, 8);
         assert_eq!(st.k.len(), 2);
         assert_eq!(st.k[0].len(), 8 * row);
         // Row 0 is block 0 token 0 (value 0); row 4 is block 1 token 0 (value 10).
-        assert_eq!(st.k[0][0], 0.0);
-        assert_eq!(st.k[0][4 * row], 10.0);
-        assert_eq!(st.k[1][4 * row], 10.25);
-        assert_eq!(st.v[0][4 * row], -10.0);
+        assert_eq!(val(st.k[0][0]), 0.0);
+        assert_eq!(val(st.k[0][4 * row]), 10.0);
+        assert_eq!(val(st.k[1][4 * row]), 10.25);
+        assert_eq!(val(st.v[0][4 * row]), -10.0);
     }
 
-    /// End to end through the GPU: `ViewDevice::install` uploads every layer's staging slice and writes the cache
-    /// rows exactly as `rope_neox` + per-row `kv_store` would (skipped without a CUDA backend or on a non-f16 cache).
+    /// End to end through the GPU: `ViewDevice::install` uploads every layer's f16 staging slice and writes the cache
+    /// rows exactly as `rope_neox` + per-row `kv_store` would on the f16-decoded values (skipped without a CUDA backend
+    /// or on a non-f16 cache).
     #[test]
     fn install_writes_layers_through_the_view_kernel() {
         let Ok(backend) = crate::backend::open(Some("cuda"), 0) else {
@@ -178,14 +180,18 @@ mod tests {
         let mut dev = ViewDevice::new();
         dev.install(g, &staging, &caches, geom.n_rot, step.addr(), geom.rope_base).unwrap();
         g.sync().unwrap();
+        assert_eq!(dev.cap_elems(), geom.n_attn * total);
         for (li, (kc, vc)) in bufs.iter().enumerate() {
             let gk = g.alloc(4 * total).unwrap();
             let gv = g.alloc(4 * total).unwrap();
             let gkc = g.alloc(2 * total).unwrap();
             let gvc = g.alloc(2 * total).unwrap();
             let gstep = g.alloc(8).unwrap();
-            g.put(&staging.k[li], &gk, 0).unwrap();
-            g.put(&staging.v[li], &gv, 0).unwrap();
+            // Reference: the f16 staging values decoded to f32, roped by `rope_neox`, then stored row by row.
+            let raw_k: Vec<f32> = staging.k[li].iter().map(|&u| f16::from_bits(u).to_f32()).collect();
+            let raw_v: Vec<f32> = staging.v[li].iter().map(|&u| f16::from_bits(u).to_f32()).collect();
+            g.put(&raw_k, &gk, 0).unwrap();
+            g.put(&raw_v, &gv, 0).unwrap();
             g.put(&[0i32, 0], &gstep, 0).unwrap();
             g.rope_neox(gk.addr(), geom.head_dim, rows * geom.nkv, geom.nkv, geom.n_rot, gstep.addr(), geom.rope_base).unwrap();
             for p in 0..rows {

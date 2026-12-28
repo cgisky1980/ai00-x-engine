@@ -1,8 +1,8 @@
 //! KVMem (KV-context virtualization) core: workspace/block store, Mean-K index, view planning and assembly.
 //!
 //! Phase 1 MVP scope: a host-memory block store, Mean-K retrieval, compact execution views written with the batched
-//! `kvmem_view_store` kernel. Model capture hooks and server wiring are not part of this module yet; `KvMemManager`
-//! is the integration surface they will call.
+//! `kvmem_view_store_f16` kernel (f16 staging; the f32 `kvmem_view_store` remains in the backend for reference).
+//! `KvMemManager` is the integration surface `GpuModel` and the server call.
 
 pub mod block;
 pub mod index;
@@ -378,10 +378,11 @@ mod tests {
         assert_eq!(staging.k.len(), g.n_attn);
         let row = g.row_elems();
         assert_eq!(staging.k[0].len(), 12 * row);
-        assert_eq!(staging.k[0][0], 0.0);
-        assert_eq!(staging.k[0][4 * row], 100.0);
-        assert_eq!(staging.v[1][4 * row], -100.0);
-        assert_eq!(staging.k[1][8 * row], 0.0);
+        let val = |u: u16| half::f16::from_bits(u).to_f32();
+        assert_eq!(val(staging.k[0][0]), 0.0);
+        assert_eq!(val(staging.k[0][4 * row]), 100.0);
+        assert_eq!(val(staging.v[1][4 * row]), -100.0);
+        assert_eq!(val(staging.k[1][8 * row]), 0.0);
 
         // Extending prompt matches the whole workspace, including a trailing partial block.
         let mut more = tokens.clone();
