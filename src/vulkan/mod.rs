@@ -96,6 +96,8 @@ const SPV: &[(&str, &[u8])] = &[
     ("situ", include_bytes!("spv/situ.spv")),
     ("situ_q", include_bytes!("spv/situ_q.spv")),
     ("softcap", include_bytes!("spv/softcap.spv")),
+    ("rwkv_ops", include_bytes!("spv/rwkv_ops.spv")),
+    ("rwkv_tail", include_bytes!("spv/rwkv_tail.spv")),
     ("spark_mix", include_bytes!("spv/spark_mix.spv")),
     ("swiglu", include_bytes!("spv/swiglu.spv")),
     ("swiglu_clamp", include_bytes!("spv/swiglu_clamp.spv")),
@@ -1758,7 +1760,15 @@ impl Backend for Vk {
     }
     fn gemv(&self, w: &GpuTensor, x: u64, y: u64) -> anyhow::Result<()> { self.gemvq(w, x, 0, 0, y, 0, 1) }
     fn gemvn(&self, w: &GpuTensor, x: u64, x_stride: usize, y: u64, y_stride: usize, nt: usize) -> anyhow::Result<()> {
-        self.gemvq(w, x, x_stride, 0, y, y_stride, nt)
+        // Narrow RWKV low-rank projections cannot use the 64-column GEMM tile.
+        let limit = crate::cpu_worker::TMAX;
+        ensure!(nt > 0, "gemvn: empty input");
+        for row in (0..nt).step_by(limit) {
+            let src = x + (4 * row * x_stride) as u64;
+            let dst = y + (4 * row * y_stride) as u64;
+            self.gemvq(w, src, x_stride, 0, dst, y_stride, (nt - row).min(limit))?;
+        }
+        Ok(())
     }
     fn gemvq(&self, w: &GpuTensor, x: u64, x_stride: usize, xq: u64, y: u64, y_stride: usize, nt: usize) -> anyhow::Result<()> {
         ensure!((1..=crate::cpu_worker::TMAX).contains(&nt), "gemvn: {nt} inputs (1 to {})", crate::cpu_worker::TMAX);
@@ -1900,6 +1910,62 @@ impl Backend for Vk {
         self.run("rope_neox", &[], [heads / per, 1, 1], &[&x, &pos, &Ts(ts, self.0.fp64), &(stride as u32), &(per as u32), &(n_rot as u32), &0u32, &((n_rot / 2) as u32), &t, &y, &z, &period, &mask])
     }
     fn add(&self, x: u64, y: u64, n: usize) -> anyhow::Result<()> { self.run("add", &[], [n.div_ceil(256), 1, 1], &[&x, &y, &(n as u32)]) }
+    fn rwkv_supported(&self) -> bool { true }
+    fn rwkv_ln(&self, x: u64, x_stride: usize, res: u64, w: u64, b: u64, out: u64, rows: usize, n: usize, eps: f32) -> anyhow::Result<()> {
+        self.run("rwkv_ops", &[], [1, rows, 1], &[
+            &x, &out, &w, &b, &res, &0u32, &(rows as u32), &(n as u32), &(x_stride as u32), &((res != 0) as u32), &eps,
+        ])
+    }
+    fn rwkv_shift_lerp(&self, ln: u64, state: u64, lerp: u64, out: u64, rows: usize, n: usize, nsets: usize) -> anyhow::Result<()> {
+        self.run("rwkv_ops", &[], [n.div_ceil(256), rows, 1], &[
+            &ln, &out, &state, &lerp, &0u64, &1u32, &(rows as u32), &(n as u32), &0u32, &(nsets as u32), &0.0f32,
+        ])
+    }
+    fn rwkv_shift_lerp_slots(&self, ln: u64, state: u64, lerp: u64, out: u64, rows: usize, n: usize, nsets: usize, state_stride: usize) -> anyhow::Result<()> {
+        self.run("rwkv_ops", &[], [n.div_ceil(256), rows, 1], &[
+            &ln, &out, &state, &lerp, &0u64, &1u32, &(rows as u32), &(n as u32), &(state_stride as u32), &(nsets as u32), &0.0f32,
+        ])
+    }
+    fn rwkv_mid_act(&self, lo: u64, rows: usize, wm: usize, am: usize, vm: usize, gm: usize) -> anyhow::Result<()> {
+        self.run("rwkv_ops", &[], [(rows * (wm + gm)).div_ceil(256), 1, 1], &[
+            &lo, &0u64, &0u64, &0u64, &0u64, &2u32, &(rows as u32), &((rows * (wm + gm)) as u32), &((rows * wm) as u32), &((rows * (am + vm)) as u32), &0.0f32,
+        ])
+    }
+    fn rwkv_sum_rows(&self, x: u64, acc: u64, rows: usize, n: usize, scale: f32) -> anyhow::Result<()> {
+        self.run("rwkv_ops", &[], [n.div_ceil(256), 1, 1], &[
+            &x, &acc, &0u64, &0u64, &0u64, &3u32, &(rows as u32), &(n as u32), &0u32, &0u32, &scale,
+        ])
+    }
+    fn rwkv_pad_rows(&self, x: u64, x_stride: usize, out: u64, out_stride: usize, rows: usize, n: usize, n_pad: usize) -> anyhow::Result<()> {
+        self.run("rwkv_ops", &[], [n_pad.div_ceil(256), rows, 1], &[
+            &x, &out, &0u64, &0u64, &0u64, &4u32, &(n_pad as u32), &(n as u32), &(x_stride as u32), &(out_stride as u32), &0.0f32,
+        ])
+    }
+    fn rwkv_wkv(&self, r: u64, k: u64, vraw: u64, wout: u64, aout: u64, vout: u64, vfirst: u64, gout: u64, w0: u64, a0: u64, v0: u64, ka: u64, kk: u64, rk: u64, lnw: u64, lnb: u64, state: u64, y: u64, rows: usize, c: usize, h: usize, n: usize, first: bool, eps: f32) -> anyhow::Result<()> {
+        // The Vulkan minimum push constant limit is 128 bytes. Validate the shared parameter pack.
+        ensure!([lnb, w0, rk, kk, ka, a0, v0] == [1, 8, 9, 10, 11, 12, 13].map(|i| lnw + i * 4 * c as u64),
+            "RWKV-7: unexpected parameter layout");
+        self.run("rwkv_tail", &[], [h, 1, 1], &[
+            &r, &k, &vraw, &wout, &aout, &vout, &vfirst, &gout, &lnw, &state, &y, &(rows as u32), &(c as u32), &(n as u32), &(first as u32), &eps, &0u32, &0u32,
+        ])
+    }
+    fn rwkv_wkv_slots(&self, r: u64, k: u64, vraw: u64, wout: u64, aout: u64, vout: u64, vfirst: u64, gout: u64, w0: u64, a0: u64, v0: u64, ka: u64, kk: u64, rk: u64, lnw: u64, lnb: u64, state: u64, y: u64, rows: usize, c: usize, h: usize, n: usize, first: bool, eps: f32, stride: usize) -> anyhow::Result<()> {
+        // The Vulkan minimum push constant limit is 128 bytes. Validate the shared parameter pack.
+        ensure!([lnb, w0, rk, kk, ka, a0, v0] == [1, 8, 9, 10, 11, 12, 13].map(|i| lnw + i * 4 * c as u64),
+            "RWKV-7: unexpected parameter layout");
+        self.run("rwkv_tail", &[], [h, rows, 1], &[
+            &r, &k, &vraw, &wout, &aout, &vout, &vfirst, &gout, &lnw, &state, &y, &1u32, &(c as u32), &(n as u32), &(first as u32), &eps, &(stride as u32), &0u32,
+        ])
+    }
+    fn rwkv_wkv_slots_f16(&self, r: u64, k: u64, vraw: u64, wout: u64, aout: u64, vout: u64, vfirst: u64, gout: u64, w0: u64, a0: u64, v0: u64, ka: u64, kk: u64, rk: u64, lnw: u64, lnb: u64, state: u64, y: u64, rows: usize, c: usize, h: usize, first: bool, eps: f32, stride: usize) -> anyhow::Result<()> {
+        // The Vulkan minimum push constant limit is 128 bytes. Validate the shared parameter pack.
+        ensure!([lnb, w0, rk, kk, ka, a0, v0] == [1, 8, 9, 10, 11, 12, 13].map(|i| lnw + i * 4 * c as u64),
+            "RWKV-7: unexpected parameter layout");
+        self.run("rwkv_tail", &[], [h, rows, 1], &[
+            &r, &k, &vraw, &wout, &aout, &vout, &vfirst, &gout, &lnw, &state, &y, &1u32, &(c as u32), &64u32, &(first as u32), &eps, &((stride / 2) as u32), &1u32,
+        ])
+    }
+
     fn spark_mix(&self, x: u64, other: u64, n: usize, head_width: usize) -> anyhow::Result<()> {
         self.run("spark_mix", &[], [n.div_ceil(256), 1, 1], &[&x, &other, &(n as u32), &(head_width as u32)])
     }
@@ -2510,6 +2576,25 @@ mod tests {
             let smem = spv_smem::shared_bytes("topk_rows", &[0, final_pass], 0).unwrap();
             assert!(smem <= 16384, "topk_rows pass {final_pass} needs {smem} bytes of shared memory");
         }
+    }
+
+    #[test]
+    fn vulkan_rwkv_shift_sequence_and_slots() {
+        let Ok(vk) = Vk::new(0) else { eprintln!("SKIP: no Vulkan device"); return; };
+        let be: &dyn Backend = &vk;
+        let x = be.alloc(16).unwrap();
+        let y = be.alloc(16).unwrap();
+        let state = be.alloc(16).unwrap();
+        let lerp = be.alloc(8).unwrap();
+        be.put(&[4f32, 6., 12., 16.], &x, 0).unwrap();
+        be.put(&[0.5f32, 1.], &lerp, 0).unwrap();
+        be.put(&[2f32, 3., 8., 9.], &state, 0).unwrap();
+        be.rwkv_shift_lerp(x.addr(), state.addr(), lerp.addr(), y.addr(), 2, 2, 1).unwrap();
+        assert_eq!(be.get::<f32>(&y, 0, 4).unwrap(), [3., 3., 8., 6.]);
+        assert_eq!(be.get::<f32>(&state, 0, 4).unwrap(), [12., 16., 8., 9.]);
+        be.rwkv_shift_lerp_slots(x.addr(), state.addr(), lerp.addr(), y.addr(), 2, 2, 1, 2).unwrap();
+        assert_eq!(be.get::<f32>(&y, 0, 4).unwrap(), [8., 16., 10., 9.]);
+        assert_eq!(be.get::<f32>(&state, 0, 4).unwrap(), [4., 6., 12., 16.]);
     }
 
     #[test]

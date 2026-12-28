@@ -1,0 +1,61 @@
+#version 460
+layout(local_size_x = 64) in;
+#include "common.glsl"
+// Parameter indices follow Rwkv7Gpu's contiguous per-layer vector pack, starting at ln_w.
+layout(push_constant) uniform P {
+    F32 r; F32 k; F32 v; F32 w; F32 a; F32 vg; F32 vf; F32 g;
+    F32 par; F32 state; F32 y;
+    uint rows; uint c; uint n; uint first; float eps; uint stride; uint fp16;
+} p;
+shared float decay[64], key[64], unitK[64], delta[64], receptance[64];
+
+void main() {
+    uint i = gl_LocalInvocationID.x, n = p.n, c = p.c;
+    uint head = gl_WorkGroupID.x, slot = gl_WorkGroupID.y;
+    uint j = head * n + i;
+    uint start = slot * p.stride + j * n;
+    bool live = i < n;
+    // As in rwkv-rsv dplr_seq, each lane keeps one recurrent row across the sequence.
+    float s[64];
+    if (live) for (uint l=0; l<n; ++l) {
+        s[l] = p.fp16 != 0 ? unpackHalf2x16(uint(U16(p.state).v[start+l])).x : p.state.v[start+l];
+    }
+    for (uint t=slot; t<slot+p.rows; ++t) {
+        uint idx = t*c+j;
+        float kk=0, a=0, v=0, skip=0;
+        if (live) {
+            decay[i] = exp(-0.6065306597 * sigmoid(p.par.v[8*c+j]+p.w.v[idx]));
+            a = sigmoid(p.par.v[12*c+j]+p.a.v[idx]);
+            v = p.v.v[idx];
+            if (p.first == 0) v += (p.vf.v[idx]-v)*sigmoid(p.par.v[13*c+j]+p.vg.v[idx]);
+            float k = p.k.v[idx];
+            key[i] = k + (a-1.0)*k*p.par.v[11*c+j];
+            kk = k*p.par.v[10*c+j];
+            receptance[i] = p.r.v[idx];
+            skip = receptance[i]*key[i]*p.par.v[9*c+j];
+        }
+        float u = kk/max(sqrt(block_sum(kk*kk)),1e-12);
+        unitK[i] = u;
+        delta[i] = -u*a;
+        barrier();
+        float y = 0;
+        if (live) {
+            float dotK = 0;
+            for (uint l=0; l<n; ++l) dotK += s[l]*unitK[l];
+            for (uint l=0; l<n; ++l) {
+                s[l] = s[l]*decay[l]+v*key[l]+dotK*delta[l];
+                y += s[l]*receptance[l];
+            }
+        }
+        float mean = block_sum(y)/float(n);
+        float d = live ? y-mean : 0;
+        float norm = d*inversesqrt(block_sum(d*d)/float(n)+p.eps);
+        float residual = block_sum(skip);
+        if (live) p.y.v[idx] = (norm*p.par.v[j]+p.par.v[c+j]+residual*v)*p.g.v[idx];
+        barrier();
+    }
+    if (live) for (uint l=0; l<n; ++l) {
+        if (p.fp16 != 0) U16(p.state).v[start+l] = uint16_t(packHalf2x16(vec2(s[l],0)));
+        else p.state.v[start+l] = s[l];
+    }
+}

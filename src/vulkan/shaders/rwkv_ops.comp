@@ -1,0 +1,46 @@
+#version 460
+layout(local_size_x = 256) in;
+#include "common.glsl"
+layout(push_constant) uniform P {
+    F32 x; F32 y; F32 a; F32 b; F32 res;
+    uint op; uint rows; uint n; uint stride; uint width; float scale;
+} p;
+void main() {
+    uint t=gl_WorkGroupID.y, i=gl_GlobalInvocationID.x, n=p.n;
+    if (p.op==0) { // residual + layer norm
+        uint base=t*p.stride;
+        float sum=0;
+        for (uint j=i;j<n;j+=256) {
+            float v=p.x.v[base+j];
+            if (p.width!=0) {
+                v+=p.res.v[base+j];
+                p.x.v[base+j]=v;
+            }
+            sum+=v;
+        }
+        float mean=block_sum(sum)/float(n);
+        float sq=0;
+        for (uint j=i;j<n;j+=256) {
+            float d=p.x.v[base+j]-mean;
+            sq+=d*d;
+        }
+        float inv=inversesqrt(block_sum(sq)/float(n)+p.scale);
+        for (uint j=i;j<n;j+=256) p.y.v[t*n+j]=(p.x.v[base+j]-mean)*inv*p.a.v[j]+p.b.v[j];
+    } else if (i<n && p.op==1) {
+        uint pos=t*n+i, st=t*p.stride+i;
+        float cur=p.x.v[pos];
+        bool fromState=t==0 || p.stride!=0;
+        float prev=fromState ? p.a.v[st] : p.x.v[pos-n];
+        for (uint j=0;j<p.width;++j) p.y.v[j*p.rows*n+pos]=cur+p.b.v[j*n+i]*(prev-cur);
+        if (fromState) p.a.v[st]=p.x.v[p.stride!=0 ? pos : (p.rows-1)*n+i];
+    } else if (p.op==2 && i<n) {
+        if (i<p.stride) p.x.v[i]=tanh(p.x.v[i]);
+        else p.x.v[i+p.width]=sigmoid(p.x.v[i+p.width]);
+    } else if (p.op==3 && i<n) {
+        float sum=0;
+        for (uint j=0;j<p.rows;++j) sum+=p.x.v[j*n+i];
+        p.y.v[i]+=sum*p.scale;
+    } else if (p.op==4 && i<p.rows) {
+        p.y.v[t*p.width+i]=i<n ? p.x.v[t*p.stride+i] : 0;
+    }
+}
