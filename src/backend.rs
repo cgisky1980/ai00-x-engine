@@ -278,6 +278,13 @@ pub trait Backend: Send {
     fn tune_audio_decode(&mut self) {}
     /// "cuda", "vulkan" or "hip".
     fn name(&self) -> &'static str;
+    /// Execute one engine-owned GUI instruction.
+    /// # Safety
+    /// The caller must validate dimensions, offsets and dispatch width against the trusted plan
+    /// and keep all three device allocations alive through sync.
+    unsafe fn gui_op(&self, _arena: u64, _weights: u64, _params: u64, _n: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{} does not support GUI inference", self.name())
+    }
     /// The GPU's name as the driver reports it.
     fn device(&self) -> String;
     /// Create a lightweight handle sharing the same underlying GPU device/context for an auxiliary draft model.

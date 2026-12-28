@@ -21,6 +21,7 @@ const SUBMIT_BYTES: usize = 4 << 20;
 /// SPIR-V of every kernel, from `tools/gen_spirv.sh`.
 const SPV: &[(&str, &[u8])] = &[
     ("add", include_bytes!("spv/add.spv")),
+    ("gui_ops", include_bytes!("spv/gui_ops.spv")),
     ("argmax_rows", include_bytes!("spv/argmax_rows.spv")),
     ("attn_decode", include_bytes!("spv/attn_decode.spv")),
     ("attn_decode_llama", include_bytes!("spv/attn_decode_llama.spv")),
@@ -1481,6 +1482,9 @@ fn drm_free(dev: &std::path::Path) -> Option<usize> {
 #[allow(unused_variables)]
 impl Backend for Vk {
     fn name(&self) -> &'static str { "vulkan" }
+    unsafe fn gui_op(&self, arena: u64, weights: u64, params: u64, n: usize) -> anyhow::Result<()> {
+        self.run("gui_ops", &[], [n.div_ceil(256), 1, 1], &[&arena, &weights, &params])
+    }
     // The int8 GEMM runs only with int8 cooperative matrices or dot products (`gemm_raw`); tests pick the reference by it.
     fn mmq(&self, ty: GgmlType) -> bool { (self.0.coop_i8 != 0 || self.0.dp4) && crate::cuda::Gpu::mmq(ty) }
     fn device(&self) -> String {

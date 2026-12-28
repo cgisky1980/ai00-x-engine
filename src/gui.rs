@@ -1,15 +1,10 @@
-//! Native screenshot inference. Only the optional Vulkan operator library lives outside the executable.
+//! Screenshot inference using a fixed, trusted execution plan for each model.
+use ai00_engine::backend::{Backend, Buf};
 use ai00_engine::gguf::Gguf;
 use anyhow::{Context, Result, ensure};
 use image::{RgbImage, imageops};
-use libloading::Library;
 use serde_json::{Value, json};
-use std::{
-    borrow::Cow,
-    ffi::{CString, c_char, c_void},
-    path::Path,
-    time::Instant,
-};
+use std::{borrow::Cow, path::Path, time::Instant};
 
 enum Package<'a> {
     Directory(&'a Path),
@@ -37,62 +32,32 @@ impl Package<'_> {
     }
 }
 
-type Open = unsafe extern "C" fn(i32, *const c_char, *const u8, usize, *mut *mut c_void) -> i32;
-type Infer = unsafe extern "C" fn(*mut c_void, *const f32, i32, i32, *mut f32, i32, i32) -> i32;
-type Free = unsafe extern "C" fn(*mut c_void);
-
-struct Runtime {
-    open: Open,
-    infer: Infer,
-    free: Free,
-    shutdown: unsafe extern "C" fn(),
-    device: i32,
-    _library: Library,
-}
-
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        // All models borrow this CLI runtime. Release Vulkan before Windows unloads the DLL.
-        unsafe { (self.shutdown)() }
-    }
-}
-
-impl Runtime {
-    fn load(device: usize) -> Result<Self> {
-        let path =
-            std::env::current_exe()?.with_file_name(libloading::library_filename("ai00_gui"));
-        // SAFETY: only load the engine's sibling library, never a path supplied by a model.
-        // Versioned symbols match native/gui/gui.cpp. Runtime outlives every Model.
-        unsafe {
-            let lib = Library::new(&path)
-                .with_context(|| format!("load native Vulkan runtime {}", path.display()))?;
-            Ok(Self {
-                open: *lib.get(b"ai00_gui_open_v1")?,
-                infer: *lib.get(b"ai00_gui_infer_v1")?,
-                free: *lib.get(b"ai00_gui_free_v1")?,
-                shutdown: *lib.get(b"ai00_gui_shutdown_v1")?,
-                device: device.try_into()?,
-                _library: lib,
-            })
-        }
-    }
+#[derive(serde::Deserialize)]
+struct Plan {
+    input: usize,
+    output: usize,
+    offset: usize,
+    arena: usize,
+    weights: usize,
+    ops: Vec<[i32; 18]>,
 }
 
 struct Model<'a> {
-    rt: &'a Runtime,
-    net: *mut c_void,
+    rt: &'a dyn Backend,
+    plan: Plan,
+    arena: Buf,
+    weights: Buf,
+    params: Buf,
     labels: Vec<String>,
 }
 
-impl Drop for Model<'_> {
-    fn drop(&mut self) {
-        // SAFETY: the handle is uniquely owned and created by the matching library.
-        unsafe { (self.rt.free)(self.net) }
-    }
+fn bytes(data: &[f32]) -> &[u8] {
+    // SAFETY: a float slice is initialized and has no padding.
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast(), std::mem::size_of_val(data)) }
 }
 
 impl<'a> Model<'a> {
-    fn open(rt: &'a Runtime, pkg: &Package, name: &str) -> Result<Self> {
+    fn open(rt: &'a dyn Backend, pkg: &Package, name: &str) -> Result<Self> {
         let labels = match name {
             "det" => Vec::new(),
             "rec" => {
@@ -115,24 +80,40 @@ impl<'a> Model<'a> {
                     .collect::<Result<_>>()?
             }
         };
-        let param = CString::new(pkg.read(&format!("{name}.param"))?.as_ref())?;
-        let data = pkg.read(&format!("{name}.bin"))?;
-        let mut net = std::ptr::null_mut();
-        // SAFETY: the reader copies the bounded weight slice before returning.
-        let code = unsafe {
-            (rt.open)(
-                rt.device,
-                param.as_ptr(),
-                data.as_ptr(),
-                data.len(),
-                &mut net,
-            )
+        let expected: &[u8] = match name {
+            "uitag" => include_bytes!("gui_plans/uitag.graph"),
+            "screen" => include_bytes!("gui_plans/screen.graph"),
+            "det" => include_bytes!("gui_plans/det.graph"),
+            "rec" => include_bytes!("gui_plans/rec.graph"),
+            _ => anyhow::bail!("unknown model"),
         };
         ensure!(
-            code == 0 && !net.is_null(),
-            "{name}: Vulkan model load failed ({code})"
+            pkg.read(&format!("{name}.graph"))?.as_ref() == expected,
+            "unsupported {name} graph"
         );
-        Ok(Self { rt, net, labels })
+        let plan: Plan = serde_json::from_slice(expected)?;
+        let data = pkg.read(&format!("{name}.bin"))?;
+        ensure!(data.len() == plan.weights * 4, "invalid {name} weight size");
+        let weights = rt.alloc(data.len())?;
+        rt.htod(&data, &weights, 0)?;
+        let instructions: Vec<_> = plan
+            .ops
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let params = rt.alloc(instructions.len())?;
+        rt.htod(&instructions, &params, 0)?;
+        let arena = rt.alloc(plan.arena * 4)?;
+        rt.sync()?;
+        Ok(Self {
+            rt,
+            plan,
+            arena,
+            weights,
+            params,
+            labels,
+        })
     }
 
     fn infer(
@@ -143,25 +124,34 @@ impl<'a> Model<'a> {
         cols: usize,
         rows: usize,
     ) -> Result<Vec<f32>> {
-        ensure!(input.len() == 3 * w * h, "incorrect input size");
-        let mut y = vec![0.; cols * rows];
-        // SAFETY: dimensions are fixed by the four supported architectures. The bridge
-        // checks the output shape and copies exactly cols*rows floats into y.
-        let code = unsafe {
-            (self.rt.infer)(
-                self.net,
-                input.as_ptr(),
-                w as i32,
-                h as i32,
-                y.as_mut_ptr(),
-                cols as i32,
-                rows as i32,
-            )
-        };
         ensure!(
-            code == 0 && y.iter().all(|v| v.is_finite()),
-            "invalid Vulkan output ({code})"
+            input.len() == 3 * w * h
+                && input.len() == self.plan.input
+                && cols * rows == self.plan.output,
+            "incorrect GUI shape"
         );
+        self.rt.htod(bytes(input), &self.arena, 0)?;
+        for (idx, op) in self.plan.ops.iter().enumerate() {
+            // SAFETY: instructions are compiled into the engine, never provided by the GGUF.
+            // All device allocations live until readback completes.
+            unsafe {
+                self.rt.gui_op(
+                    self.arena.addr(),
+                    self.weights.addr(),
+                    self.params.addr() + (idx * 72) as u64,
+                    match op[0] {
+                        1 if op[9] % 8 == 0 => op[1] as usize / 8,
+                        17 if op[6] > 1024 => op[1] as usize * 256,
+                        _ => op[1] as usize,
+                    },
+                )?;
+            }
+        }
+        let mut y = vec![0f32; self.plan.output];
+        // SAFETY: all bit patterns are valid f32, and y is exclusively borrowed for readback.
+        let buf = unsafe { std::slice::from_raw_parts_mut(y.as_mut_ptr().cast(), y.len() * 4) };
+        self.rt.dtoh(&self.arena, self.plan.offset * 4, buf)?;
+        ensure!(y.iter().all(|v| v.is_finite()), "nonfinite GUI output");
         Ok(y)
     }
 }
@@ -354,29 +344,46 @@ fn ocr(det: &Model, rec: &Model, img: &RgbImage) -> Result<Vec<Value>> {
     Ok(results.into_iter().map(|v| v.1).collect())
 }
 
-pub fn parse(model: &Path, image: &Path, task: &str, device: usize) -> Result<Value> {
+pub fn parse(
+    model: &Path,
+    image: &Path,
+    task: &str,
+    device: usize,
+    backend: &str,
+) -> Result<Value> {
     let pkg = if model.is_dir() {
         Package::Directory(model)
     } else {
         let g = Gguf::open(model)?;
         ensure!(
             g.get("general.architecture")?.as_str() == Some("ai00_gui")
-                && g.get("ai00_gui.format")?.as_str() == Some("ncnn-v1"),
-            "expected ai00_gui ncnn-v1 GGUF"
+                && g.get("ai00_gui.format")?.as_str() == Some("engine-v2"),
+            "expected ai00_gui engine-v2 GGUF"
         );
         Package::File(g)
     };
     let img = ai00_engine::vision::decode_bytes(&std::fs::read(image)?)?;
     ensure!(img.width() > 0 && img.height() > 0, "empty screenshot");
-    let rt = Runtime::load(device)?;
-    let mut output = json!({"backend":"vulkan","device":device,"width":img.width(),"height":img.height(),"milliseconds":{}});
+    let rt: Box<dyn Backend> = match backend {
+        "cuda" => Box::new(ai00_engine::cuda::Gpu::new(device)?),
+        "vulkan" => Box::new(ai00_engine::vulkan::Vk::new(device)?),
+        "auto" => match ai00_engine::cuda::Gpu::new(device) {
+            Ok(gpu) => Box::new(gpu),
+            Err(e) => {
+                eprintln!("CUDA unavailable ({e}), trying Vulkan");
+                Box::new(ai00_engine::vulkan::Vk::new(device)?)
+            }
+        },
+        _ => anyhow::bail!("invalid backend"),
+    };
+    let mut output = json!({"backend":rt.name(),"device":device,"width":img.width(),"height":img.height(),"milliseconds":{}});
     for name in ["uitag", "screen", "ocr"] {
         if task != "all" && task != name {
             continue;
         }
-        let net = Model::open(&rt, &pkg, if name == "ocr" { "det" } else { name })?;
+        let net = Model::open(rt.as_ref(), &pkg, if name == "ocr" { "det" } else { name })?;
         let rec = (name == "ocr")
-            .then(|| Model::open(&rt, &pkg, "rec"))
+            .then(|| Model::open(rt.as_ref(), &pkg, "rec"))
             .transpose()?;
         let start = Instant::now();
         let items = match rec.as_ref() {
@@ -392,6 +399,27 @@ pub fn parse(model: &Path, image: &Path, task: &str, device: usize) -> Result<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixed_graph_outputs_and_dispatch_sizes() {
+        for (graph, output) in [
+            (include_str!("gui_plans/uitag.graph"), 13 * 8400),
+            (include_str!("gui_plans/screen.graph"), 59 * 8400),
+            (include_str!("gui_plans/det.graph"), 640 * 640),
+            (include_str!("gui_plans/rec.graph"), 40 * 18385),
+        ] {
+            let p: Plan = serde_json::from_str(graph).unwrap();
+            assert_eq!(p.output, output);
+            assert!(p.offset + p.output <= p.arena);
+            for op in p.ops {
+                assert!((1..=21).contains(&op[0]));
+                assert!(op[1] > 0 && op[1] <= 65535 * 256);
+                assert!(op[2] >= 0 && (op[2] + op[1]) as usize <= p.arena);
+                if op[0] == 17 && op[6] > 1024 {
+                    assert_eq!((op[1], op[6], op[7]), (40, 18385, 1));
+                }
+            }
+        }
+    }
     #[test]
     fn gui_ctc_preserves_repeated_char_after_blank() {
         let (text, score) = decode(

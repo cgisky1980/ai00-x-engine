@@ -1,0 +1,163 @@
+// Shared by NVRTC and glslc. Layout is fixed by gui_graph.py.
+// Each input is an arena offset or -(weight offset + 1), in floats.
+#ifdef __CUDACC__
+#define GUI_READ(base,j) ((base)<0 ? weights[(j)-(base)-1] : arena[(base)+(j)])
+#define GUI_WRITE(j,v) arena[dst+(j)]=(v)
+#define GUI_P(j) params[(j)]
+#define GUI_EXP expf
+#define GUI_SQRT sqrtf
+#define GUI_MAX fmaxf
+#define GUI_MIN fminf
+extern "C" __global__ void gui_ops(float *arena,const float *weights,const int *params) {
+    __shared__ float partial[256];
+#define GUI_SYNC() __syncthreads()
+    int i=int(blockIdx.x*blockDim.x+threadIdx.x);
+#else
+#define GUI_READ(base,j) ((base)<0 ? pc.weights.v[(j)-(base)-1] : pc.arena.v[(base)+(j)])
+#define GUI_WRITE(j,val) pc.arena.v[dst+(j)]=(val)
+#define GUI_P(j) int(pc.params.v[(j)])
+#define GUI_EXP exp
+#define GUI_SQRT sqrt
+#define GUI_MAX max
+#define GUI_MIN min
+shared float partial[256];
+#define GUI_SYNC() barrier()
+void main() {
+    int i=int(gl_GlobalInvocationID.x);
+#endif
+    int op=GUI_P(0), n=GUI_P(1), dst=GUI_P(2);
+    int src=GUI_P(3), bsrc=GUI_P(4), bias=GUI_P(5);
+#define X(j) GUI_READ(src,(j))
+#define B(j) GUI_READ(bsrc,(j))
+#define D(j) GUI_P(6+(j))
+    int a=D(0), b=D(1), c=D(2), d=D(3), e=D(4), f=D(5);
+    // One workgroup per OCR token, reducing across the 18k character alphabet.
+    if(op==17 && a>1024) {
+        int lane=i%256, start=i/256*a;
+        float m=-3.4e38f;
+        for(int j=lane;j<a;j+=256) m=GUI_MAX(m,X(start+j));
+        partial[lane]=m;
+        GUI_SYNC();
+        for(int step=128;step>0;step/=2) {
+            if(lane<step) partial[lane]=GUI_MAX(partial[lane],partial[lane+step]);
+            GUI_SYNC();
+        }
+        m=partial[0];
+        GUI_SYNC();
+        float sum=0.0f;
+        for(int j=lane;j<a;j+=256) sum+=GUI_EXP(X(start+j)-m);
+        partial[lane]=sum;
+        GUI_SYNC();
+        for(int step=128;step>0;step/=2) {
+            if(lane<step) partial[lane]+=partial[lane+step];
+            GUI_SYNC();
+        }
+        for(int j=lane;j<a;j+=256) { GUI_WRITE(start+j,GUI_EXP(X(start+j)-m)/partial[0]); }
+        return;
+    }
+    if(i>=n) return;
+    // Reuse one input activation for eight output channels.
+    if(op==1 && d%8==0) {
+        if(i>=n/8) return;
+        int plane=e*f, oc=i/plane*8, pos=i%plane;
+        int kh=D(6), kw=D(7), taps=kh*kw;
+        float accum[8];
+        for(int r=0;r<8;r++) accum[r]=GUI_READ(bias,oc+r);
+        for(int ry=0;ry<kh;ry++) {
+            int y=pos/f*D(8)+ry-D(10);
+            if(y<0 || y>=b) continue;
+            for(int rx=0;rx<kw;rx++) {
+                int x=pos%f*D(9)+rx-D(11);
+                if(x<0 || x>=c) continue;
+                for(int k=0;k<a;k++) {
+                    float u=X(k*b*c+y*c+x);
+                    int tap=(oc*a+k)*taps+ry*kw+rx;
+                    for(int r=0;r<8;r++) accum[r]+=u*B(tap+r*a*taps);
+                }
+            }
+        }
+        for(int r=0;r<8;r++) { GUI_WRITE((oc+r)*plane+pos,accum[r]); }
+        return;
+    }
+    float z=0.0f;
+    if(op<=3) {
+        // NCHW convolution. a,b,c = C,H,W; d,e,f = output C,H,W.
+        int oc=i/(e*f), oy=i/f%e, ox=i%f;
+        int kh=D(6), kw=D(7), sy=D(8), sx=D(9);
+        z=GUI_READ(bias,oc);
+        if(op==3) {
+            int pos=(oy/2)*c+ox/2, tap=(oy%2)*2+ox%2;
+            for(int k=0;k<a;k++) z+=X(k*b*c+pos)*B((k*d+oc)*4+tap);
+        } else if(kh==1 && kw==1 && sy==1 && sx==1 && op==1) {
+            int pos=i%(b*c);
+            for(int k=0;k<a;k++) z+=X(k*b*c+pos)*B(oc*a+k);
+        } else {
+            int channels=op==2 ? 1 : a;
+            for(int ry=0;ry<kh;ry++) {
+                int y=oy*sy+ry-D(10);
+                if(y<0 || y>=b) continue;
+                for(int rx=0;rx<kw;rx++) {
+                    int x=ox*sx+rx-D(11);
+                    if(x<0 || x>=c) continue;
+                    int pos=y*c+x+(op==2 ? oc*b*c : 0);
+                    int tap=oc*channels*kh*kw+ry*kw+rx;
+                    for(int k=0;k<channels;k++) z+=X(k*b*c+pos)*B(tap+k*kh*kw);
+                }
+            }
+        }
+    } else if(op<=7) {
+        float u=X((i/b)%a), v=B((i/d)%c);
+        z=op==4 ? u+v : op==5 ? u-v : op==6 ? u*v : u/v;
+    } else if(op<=13) {
+        float u=X(i);
+        if(op==8) z=1.0f/(1.0f+GUI_EXP(-u));
+        if(op==9 || op==10) {
+            z=GUI_MIN(1.0f,GUI_MAX(0.0f,u*(a==1 ? 0.2f : 1.0f/6.0f)+0.5f));
+            if(op==10) z*=u;
+        }
+        if(op==11) z=GUI_MAX(u,0.0f);
+        if(op==12) z=GUI_SQRT(u);
+        if(op==13) z=u*u;
+    } else if(op==14) {
+        if(a<b) { GUI_WRITE(i/a*b+i%a+c,X(i)); return; }
+        z=X(i/b*a+i%b+c);
+    } else if(op==15) {
+        int j=i, pos=0;
+        for(int k=a-1;k>=0;k--) {
+            pos+=j%D(1+k)*D(1+a+k);
+            j/=D(1+k);
+        }
+        z=X(pos);
+    } else if(op==16) {
+        int col=i%c, row=i/c, off=row/a*b*c+col;
+        if(d!=0) z=GUI_READ(bias,col);
+        for(int k=0;k<b;k++) z+=X(row*b+k)*B(off+k*c);
+    } else if(op==17 || op==18) {
+        int pos=i/b*a*b+i%b;
+        if(op==17) {
+            float m=-3.4e38f;
+            for(int j=0;j<a;j++) m=GUI_MAX(m,X(pos+j*b));
+            for(int j=0;j<a;j++) z+=GUI_EXP(X(pos+j*b)-m);
+            for(int j=0;j<a;j++) { GUI_WRITE(pos+j*b,GUI_EXP(X(pos+j*b)-m)/z); }
+            return;
+        }
+        for(int j=0;j<a;j++) z+=X(pos+j*b);
+        z/=float(a);
+    } else if(op==19) {
+        z=X(i/(c*d)*a*b+(i/d%c/e)*b+i%d/f);
+    } else {
+        z=op==20 ? -3.4e38f : 0.0f;
+        for(int ry=0;ry<e;ry++) for(int rx=0;rx<f;rx++) {
+            int y=i/d%c*D(6)+ry-D(8), x=i%d*D(7)+rx-D(9);
+            if(y>=0 && y<a && x>=0 && x<b) {
+                float v=X(i/(c*d)*a*b+y*b+x);
+                z=op==20 ? GUI_MAX(z,v) : z+v;
+            }
+        }
+        if(op==21) z/=float(e*f);
+    }
+    GUI_WRITE(i,z);
+}
+#undef X
+#undef B
+#undef D

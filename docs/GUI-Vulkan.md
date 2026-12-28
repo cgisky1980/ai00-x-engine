@@ -1,24 +1,30 @@
-# Local screenshot recognition on Vulkan
+# Local GUI detection and OCR on CUDA and Vulkan
 
-The engine opens a versioned GUI GGUF and runs the networks in-process through its native NCNN Vulkan library. The runtime requires no Python, uv, network connection or model extraction. Keep ai00_gui.dll (Linux libai00_gui.so) next to the executable. The release workflow builds both. To build locally with CMake and a C++17 compiler, run these commands from the engine root.
+The engine runs UITag, ScreenParser and Chinese PP-OCRv5 Mobile in-process. Use a GPU driver and the normal engine backend prerequisites. CUDA uses NVRTC on first launch. Vulkan uses the embedded SPIR-V. There is no separate GUI DLL or Python runtime. The CLI loads each requested network once per invocation and reuses recognition weights for all crops.
 
 ```powershell
+target/release/ai00-engine.exe gui-parse --model E:/models/gui-eval/ai00-gui-v2.gguf --image docs/media/console-overview.png --task all --backend auto --device 0
+```
+
+Use auto for CUDA first with a Vulkan fallback at device initialization. Use cuda or vulkan to require a specific backend. Select all, uitag, screen or ocr. Output JSON reports the actual backend, pixel boxes, labels/text and scores. Timings include preprocessing and postprocessing but exclude device initialization and weight loading. Horizontal text is assumed. Icons may be misread as text.
+
+## Offline conversion
+
+The engine-v2 GGUF contains FP32 weight buffers, fixed graph descriptions and dictionaries. The old ncnn-v1 GGUF cannot be used. Regenerate from trusted original checkpoints. The converter uses PyTorch and ONNX tools only offline. Review weight licenses before distribution.
+
+Place uitag.pt, screen.pt, ch_PP-OCRv5_det_mobile.onnx and ch_PP-OCRv5_rec_mobile.onnx in the source directory. The two detectors take 640×640 RGB, OCR takes 640×640 BGR for detection and 48×320 BGR for recognition.
+
+```powershell
+uv run src/gui_convert.py E:/models/gui-eval E:/models/gui-eval/native-v2
+target/release/ai00-engine.exe gui-pack --model-dir E:/models/gui-eval/native-v2 --output E:/models/gui-eval/ai00-gui-v2.gguf
+```
+
+The converter lowers the four static graphs and reuses activation storage according to tensor lifetimes. Only the plans embedded from src/gui_plans are executed. Different topologies require review and a new engine build. Never replace the embedded plans with untrusted data. Keep the shared CUDA/GLSL source and checked-in SPIR-V in sync.
+
+```powershell
+glslc --target-env=vulkan1.2 -O src/vulkan/shaders/gui_ops.comp -o src/vulkan/spv/gui_ops.spv
 cargo build --release --bin ai00-engine
-cmake -S native/gui -B target/gui-native -DCMAKE_BUILD_TYPE=Release
-cmake --build target/gui-native --config Release --target ai00_gui --parallel 4
-cmake --install target/gui-native --config Release --prefix target/release
+cargo test --release --bin ai00-engine -- gui::tests
 ```
-
-CMake fetches NCNN at a pinned commit with its glslang submodule. Set -DNCNN_SOURCE to an existing checkout to build offline. Only the initial .pt and ONNX conversion needs uv. Skip conversion and packing when a trusted GUI GGUF is already available.
-
-Use trusted local model files only. Conversion loads PyTorch checkpoints. Review the licenses of the chosen weights before redistribution. The converter targets the tested YOLO11 UITag and ScreenParser checkpoints at 640 pixels, and Chinese PP-OCRv5 Mobile at 640×640 detection and 48×320 recognition. It expects uitag.pt, screen.pt, ch_PP-OCRv5_det_mobile.onnx and ch_PP-OCRv5_rec_mobile.onnx in the source directory. Use a separate output directory.
-
-```powershell
-uv run src/gui_convert.py E:/models/gui-eval E:/models/gui-eval/ncnn
-target/release/ai00-engine.exe gui-pack --model-dir E:/models/gui-eval/ncnn --output E:/models/gui-eval/ai00-gui-v1.gguf
-target/release/ai00-engine.exe gui-parse --model E:/models/gui-eval/ai00-gui-v1.gguf --image docs/media/console-overview.png --task all --device 0
-```
-
-The ai00_gui architecture stores NCNN graphs, weights and UTF-8 labels as I8 byte tensors in GGUF v3. The ai00_gui.format key selects ncnn-v1. Only use trusted packages. The previous --model-dir syntax also works with converted files. Use all, uitag, screen or ocr. JSON boxes are [left, top, right, bottom] in original image pixels. The runtime requires a Vulkan device and rejects unsupported network layers. Rust handles bilinear resize, box filtering, connected components, horizontal text crops and CTC decoding on CPU. Timings exclude startup and model loading. Tiny, rotated or long text may be inaccurate. The command runs once per invocation.
 
 EmbeddingGemma 2 uses the existing embed command with --backend vulkan and --mmproj for images. Pass base64 image bytes in multimodal_data and one <__media__> marker per image in prompt_string. ASR uses asr --backend vulkan and reports device_embeds and gpu_mel at startup.

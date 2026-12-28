@@ -2333,8 +2333,10 @@ enum Cmd {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Detect UI elements and text in a local screenshot with native Vulkan. Writes JSON to stdout.
+    /// Detect UI elements and text with the engine's CUDA or Vulkan backend.
     GuiParse {
+        #[arg(long, default_value = "auto", value_parser = ["auto", "cuda", "vulkan"])]
+        backend: String,
         #[arg(long, alias = "model-dir")]
         model: PathBuf,
         #[arg(long)]
@@ -3118,8 +3120,8 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             ai00_engine::audio::asr::run(ai00_engine::audio::asr::AsrOptions { addr, model_dir, model, mmproj, gpu, ctx })?;
         }
         Cmd::GuiPack { model_dir, output } => ai00_engine::gguf::pack_gui(&model_dir, &output)?,
-        Cmd::GuiParse { model, image, task, device } => {
-            println!("{}", gui::parse(&model, &image, &task, device)?);
+        Cmd::GuiParse { model, image, task, device, backend } => {
+            println!("{}", gui::parse(&model, &image, &task, device, &backend)?);
         }
         Cmd::Embed { model, mmproj, addr, marker, backend } => {
             if mmproj.is_some() && backend.is_some() {

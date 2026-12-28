@@ -90,11 +90,6 @@ jobs:
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --locked --bin ai00-engine
-      - name: Build native GUI Vulkan runtime
-        run: |
-          cmake -S native/gui -B target/gui-native -DCMAKE_BUILD_TYPE=Release
-          cmake --build target/gui-native --config Release --target ai00_gui --parallel 4
-          cmake --install target/gui-native --config Release --prefix target/gui-dist
       - name: smoke test
         shell: bash
         run: |
@@ -118,7 +113,6 @@ jobs:
             cp target/release/ai00-engine "$stage/ai00-engine"
           fi
           cp README.md LICENSE-APACHE LICENSE-MIT NOTICE.md serve.preset.toml "$stage/"
-          cp -r target/gui-dist/. "$stage/"
           cp -r docs "$stage/"
           (cd dist && tar -czf "ai00-x-engine-${TAG}-${TARGET}.tar.gz" "ai00-x-engine-${TAG}-${TARGET}")
           ls -la dist
