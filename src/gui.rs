@@ -12,6 +12,9 @@ enum Package<'a> {
 }
 
 impl Package<'_> {
+    fn half(&self) -> bool {
+        matches!(self, Self::File(g) if g.get("ai00_gui.format").ok().and_then(|v| v.as_str()) == Some("engine-v3-f16"))
+    }
     fn read(&self, key: &str) -> Result<Cow<'_, [u8]>> {
         match self {
             Self::Directory(dir) => Ok(Cow::Owned(
@@ -22,11 +25,15 @@ impl Package<'_> {
                     .tensors
                     .get(key)
                     .with_context(|| format!("missing {key}"))?;
+                let half = self.half() && key.ends_with(".bin");
                 ensure!(
-                    t.ty == 24 && t.dims.len() == 1 && t.dims[0] > 0,
+                    t.ty == (if half { 1 } else { 24 }) && t.dims.len() == 1 && t.dims[0] > 0,
                     "invalid GUI tensor {key}"
                 );
-                Ok(Cow::Borrowed(g.raw_bytes(t, t.dims[0].try_into()?)?))
+                let len = usize::try_from(t.dims[0])?
+                    .checked_mul(if half { 2 } else { 1 })
+                    .context("GUI size overflow")?;
+                Ok(Cow::Borrowed(g.raw_bytes(t, len)?))
             }
         }
     }
@@ -47,6 +54,7 @@ struct Model<'a> {
     plan: Plan,
     arena: Buf,
     weights: Buf,
+    half: bool,
     params: Buf,
     labels: Vec<String>,
 }
@@ -93,13 +101,24 @@ impl<'a> Model<'a> {
         );
         let plan: Plan = serde_json::from_slice(expected)?;
         let data = pkg.read(&format!("{name}.bin"))?;
-        ensure!(data.len() == plan.weights * 4, "invalid {name} weight size");
-        let weights = rt.alloc(data.len())?;
+        let half = pkg.half();
+        ensure!(
+            data.len() == plan.weights * if half { 2 } else { 4 },
+            "invalid {name} weight size"
+        );
+        // Vulkan loads two half values per word, including the final odd element.
+        let weights = rt.alloc(data.len().next_multiple_of(4))?;
         rt.htod(&data, &weights, 0)?;
         let instructions: Vec<_> = plan
             .ops
             .iter()
-            .flatten()
+            .flat_map(|op| {
+                let mut args = *op;
+                if half {
+                    args[0] |= 256;
+                }
+                args
+            })
             .flat_map(|v| v.to_le_bytes())
             .collect();
         let params = rt.alloc(instructions.len())?;
@@ -111,6 +130,7 @@ impl<'a> Model<'a> {
             plan,
             arena,
             weights,
+            half,
             params,
             labels,
         })
@@ -144,10 +164,17 @@ impl<'a> Model<'a> {
                         17 if op[6] > 1024 => op[1] as usize * 256,
                         _ => op[1] as usize,
                     },
+                    self.half,
                 )?;
             }
         }
-        let mut y = vec![0f32; self.plan.output];
+        // The OCR output kernel returns one winning token and confidence per timestep.
+        let compact = self
+            .plan
+            .ops
+            .last()
+            .is_some_and(|op| op[0] == 17 && op[6] > 1024);
+        let mut y = vec![0f32; if compact { rows * 2 } else { self.plan.output }];
         // SAFETY: all bit patterns are valid f32, and y is exclusively borrowed for readback.
         let buf = unsafe { std::slice::from_raw_parts_mut(y.as_mut_ptr().cast(), y.len() * 4) };
         self.rt.dtoh(&self.arena, self.plan.offset * 4, buf)?;
@@ -254,11 +281,14 @@ fn detect(net: &Model, img: &RgbImage) -> Result<Vec<Value>> {
 fn decode(probs: &[f32], labels: &[String]) -> (String, f32) {
     let (mut previous, mut count, mut score) = (0, 0, 0.);
     let mut text = String::new();
-    for row in probs.chunks_exact(labels.len()) {
-        let id = (1..row.len()).fold(0, |a, b| if row[b] > row[a] { b } else { a });
+    for row in probs.chunks_exact(2) {
+        let id = row[0] as usize;
+        if id >= labels.len() {
+            return (String::new(), 0.);
+        }
         if id != 0 && id != previous {
             text.push_str(&labels[id]);
-            score += row[id];
+            score += row[1];
             count += 1;
         }
         previous = id;
@@ -357,8 +387,11 @@ pub fn parse(
         let g = Gguf::open(model)?;
         ensure!(
             g.get("general.architecture")?.as_str() == Some("ai00_gui")
-                && g.get("ai00_gui.format")?.as_str() == Some("engine-v2"),
-            "expected ai00_gui engine-v2 GGUF"
+                && matches!(
+                    g.get("ai00_gui.format")?.as_str(),
+                    Some("engine-v2" | "engine-v3-f16")
+                ),
+            "expected ai00_gui engine-v2 or engine-v3-f16 GGUF"
         );
         Package::File(g)
     };
@@ -423,7 +456,7 @@ mod tests {
     #[test]
     fn gui_ctc_preserves_repeated_char_after_blank() {
         let (text, score) = decode(
-            &[0., 1., 0., 1., 1., 0., 0., 1.],
+            &[1., 1., 1., 1., 0., 1., 1., 1.],
             &[String::new(), "好".into()],
         );
         assert_eq!(text, "好好");

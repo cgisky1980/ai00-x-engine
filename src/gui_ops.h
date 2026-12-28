@@ -1,7 +1,8 @@
 // Shared by NVRTC and glslc. Layout is fixed by gui_graph.py.
 // Each input is an arena offset or -(weight offset + 1), in floats.
 #ifdef __CUDACC__
-#define GUI_READ(base,j) ((base)<0 ? weights[(j)-(base)-1] : arena[(base)+(j)])
+#define GUI_WEIGHT(j) (fp16w ? h2f(((const u16*)weights)[j]) : weights[j])
+#define GUI_READ(base,j) ((base)<0 ? GUI_WEIGHT((j)-(base)-1) : arena[(base)+(j)])
 #define GUI_WRITE(j,v) arena[dst+(j)]=(v)
 #define GUI_P(j) params[(j)]
 #define GUI_EXP expf
@@ -10,10 +11,12 @@
 #define GUI_MIN fminf
 extern "C" __global__ void gui_ops(float *arena,const float *weights,const int *params) {
     __shared__ float partial[256];
+    __shared__ int winner[256];
 #define GUI_SYNC() __syncthreads()
     int i=int(blockIdx.x*blockDim.x+threadIdx.x);
 #else
-#define GUI_READ(base,j) ((base)<0 ? pc.weights.v[(j)-(base)-1] : pc.arena.v[(base)+(j)])
+#define GUI_WEIGHT(j) (GUI_FP16 ? float(uint16BitsToHalf(U16(uint64_t(pc.weights)).v[j])) : uintBitsToFloat(pc.weights.v[j]))
+#define GUI_READ(base,j) ((base)<0 ? GUI_WEIGHT((j)-(base)-1) : pc.arena.v[(base)+(j)])
 #define GUI_WRITE(j,val) pc.arena.v[dst+(j)]=(val)
 #define GUI_P(j) int(pc.params.v[(j)])
 #define GUI_EXP exp
@@ -21,11 +24,13 @@ extern "C" __global__ void gui_ops(float *arena,const float *weights,const int *
 #define GUI_MAX max
 #define GUI_MIN min
 shared float partial[256];
+shared int winner[256];
 #define GUI_SYNC() barrier()
 void main() {
     int i=int(gl_GlobalInvocationID.x);
 #endif
-    int op=GUI_P(0), n=GUI_P(1), dst=GUI_P(2);
+    bool fp16w=(GUI_P(0)&256)!=0;
+    int op=GUI_P(0)&255, n=GUI_P(1), dst=GUI_P(2);
     int src=GUI_P(3), bsrc=GUI_P(4), bias=GUI_P(5);
 #define X(j) GUI_READ(src,(j))
 #define B(j) GUI_READ(bsrc,(j))
@@ -35,11 +40,23 @@ void main() {
     if(op==17 && a>1024) {
         int lane=i%256, start=i/256*a;
         float m=-3.4e38f;
-        for(int j=lane;j<a;j+=256) m=GUI_MAX(m,X(start+j));
+        int best=lane;
+        for(int j=lane;j<a;j+=256) {
+            float v=X(start+j);
+            if(v>m) { m=v; best=j; }
+        }
+        winner[lane]=best;
         partial[lane]=m;
         GUI_SYNC();
         for(int step=128;step>0;step/=2) {
-            if(lane<step) partial[lane]=GUI_MAX(partial[lane],partial[lane+step]);
+            if(lane<step) {
+                int other=lane+step;
+                if(partial[other]>partial[lane] ||
+                   (partial[other]==partial[lane] && winner[other]<winner[lane])) {
+                    partial[lane]=partial[other];
+                    winner[lane]=winner[other];
+                }
+            }
             GUI_SYNC();
         }
         m=partial[0];
@@ -52,7 +69,10 @@ void main() {
             if(lane<step) partial[lane]+=partial[lane+step];
             GUI_SYNC();
         }
-        for(int j=lane;j<a;j+=256) { GUI_WRITE(start+j,GUI_EXP(X(start+j)-m)/partial[0]); }
+        if(lane==0) {
+            GUI_WRITE((i/256)*2,float(winner[0]));
+            GUI_WRITE((i/256)*2+1,1.0f/partial[0]);
+        }
         return;
     }
     if(i>=n) return;

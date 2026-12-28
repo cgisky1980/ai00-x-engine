@@ -1482,8 +1482,8 @@ fn drm_free(dev: &std::path::Path) -> Option<usize> {
 #[allow(unused_variables)]
 impl Backend for Vk {
     fn name(&self) -> &'static str { "vulkan" }
-    unsafe fn gui_op(&self, arena: u64, weights: u64, params: u64, n: usize) -> anyhow::Result<()> {
-        self.run("gui_ops", &[], [n.div_ceil(256), 1, 1], &[&arena, &weights, &params])
+    unsafe fn gui_op(&self, arena: u64, weights: u64, params: u64, n: usize, fp16: bool) -> anyhow::Result<()> {
+        self.run("gui_ops", &[0, fp16 as u32], [n.div_ceil(256), 1, 1], &[&arena, &weights, &params])
     }
     // The int8 GEMM runs only with int8 cooperative matrices or dot products (`gemm_raw`); tests pick the reference by it.
     fn mmq(&self, ty: GgmlType) -> bool { (self.0.coop_i8 != 0 || self.0.dp4) && crate::cuda::Gpu::mmq(ty) }

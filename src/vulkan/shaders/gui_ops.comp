@@ -1,5 +1,6 @@
 #version 460
 layout(local_size_x=256) in;
 #include "common.glsl"
-layout(push_constant) uniform Gui { F32 arena; F32 weights; U32 params; } pc;
+layout(constant_id=1) const bool GUI_FP16=false;
+layout(push_constant) uniform Gui { F32 arena; U32 weights; U32 params; } pc;
 #include "../../gui_ops.h"

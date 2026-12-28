@@ -1829,7 +1829,7 @@ impl Backend for Gpu {
         self.serial_audio = std::env::var_os("STRATA_TTS_PARALLEL_BATCH").is_none();
     }
     fn name(&self) -> &'static str { "cuda" }
-    unsafe fn gui_op(&self, arena: u64, weights: u64, params: u64, n: usize) -> anyhow::Result<()> {
+    unsafe fn gui_op(&self, arena: u64, weights: u64, params: u64, n: usize, _fp16: bool) -> anyhow::Result<()> {
         launch!(self, "gui_ops", Self::grid(n), arena, weights, params);
         Ok(())
     }

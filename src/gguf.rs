@@ -718,11 +718,22 @@ fn push_gguf_kv(buf: &mut Vec<u8>, n: &mut u64, k: &str, ty: u32, payload: &[u8]
     *n += 1;
 }
 
-/// GUI package v2. Each entry is a byte-exact GGML I8 tensor, not a requantized matrix.
+fn gui_half(data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(!data.is_empty() && data.len() % 4 == 0, "invalid GUI FP32 buffer");
+    let mut out = Vec::with_capacity(data.len() / 2);
+    for bytes in data.chunks_exact(4) {
+        let v = half::f16::from_f32(f32::from_le_bytes(bytes.try_into().unwrap()));
+        anyhow::ensure!(v.is_finite(), "GUI weight outside FP16 range");
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// GUI v3 stores GGML F16 weights and byte-exact I8 graph and label data.
 pub fn pack_gui(dir: &Path, output: &Path) -> anyhow::Result<()> {
     let mut kv = Vec::new();
     let mut n = 0;
-    for (key, value) in [("general.architecture", "ai00_gui"), ("ai00_gui.format", "engine-v2")] {
+    for (key, value) in [("general.architecture", "ai00_gui"), ("ai00_gui.format", "engine-v3-f16")] {
         let mut payload = Vec::new();
         push_gguf_str(&mut payload, value);
         push_gguf_kv(&mut kv, &mut n, key, GGUF_TYPE_STRING, &payload);
@@ -734,7 +745,11 @@ pub fn pack_gui(dir: &Path, output: &Path) -> anyhow::Result<()> {
             let key = format!("{name}.{ext}");
             let data = std::fs::read(dir.join(&key)).with_context(|| format!("read {key}"))?;
             anyhow::ensure!(!data.is_empty(), "empty {key}");
-            entries.push((key, vec![data.len() as u64], 24, std::borrow::Cow::Owned(data)));
+            if ext == "bin" {
+                entries.push((key, vec![(data.len() / 4) as u64], 1, std::borrow::Cow::Owned(gui_half(&data)?)));
+            } else {
+                entries.push((key, vec![data.len() as u64], 24, std::borrow::Cow::Owned(data)));
+            }
         }
     }
     write_gguf_file(output, &kv, n, &entries)
@@ -1230,6 +1245,17 @@ fn read_anon(f: &std::fs::File, len: usize, path: &Path) -> anyhow::Result<memma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui_half_preserves_order_and_rejects_invalid_values() {
+        let values = [1f32, -2., 0.5];
+        let data: Vec<_> = values.into_iter().flat_map(f32::to_le_bytes).collect();
+        assert_eq!(gui_half(&data).unwrap(), [0, 60, 0, 192, 0, 56]);
+        assert!(gui_half(&data[..11]).is_err());
+        for x in [f32::NAN, f32::INFINITY, 70000.] {
+            assert!(gui_half(&x.to_le_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn minicpm5_rejects_incompatible_gate_router_and_bias_at_load() {
