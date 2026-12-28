@@ -96,6 +96,7 @@ const SPV: &[(&str, &[u8])] = &[
     ("situ", include_bytes!("spv/situ.spv")),
     ("situ_q", include_bytes!("spv/situ_q.spv")),
     ("softcap", include_bytes!("spv/softcap.spv")),
+    ("spark_mix", include_bytes!("spv/spark_mix.spv")),
     ("swiglu", include_bytes!("spv/swiglu.spv")),
     ("swiglu_clamp", include_bytes!("spv/swiglu_clamp.spv")),
     ("relu_sqr", include_bytes!("spv/relu_sqr.spv")),
@@ -1899,6 +1900,10 @@ impl Backend for Vk {
         self.run("rope_neox", &[], [heads / per, 1, 1], &[&x, &pos, &Ts(ts, self.0.fp64), &(stride as u32), &(per as u32), &(n_rot as u32), &0u32, &((n_rot / 2) as u32), &t, &y, &z, &period, &mask])
     }
     fn add(&self, x: u64, y: u64, n: usize) -> anyhow::Result<()> { self.run("add", &[], [n.div_ceil(256), 1, 1], &[&x, &y, &(n as u32)]) }
+    fn spark_mix(&self, x: u64, other: u64, n: usize, head_width: usize) -> anyhow::Result<()> {
+        self.run("spark_mix", &[], [n.div_ceil(256), 1, 1], &[&x, &other, &(n as u32), &(head_width as u32)])
+    }
+
     fn swiglu(&self, g: u64, u: u64, n: usize) -> anyhow::Result<()> { self.run("swiglu", &[], [n.div_ceil(256), 1, 1], &[&g, &u, &(n as u32)]) }
     fn relu_sqr(&self, x: u64, n: usize, lim: f32) -> anyhow::Result<()> { self.run("relu_sqr", &[], [n.div_ceil(256), 1, 1], &[&x, &(n as u32), &lim]) }
     fn nemo_read(&self, x: u64, w: u64, norm: u64, o: u64, n: usize, eps: f32) -> anyhow::Result<()> {

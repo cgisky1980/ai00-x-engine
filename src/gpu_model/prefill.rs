@@ -181,7 +181,8 @@ fn plan_with(m: &Model, chunk: usize, ple_rows: usize) -> Plan {
     let mix_end = at;
     at = base;
     let mut take = |n: usize| { let o = at; at += n * chunk; o };
-    let (rl, wts, ge) = (take(c.n_expert), take(k), take((k * c.n_ff_exp).max(c.n_ff)));
+    let dense_width = if c.spark() { 2 * c.n_ff } else { c.n_ff };
+    let (rl, wts, ge) = (take(c.n_expert), take(k), take((k * c.n_ff_exp).max(dense_width)));
     let (ye, shg, shy, sg) = (take(k * ne), take(c.n_ff_shexp), take(ne), take(1));
     let hr = take(if c.hadamard.is_some() { ne } else { 0 });  // Gyro files: the rotated h
     let mut total = at.max(mix_end);
@@ -1137,21 +1138,23 @@ impl GpuModel<'_> {
                     g.gemm_dense(out, t, rot(at(l.d), c.ssm_d_inner, perm, t)?, c.ssm_d_inner, mx, ne, mact | bf)?;
                     pp.mark(&**g, pf_prof::DELTA)?;
                 }
-                Mixer::Attn { q, k, v, gate: Some(gate), o, kc, vc, .. } if c.arch == "minicpm5_moe" => {
-                    anyhow::ensure!(rows.is_none(), "MiniCPM5 prefill currently supports one sequence");
+                Mixer::Attn { q, k, v, gate: Some(gate), o, kc, vc, .. } if c.spark() || c.arch == "minicpm5_moe" => {
+                    anyhow::ensure!(rows.is_none(), "Gated attention prefill supports one sequence");
                     let (kk, vv) = (at(l.c), at(l.c + 2 * n * kv));
                     g.gemm_dense(q, t, hm, ne, at(l.b), nh * hd, 0)?;
                     g.gemm_dense(k, t, hm, ne, kk, kv, SAME_X)?;
                     g.gemm_dense(v, t, hm, ne, vv, kv, SAME_X)?;
-                    g.gemm_dense(gate, t, hm, ne, at(l.a), nh * hd, SAME_X)?;
+                    g.gemm_dense(gate, t, hm, ne, at(l.a), gate.rows, SAME_X)?;
                     if c.rope_layer.get(il).copied().unwrap_or(true) {
-                        self.rope_chunk(at(l.b), hd, t, nh, rope)?;
-                        self.rope_chunk(kk, hd, t, nkv, rope)?;
+                        let (nr, base) = c.layer_rope(il);
+                        g.rope_neox(at(l.b), hd, t * nh, nh, nr, rope, base)?;
+                        g.rope_neox(kk, hd, t * nkv, nkv, nr, rope, base)?;
                     }
                     g.kv_store(kk, vv, kc[self.cur].addr(), vc[self.cur].addr(), kv, t, step, hd)?;
                     g.attn_prefill_m_at(at(l.b), kc[self.cur].addr(), vc[self.cur].addr(), 0, at(l.d), step, t, nh, nkv, hd,
-                        1.0 / (hd as f32).sqrt(), 0, 0, 0, 0, self.pos)?;
-                    g.sigmoid_mul(at(l.d), at(l.a), t * nh * hd)?;
+                        1.0 / (hd as f32).sqrt(), 0, 0, 0, if c.swa[il] { c.n_swa } else { 0 }, self.pos)?;
+                    if c.spark() { g.spark_mix(at(l.d), at(l.a), t * nh * hd, hd)?; }
+                    else { g.sigmoid_mul(at(l.d), at(l.a), t * nh * hd)?; }
                     g.gemm_dense(o, t, at(l.d), nh * hd, mx, ne, mact)?;
                 }
                 Mixer::Attn { q, k, v, qn, kn, o, sink, .. } if let Some((_, splits)) = rows => {
@@ -1281,7 +1284,13 @@ impl GpuModel<'_> {
             match &ly.ffn {
                 Ffn::Dense { gate, up, down } => {
                     g.gemm_dense(gate, t, hm, ne, at(l.ge), c.n_ff, bf)?;
-                    g.gemm_dense(up, t, hm, ne, at(l.ge), c.n_ff, 1 | SAME_X | bf)?;
+                    if c.spark() {
+                        let ue = at(l.ge + n * c.n_ff);
+                        g.gemm_dense(up, t, hm, ne, ue, c.n_ff, SAME_X | bf)?;
+                        g.spark_mix(at(l.ge), ue, t * c.n_ff, 0)?;
+                    } else {
+                        g.gemm_dense(up, t, hm, ne, at(l.ge), c.n_ff, 1 | SAME_X | bf)?;
+                    }
                     probe(&mut tr, "gate_up", &pf.slab, at(l.ge), c.n_ff, t)?;
                     if let Some((s, r)) = dense { g.hadamard(at(l.ge), 0, s[1].addr(), 0, at(l.ge), c.n_ff, r.block, t)?; }
                     if let Some((mk, _, mhc_f)) = &ly.mhc {

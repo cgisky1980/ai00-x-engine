@@ -1235,6 +1235,10 @@ impl<'a> GpuModel<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn load_part_snap(m: &'a Model<'a>, gpu: Box<dyn Backend>, ctx: usize, chunk: usize, vram_margin: usize, k: usize, range: std::ops::Range<usize>, ns: usize, auto: Option<(usize, usize)>, snap: bool) -> anyhow::Result<GpuModel<'a>> {
         ensure!((1..=255).contains(&ns), "--parallel {ns}: 1 to 255 slots");
+        if m.cfg.spark() {
+            ensure!(matches!(gpu.name(), "cuda" | "vulkan") && ns == 1 && k == 0,
+                "Spark GPU requires CUDA or Vulkan, one slot and no speculation");
+        }
         if m.cfg.arch == "minicpm5_moe" {
             ensure!(gpu.name() == "cuda", "MiniCPM5 GPU execution currently requires CUDA");
             ensure!(k == 0 || m.cfg.dflash.is_some(), "MiniCPM5 speculation currently supports only the DFlash draft model; MTP (--mtp without --draft-model) is not implemented");
@@ -1376,9 +1380,9 @@ impl<'a> GpuModel<'a> {
                     && !std::env::var_os("STRATA_KV_WINDOW").is_some_and(|v| v != "0");
                 Mixer::Attn {
                     q: lt(il, "attn_q.weight")?, k: lt(il, "attn_k.weight")?, v: lt(il, "attn_v.weight")?,
-                    qn: if c.arch == "minicpm5_moe" { None } else { Some(lt(il, "attn_q_norm.weight")?) },
-                    kn: if c.arch == "minicpm5_moe" { None } else { Some(lt(il, "attn_k_norm.weight")?) },
-                    gate: if c.arch == "minicpm5_moe" { Some(lt(il, "attn_gate.weight")?) } else { None },
+                    qn: if c.spark() || c.arch == "minicpm5_moe" { None } else { Some(lt(il, "attn_q_norm.weight")?) },
+                    kn: if c.spark() || c.arch == "minicpm5_moe" { None } else { Some(lt(il, "attn_k_norm.weight")?) },
+                    gate: if c.spark() || c.arch == "minicpm5_moe" { Some(lt(il, "attn_gate.weight")?) } else { None },
                     o: lt(il, "attn_output.weight")?,
                     sink: if c.attn_sinks { Some(lt(il, "attn_sinks.weight")?) } else { None },
                     kc: (0..ns).map(|_| if head { gpu.alloc(gpu.kv_words(kv0 * kv, c.head_dim) * 2) } else { kv_alloc(gpu.as_ref(), il, gpu.kv_words(kv0 * kv, c.head_dim) * 2, cpu_reads) }).collect::<anyhow::Result<_>>()?,
@@ -2421,7 +2425,7 @@ impl<'a> GpuModel<'a> {
     pub fn is_moe(&self) -> bool { self.m.cfg.is_moe() }
 
     /// MiniCPM5's attention path currently steps each slot separately instead of batching rows.
-    pub fn serial_decode_only(&self) -> bool { self.m.cfg.arch == "minicpm5_moe" }
+    pub fn serial_decode_only(&self) -> bool { self.m.cfg.spark() || self.m.cfg.arch == "minicpm5_moe" }
 
 
 
@@ -5619,22 +5623,24 @@ impl<'a> GpuModel<'a> {
                         if oq != 0 { g.gemvq(out, p("o"), c.ssm_d_inner, oq, p("mix"), ne, nt)?; } else { mv(out, "o", c.ssm_d_inner, "mix", ne)?; }
                     }
                 }
-                Mixer::Attn { q, k, v, gate: Some(gate), o, kc, vc, .. } if c.arch == "minicpm5_moe" => {
+                Mixer::Attn { q, k, v, gate: Some(gate), o, kc, vc, .. } if c.spark() || c.arch == "minicpm5_moe" => {
                     ensure!(self.rows.is_empty() && self.rope_offset == 0 && !self.mrope && kw == 0,
-                        "MiniCPM5 decode supports single-slot rows only (no --parallel slots, M-RoPE or windowed KV)");
+                        "Gated attention requires single-slot rows without M-RoPE or windowed KV");
                     g.batch(&mut || {
                         mv2(q, k, "qg", "kraw")?;
                         mv(v, "h", ne, "v", kv)?;
-                        mv(gate, "h", ne, "q", nh * hd)
+                        mv(gate, "h", ne, "q", gate.rows)
                     })?;
                     if use_rope {
-                        g.rope_neox(p("qg"), hd, nt * nh, nh, c.n_rot, rope, c.rope_base)?;
-                        g.rope_neox(p("kraw"), hd, nt * nkv, nkv, c.n_rot, rope, c.rope_base)?;
+                        let (nr, base) = c.layer_rope(il);
+                        g.rope_neox(p("qg"), hd, nt * nh, nh, nr, rope, base)?;
+                        g.rope_neox(p("kraw"), hd, nt * nkv, nkv, nr, rope, base)?;
                     }
                     g.kv_store(p("kraw"), p("v"), kc[self.cur].addr(), vc[self.cur].addr(), kv, nt, step, hd)?;
                     g.attn_decode_q(p("qg"), kc[self.cur].addr(), vc[self.cur].addr(), 0, p("att"), p("attp"), step,
-                        nh, nkv, hd, 1.0 / (hd as f32).sqrt(), gq, nt, 0, 0, 0, 0, 0)?;
-                    g.sigmoid_mul(p("att"), p("q"), nt * nh * hd)?;
+                        nh, nkv, hd, 1.0 / (hd as f32).sqrt(), gq, nt, 0, 0, 0, 0, win)?;
+                    if c.spark() { g.spark_mix(p("att"), p("q"), nt * nh * hd, hd)?; }
+                    else { g.sigmoid_mul(p("att"), p("q"), nt * nh * hd)?; }
                     mv(o, "att", nh * hd, "mix", ne)?;
                 }
                 Mixer::Attn { q, k, v, qn, kn, o, kc, vc, qsa, .. } => {
@@ -5791,7 +5797,11 @@ impl<'a> GpuModel<'a> {
             match &l.ffn {
                 Ffn::Dense { gate, up, down } => {
                     debug_assert!(!resume);
-                    if vg && ne % 64 == 0 && down.cols % 64 == 0 {
+                    if c.spark() {
+                        g.batch(&mut || mv2(gate, up, "ge", "ue"))?;
+                        g.spark_mix(p("ge"), p("ue"), nt * down.cols, 0)?;
+                        self.mv(down, p("ge"), down.cols, p("ye"), ne, nt)?;
+                    } else if vg && ne % 64 == 0 && down.cols % 64 == 0 {
                         g.gemm_dense(gate, nt, p("h"), ne, p("ge"), down.cols, 0)?;
                         g.gemm_dense(up, nt, p("h"), ne, p("ge"), down.cols, 1 | crate::backend::SAME_X)?;
                         g.gemm_dense(down, nt, p("ge"), down.cols, p("ye"), ne, 0)?;

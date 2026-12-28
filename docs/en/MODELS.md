@@ -8,6 +8,7 @@ The engine loads GGUF models natively by architecture (`general.architecture`):
 
 | Category | Family | Notes |
 |---|---|---|
+| **Spark** | Spark-X2.6 1.7B / 4B (`spark2_5`) | CPU, CUDA and Vulkan. GPU uses a single slot without speculative decoding. Supports fused QKV weights, per-head gates, alternating sliding windows and the Spark tool template. Vulkan generation tested on an RTX 2080 Ti with 1.7B Q5_K_M, 4B Q8_0 and AgentFast IQ3_M. |
 | **RWKV-7** | `rwkv7` (full G1 lineup 0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B, 3B G1M, ...) | CPU/GPU forward, batched decode (Q8_0 / Q4_K / Q5_K / Q6_K on int8 Tensor Core IMMA), hidden/emotion features (`features` / `hidden`), `bench-rwkv` benchmarks |
 | **MoE experts** | **Qwen4 35B-A3B**, **DeepSeek-V4.1-Flash-1214**, **GLM-5.3-Flash**, **Gemma 4 26B-A4B IT**, **MiniCPM5 15B-A2.5B**, **Mistral 5 Nano (NemoChonk 95B-A7B)** | Expert cache, CPU/GPU hybrid expert placement, fixed expert budget, multi-GPU expert cache split; NemoChonk uses three residual streams + GDP linear attention + a 512-expert latent MoE |
 | **Qwen3.8 series** | Qwen3.8-Flash-Next, Qwen3.8-27B | Newer models from Qwen3.8-Flash-Next onward; hybrid / dense |

@@ -1,0 +1,15 @@
+#version 460
+layout(local_size_x = 256) in;
+#include "common.glsl"
+layout(push_constant) uniform P { F32 x; F32 other; uint n; uint width; } p;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.n) return;
+    float v = p.x.v[i];
+    if (p.width > 0) {
+        p.x.v[i] = v * sigmoid(p.other.v[i / p.width]);
+    } else {
+        p.x.v[i] = 0.5 * v * (1.0 + tanh(0.79788456 * v * (1.0 + 0.044715 * v * v))) * p.other.v[i];
+    }
+}

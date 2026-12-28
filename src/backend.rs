@@ -1217,6 +1217,11 @@ pub trait Backend: Send {
     fn minicpm5_moe_route(&self, _p: u64, _bias: u64, _n: usize, _k: usize, _extra_scale: f32, _table: u64, _ids: u64, _wts: u64, _slots: u64, _wh: u64, _h: u64, _mb: u64, _nh: usize, _h_off: usize, _step: u64, _t: usize, _pid: u64, _hid: u64, _hmin: i32) -> anyhow::Result<()> {
         anyhow::bail!("{}: MiniCPM5 routing is not implemented", self.name())
     }
+    /// Spark per-head sigmoid gating, or GeGLU when head_width is zero.
+    fn spark_mix(&self, _x: u64, _other: u64, _n: usize, _head_width: usize) -> anyhow::Result<()> {
+        anyhow::bail!("Spark GPU requires CUDA or Vulkan")
+    }
+
     /// Multiply an attention output by the sigmoid of a separate, equally sized gate.
     fn sigmoid_mul(&self, _x: u64, _gate: u64, _n: usize) -> anyhow::Result<()> {
         anyhow::bail!("{}: MiniCPM5 attention gate is not implemented", self.name())

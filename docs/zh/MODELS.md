@@ -8,6 +8,7 @@
 
 | 类别 | 模型族 | 说明 |
 |---|---|---|
+| **Spark** | Spark-X2.6 1.7B / 4B（`spark2_5`） | CPU、CUDA、Vulkan。GPU 目前使用单槽，关闭推测解码。支持合并 QKV、逐头门控、混合滑窗及 Spark 工具模板。已在 RTX 2080 Ti 验证 Q5_K_M 1.7B、Q8_0 4B、AgentFast IQ3_M 的 Vulkan 生成。 |
 | **RWKV-7** | `rwkv7`（G1 全系列 0.1B / 0.4B / 1.5B / 2.9B / 7.2B / 13.3B、3B G1M 等） | CPU/GPU 前向、批量解码（Q8_0 / Q4_K / Q5_K / Q6_K 走 int8 Tensor Core IMMA）、隐藏/情绪特征（`features` / `hidden`）、`bench-rwkv` 基准 |
 | **MoE 专家模型** | **Qwen4 35B-A3B**、**DeepSeek-V4.1-Flash-1214**、**GLM-5.3-Flash**、**Gemma 4 26B-A4B IT**、**MiniCPM5 15B-A2.5B**、**Mistral 5 Nano（NemoChonk 95B-A7B）** | 专家缓存、CPU/GPU 混合专家放置、固定专家预算、多卡专家缓存切分；NemoChonk 采用三残差流 + GDP 线性注意力 + 512 专家潜空间 MoE |
 | **Qwen3.8 系列** | Qwen3.8-Flash-Next、Qwen3.8-27B | Qwen3.8-Flash-Next 之后的新款；混合/稠密架构 |

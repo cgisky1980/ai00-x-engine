@@ -32,6 +32,9 @@ impl Json {
         s
     }
     fn write_json(&self, s: &mut String, number: fn(&serde_json::Number) -> String) {
+        self.write_with_separators(s, number, ", ", ": ");
+    }
+    fn write_with_separators(&self, s: &mut String, number: fn(&serde_json::Number) -> String, comma: &str, colon: &str) {
         let key = |k: &str| serde_json::to_string(k).unwrap();
         match self {
             Json::Null => s.push_str("null"),
@@ -41,18 +44,18 @@ impl Json {
             Json::Arr(a) => {
                 s.push('[');
                 for (i, v) in a.iter().enumerate() {
-                    if i > 0 { s.push_str(", "); }
-                    v.write_json(s, number);
+                    if i > 0 { s.push_str(comma); }
+                    v.write_with_separators(s, number, comma, colon);
                 }
                 s.push(']');
             }
             Json::Obj(o) => {
                 s.push('{');
                 for (i, (k, v)) in o.iter().enumerate() {
-                    if i > 0 { s.push_str(", "); }
+                    if i > 0 { s.push_str(comma); }
                     s.push_str(&key(k));
-                    s.push_str(": ");
-                    v.write_json(s, number);
+                    s.push_str(colon);
+                    v.write_with_separators(s, number, comma, colon);
                 }
                 s.push('}');
             }
@@ -251,6 +254,7 @@ pub fn tool_def(t: &Json) -> anyhow::Result<Json> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Template {
+    Spark,
     /// Qwen3.6: `<function=name><parameter=key>` calls, contents trimmed, an empty think block when thinking is off.
     Xml,
     /// Qwen3 2507 and Qwen3-Next: `{"name": .., "arguments": ..}` calls. `reasoning` (2507) puts the turns after the
@@ -719,6 +723,7 @@ impl Template {
             // stable protocol markers rather than one source-template expression.
             Some(s) if s.contains("Reasoning effort is set to") && s.contains("<think>") && s.contains("content") => Template::Qwen4 { effort: None },
             Some(s) if s.contains("<tool_sep>") && s.contains("Tool usage guidelines:") && s.contains("<function name=") => Template::MiniCpm5,
+            Some(s) if s.contains("<|Bot|>") && s.contains("<|User|>") => Template::Spark,
             Some(s) if s.contains("｜DSML｜") => Template::Ds,
             Some(s) if s.contains("<|observation|>") && s.contains("<|begin_of_text|>") => Template::Flint,
             Some(s) if !s.contains("<function=") && s.contains(TAG) => Template::Json { reasoning: s.contains("reasoning_content"), hybrid: s.contains("enable_thinking") },
@@ -740,6 +745,7 @@ impl Template {
             if i + 1 == msgs.len() || msgs[i + 1].role != "tool" { *s += "<|im_end|>\n"; }
         };
         match *self {
+            Template::Spark => s += &spark::render(msgs, tools, think, generate),
             Template::MiniCpm5 => s += &render_minicpm5(msgs, tools, think, generate),
             Template::Flint => s += &render_flint(msgs, tools, generate),
             Template::Ds => s += &render_ds(msgs, tools, think, preserve, generate),
@@ -856,7 +862,7 @@ impl Template {
     pub fn render_open(&self, msgs: &[Msg], tools: &[Json], think: bool, preserve: bool) -> Option<String> {
         msgs.last().filter(|m| m.role == "assistant" && m.calls.is_empty())?;
         let s = self.render(msgs, tools, think, preserve, false);
-        let end = match self { Template::Ds => "<｜end▁of▁sentence｜>", Template::Flint => "", _ => "<|im_end|>\n" };
+        let end = match self { Template::Spark | Template::Ds => "<｜end▁of▁sentence｜>", Template::Flint => "", _ => "<|im_end|>\n" };
         Some(s.strip_suffix(end).unwrap_or(&s).to_string())
     }
 
@@ -901,7 +907,7 @@ impl Template {
     pub fn parse_calls(&self, text: &str, tools: &[Json]) -> Option<(String, Vec<(String, String)>)> {
         if let Template::MiniCpm5 = self { return minicpm5_calls(text, tools, false); }
         if let Template::Ds = self { return ds_calls(text); }
-        if let Template::Flint = self { return flint_calls(text); }
+        if matches!(self, Template::Flint | Template::Spark) { return flint_calls(text); }
         if matches!(self, Template::Json { .. }) { return parse_json_calls(text, false); }
         let start = text.find(TAG)?;
         let mut rest = &text[start..];
@@ -919,7 +925,7 @@ impl Template {
     /// calls: those up to the last `</tool_call>`, the rest dropped. `None` when no call finished.
     pub fn finished_calls(&self, text: &str, tools: &[Json]) -> Option<(String, Vec<(String, String)>)> {
         if let Template::MiniCpm5 = self { return minicpm5_calls(text, tools, true); }
-        if matches!(self, Template::Ds | Template::Flint) { return None; }
+        if matches!(self, Template::Ds | Template::Flint | Template::Spark) { return None; }
         if matches!(self, Template::Json { .. }) { return parse_json_calls(text, true); }
         let end = text.rfind("</tool_call>")? + "</tool_call>".len();
         self.parse_calls(&text[..end], tools)
@@ -932,7 +938,7 @@ impl Template {
     pub fn partial_calls(&self, text: &str, tools: &[Json]) -> Vec<(String, String)> {
         if let Template::MiniCpm5 = self { return self.finished_calls(text, tools).map_or_else(Vec::new, |(_, calls)| calls); }
         let mut out = Vec::new();
-        if matches!(self, Template::Ds | Template::Flint) { return out; }
+        if matches!(self, Template::Ds | Template::Flint | Template::Spark) { return out; }
         if matches!(self, Template::Json { .. }) { return parse_json_calls(text, true).map_or(out, |(_, c)| c); }
         let Some(start) = text.find(TAG) else { return out };
         let mut rest = &text[start..];
@@ -1660,6 +1666,8 @@ mod ds_tests {
         assert!(Template::Ds.parse_calls("<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">", &[]).is_none());
     }
 }
+
+mod spark;
 
 #[cfg(test)]
 mod minicpm5_tests {

@@ -238,9 +238,9 @@ impl<'a> Model<'a> {
                     let cells = cells.unwrap_or_else(|| self.cells(il, pos + t));
                     self.attn_mix(il, &qg[t], &kraw[t], &vv[t], k, v, &cells, pos + t, rope[t])
                 }).collect();
-                if self.cfg.arch == "minicpm5_moe" {
+                if self.cfg.arch == "minicpm5_moe" || self.cfg.spark() {
                     for (y, gate) in out.iter_mut().zip(self.mm(&self.t(il, "attn_gate.weight"), &hr, &qr)) {
-                        for (v, g) in y.iter_mut().zip(gate) { *v *= ops::sigmoid(g); }
+                        self.apply_attention_gate(y, gate);
                     }
                 }
                 self.mm(&self.t(il, "attn_output.weight"), &rot(&out), &OnceCell::new())
@@ -262,7 +262,8 @@ impl<'a> Model<'a> {
         let q = OnceCell::new();
         let mut a = self.mm(gate, hin, &q);
         for (at, ut) in a.iter_mut().zip(self.mm(up, hin, &q)) {
-            for (x, u) in at.iter_mut().zip(ut) { *x = ops::silu(*x) * u; }
+            let act = if self.cfg.spark() { ops::gelu } else { ops::silu };
+            for (x, u) in at.iter_mut().zip(ut) { *x = act(*x) * u; }
         }
         let mut y = match rot {
             Some(r) => self.mm(down, &a.iter().map(|x| r.rotated(x)).collect::<Vec<_>>(), &OnceCell::new()),
@@ -1424,10 +1425,18 @@ impl<'a> Model<'a> {
         let kraw = self.mv_cached(&self.t(il, "attn_k.weight"), h, &q);
         let v = self.mv_cached(&self.t(il, "attn_v.weight"), h, &q);
         let mut out = self.attn_mix(il, &qg, &kraw, &v, kc, vc, &cells, pos, rope_pos);
-        if self.cfg.arch == "minicpm5_moe" {
-            for (v, g) in out.iter_mut().zip(self.mv_cached(&self.t(il, "attn_gate.weight"), h, &q)) { *v *= ops::sigmoid(g); }
+        if self.cfg.arch == "minicpm5_moe" || self.cfg.spark() {
+            self.apply_attention_gate(&mut out, self.mv_cached(&self.t(il, "attn_gate.weight"), h, &q));
         }
         self.mv(&self.t(il, "attn_output.weight"), &self.dense_rot(il, &out))
+    }
+
+    fn apply_attention_gate(&self, out: &mut [f32], gate: Vec<f32>) {
+        let width = if self.cfg.spark() { self.cfg.head_dim } else { 1 };
+        for (head, g) in out.chunks_exact_mut(width).zip(gate) {
+            let scale = ops::sigmoid(g);
+            for v in head { *v *= scale; }
+        }
     }
 
     /// The cache cells row `pos` attends to without QSA: all up to it, or the window of a sliding-window layer.
@@ -1444,20 +1453,26 @@ impl<'a> Model<'a> {
         let sinks = if c.attn_sinks { self.f(il, "attn_sinks.weight") } else { Default::default() };
         let (hd, nh, nkv) = (c.head_dim, c.n_head, c.n_head_kv);
         let qs = if c.q_gate { 2 * hd } else { hd };  // per-head row of attn_q: query, then the gate if any
-        let norms = if c.arch == "minicpm5_moe" { None } else { Some((self.f(il, "attn_q_norm.weight"), self.f(il, "attn_k_norm.weight"))) };
+        let norms = if c.arch == "minicpm5_moe" || c.spark() { None } else { Some((self.f(il, "attn_q_norm.weight"), self.f(il, "attn_k_norm.weight"))) };
+        let rotate = |x: &mut [f32]| {
+            if c.spark() {
+                let (nr, base) = c.layer_rope(il);
+                ops::rope_neox(x, nr, pos, base);
+            } else { self.rope(x, pos, rope_pos); }
+        };
         let mut q = vec![0f32; nh * hd];
         for i in 0..nh {
             let qh = &mut q[i * hd..(i + 1) * hd];
             if let Some((qn, _)) = &norms { ops::rms_norm(&qg[i * qs..i * qs + hd], qn, c.eps, qh); }
             else { qh.copy_from_slice(&qg[i * qs..i * qs + hd]); }
-            if use_rope { self.rope(qh, pos, rope_pos); }
+            if use_rope { rotate(qh); }
         }
         let mut k = vec![0f32; nkv * hd];
         for i in 0..nkv {
             let kh = &mut k[i * hd..(i + 1) * hd];
             if let Some((_, kn)) = &norms { ops::rms_norm(&kraw[i * hd..(i + 1) * hd], kn, c.eps, kh); }
             else { kh.copy_from_slice(&kraw[i * hd..(i + 1) * hd]); }
-            if use_rope { self.rope(kh, pos, rope_pos); }
+            if use_rope { rotate(kh); }
         }
         kc.extend_from_slice(&k);
         vc.extend_from_slice(v);
@@ -1493,7 +1508,8 @@ impl<'a> Model<'a> {
         let h = hr.as_deref().unwrap_or(h);
         let activation = OnceCell::new();
         let mut a = self.mv_cached(gate, h, &activation);
-        for (x, u) in a.iter_mut().zip(self.mv_cached(up, h, &activation)) { *x = ops::silu(*x) * u; }
+        let act = if self.cfg.spark() { ops::gelu } else { ops::silu };
+        for (x, u) in a.iter_mut().zip(self.mv_cached(up, h, &activation)) { *x = act(*x) * u; }
         let mut y = match rot { Some(r) => self.mv(down, &r.rotated(&a)), None => self.mv(down, &a) };
         if !self.loras.is_empty() && down_name == "ffn_down_exps.weight" {
             self.lora_delta(&format!("blk.{il}.{down_name}"), &a, &mut y, expert);

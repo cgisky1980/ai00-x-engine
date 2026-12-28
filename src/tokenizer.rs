@@ -132,6 +132,11 @@ fn known_merges(vocab: &HashMap<String, u32>, merges: Vec<(String, String)>) -> 
 /// Pre-tokenizer split regexes supported for `tokenizer.ggml.model = "gpt2"`.
 fn pre_regexes(pre: &str) -> Option<&'static [&'static str]> {
     Some(match pre {
+        "spark2_5" => &[
+            r"\p{N}{1,3}", r"[一-龥぀-ゟ゠-ヿ]+",
+            r##"[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+|[\r\n]|\s+(?!\S)|\s+"##,
+            r"\p{N}",
+        ],
         "qwen35" | "qwen4" => &[QWEN35_RE],
         "qwen2" => &[QWEN2_RE],
         "joyai-llm" | "hy_v4" => &JOYAI_RE,

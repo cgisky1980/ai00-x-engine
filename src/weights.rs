@@ -179,6 +179,20 @@ impl<'a> Weights<'a> {
         for il in 0..c.n_layer {
             let p = c.phys_layer.get(il).copied().unwrap_or(il);
             if p != il { continue; }
+            if c.arch == "spark2_5" {
+                let gate = w.layer(il, "attn_gate.weight")?;
+                anyhow::ensure!(gate.cols == c.n_embd && gate.rows == c.n_head, "invalid Spark head gate at layer {il}");
+                let qkv = w.layer(il, "attn_qkv.weight")?;
+                let (q, kv) = (c.head_dim * c.n_head, c.head_dim * c.n_head_kv);
+                anyhow::ensure!(qkv.cols == c.n_embd && qkv.rows == q + 2 * kv, "invalid Spark QKV at layer {il}");
+                let rb = qkv.row_bytes();
+                for (part, start, rows) in [("q", 0, q), ("k", q, kv), ("v", q + kv, kv)] {
+                    w.built.insert(format!("blk.{il}.attn_{part}.weight"), Tensor {
+                        rows, data: &qkv.data[start * rb..(start + rows) * rb], ..qkv
+                    });
+                }
+                continue;
+            }
             let leak = |v: Vec<u8>| -> &'a [u8] { Box::leak(v.into_boxed_slice()) };
             if let Ok(qkvg) = w.layer(il, "attn_qkv_gate.weight") {
                 let channels = c.ssm_d_inner + 2 * c.ssm_n_group * c.ssm_d_state;

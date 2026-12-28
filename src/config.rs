@@ -82,7 +82,7 @@ fn arch(name: &str) -> Option<Arch> {
         "qwen3next" => Arch { hybrid: true, q_gate: true, k_interleave: true, aliases: &[] },
         // Recursive Flint: Qwen-style attention with sliding windows, per-head QK norms and attention sinks.
         "flint" => Arch { hybrid: false, q_gate: false, k_interleave: false, aliases: FFN_NORM },
-        "qwen3" | "qwen3moe" | "minicpm5_moe" | "qwen3vl" => Arch { hybrid: false, q_gate: false, k_interleave: false, aliases: FFN_NORM },
+        "qwen3" | "qwen3moe" | "minicpm5_moe" | "qwen3vl" | "spark2_5" => Arch { hybrid: false, q_gate: false, k_interleave: false, aliases: FFN_NORM },
         _ => return None,
     })
 }
@@ -377,11 +377,16 @@ pub fn is_supported_arch(name: &str) -> bool {
 }
 
 impl ModelConfig {
+    pub fn spark(&self) -> bool { self.arch == "spark2_5" }
+
+    pub fn layer_rope(&self, il: usize) -> (usize, f32) {
+        if self.spark() && self.swa[il] { (self.head_dim, 10000.0) } else { (self.n_rot, self.rope_base) }
+    }
     pub fn from_gguf(g: &Gguf) -> anyhow::Result<ModelConfig> {
         let arch = g.get("general.architecture")?.as_str().context("general.architecture")?.to_string();
         let Some(a) = self::arch(&arch) else {
             ensure!(!OWN_ARCHS.contains(&arch.as_str()), "'{arch}' models run with chat, generate, bench and serve only");
-            bail!("unsupported architecture '{arch}' (supported: qwen3, qwen3moe, qwen3next, qwen35, qwen35moe, qwen4exp, flint, sensenova_loop, minicpm5_moe)")
+            bail!("unsupported architecture '{arch}' (supported: qwen3, qwen3moe, qwen3next, qwen35, qwen35moe, qwen4exp, flint, sensenova_loop, minicpm5_moe, spark2_5)")
         };
         let opt = |k: &str| g.meta.get(&format!("{arch}.{k}")).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let req = |k: &str| -> anyhow::Result<usize> {
@@ -493,6 +498,14 @@ impl ModelConfig {
         let swa = flags("attention.sliding_window_pattern")?.unwrap_or_else(|| vec![false; n_layer]);
         let rope_layer = flags("attention.rope_pattern")?.unwrap_or_else(|| vec![true; n_layer]);
         let n_swa = opt("attention.sliding_window");
+        if arch == "spark2_5" {
+            let nk = req("attention.head_count_kv")?;
+            anyhow::ensure!(n_head > 0 && nk > 0 && n_head % nk == 0 && head_dim == 256
+                && opt("attention.value_length") == head_dim && opt("rope.dimension_count") == 64
+                && opt("rope.dimension_count_swa") == head_dim && f("rope.freq_base_swa") == Some(10000.0)
+                && f("rope.freq_base").is_some() && swa.contains(&true) && swa.contains(&false),
+                "unsupported Spark attention layout");
+        }
         anyhow::ensure!(!swa.contains(&true) || n_swa > 0, "sliding-window layers without attention.sliding_window");
         let emb = g.tensors.get("token_embd.weight").context("missing tensor token_embd.weight")?;
         let c = ModelConfig {

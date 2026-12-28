@@ -7868,6 +7868,15 @@ __device__ void minicpm5_topk_warp(const float* p, const float* bias, int n, int
     w = mine * scale;
 }
 
+// Positive width broadcasts one sigmoid per attention head. Zero selects GeGLU.
+extern "C" __global__ void spark_mix(float* x, const float* other, int n, int width) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    float v = x[i];
+    x[i] = width ? v * sigmoid(other[i / width])
+                 : 0.5f * v * (1.0f + tanhf(0.79788456f * v * (1.0f + 0.044715f * v * v))) * other[i];
+}
+
 extern "C" __global__ void minicpm5_sigmoid_mul(float* x, const float* gate, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) x[i] *= sigmoid(gate[i]);

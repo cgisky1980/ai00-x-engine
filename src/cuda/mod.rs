@@ -1044,6 +1044,7 @@ impl Gpu {
             "asr_mel_dft".to_string(), "asr_mel_bank".to_string(), "asr_mel_norm".to_string(), "tts_prompt_embed".to_string(),
             "c2w_quant_decode".to_string(), "c2w_conv_im2col".to_string(), "c2w_convt_scatter".to_string(),
             "c2w_convt_finish".to_string(), "c2w_dwconv".to_string(), "c2w_snake".to_string(),
+            "spark_mix".to_string(),
             "c2w_gelu_tanh".to_string(), "c2w_add_mul".to_string(), "c2w_attn".to_string(), "c2w_post_conv".to_string(),
             "rwkv_ln".to_string(), "rwkv_shift_lerp".to_string(), "rwkv_shift_lerp_slots".to_string(), "rwkv_mid_act".to_string(), "rwkv_wkv".to_string(),
             "rwkv_wkv_slots".to_string(), "rwkv_wkv_slots64".to_string(), "rwkv_wkv_slots64_f16".to_string(), "rwkv_sum_rows".to_string(), "rwkv_pad_rows".to_string(),
@@ -3390,6 +3391,11 @@ impl Backend for Gpu {
     fn minicpm5_moe_route(&self, p: u64, bias: u64, n: usize, k: usize, extra_scale: f32, table: u64, ids: u64, wts: u64, slots: u64, wh: u64, h: u64, mb: u64, nh: usize, h_off: usize, step: u64, t: usize, pid: u64, hid: u64, hmin: i32) -> anyhow::Result<()> {
         anyhow::ensure!(n <= 512 && k <= 32 && bias != 0, "MiniCPM5 route: {n} experts, top {k}, bias {bias}");
         launch!(self, "minicpm5_moe_route", cfg((1, 1), 256, 0), p, n as i32, k as i32, extra_scale, table, ids, wts, slots, wh, h, mb, nh as i32, h_off as i32, step, t as i32, pid, 1i32, hid, hmin, bias);
+        Ok(())
+    }
+
+    fn spark_mix(&self, x: u64, other: u64, n: usize, head_width: usize) -> anyhow::Result<()> {
+        launch!(self, "spark_mix", cfg((n.div_ceil(256) as u32, 1), 256, 0), x, other, n as i32, head_width as i32);
         Ok(())
     }
 
