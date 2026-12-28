@@ -102,6 +102,7 @@ const SPV: &[(&str, &[u8])] = &[
     ("c2w_attn", include_bytes!("spv/c2w_attn.spv")),
     ("rwkv_ops", include_bytes!("spv/rwkv_ops.spv")),
     ("rwkv_tail", include_bytes!("spv/rwkv_tail.spv")),
+    ("rwkv_decode", include_bytes!("spv/rwkv_decode.spv")),
     ("spark_mix", include_bytes!("spv/spark_mix.spv")),
     ("swiglu", include_bytes!("spv/swiglu.spv")),
     ("swiglu_clamp", include_bytes!("spv/swiglu_clamp.spv")),
@@ -2030,7 +2031,8 @@ impl Backend for Vk {
         // The Vulkan minimum push constant limit is 128 bytes. Validate the shared parameter pack.
         ensure!([lnb, w0, rk, kk, ka, a0, v0] == [1, 8, 9, 10, 11, 12, 13].map(|i| lnw + i * 4 * c as u64),
             "RWKV-7: unexpected parameter layout");
-        self.run("rwkv_tail", &[], [h, 1, 1], &[
+        let kernel = if rows == 1 && n == 64 && state % 8 == 0 { "rwkv_decode" } else { "rwkv_tail" };
+        self.run(kernel, &[], [h, 1, 1], &[
             &r, &k, &vraw, &wout, &aout, &vout, &vfirst, &gout, &lnw, &state, &y, &(rows as u32), &(c as u32), &(n as u32), &(first as u32), &eps, &0u32, &0u32,
         ])
     }
@@ -2038,7 +2040,8 @@ impl Backend for Vk {
         // The Vulkan minimum push constant limit is 128 bytes. Validate the shared parameter pack.
         ensure!([lnb, w0, rk, kk, ka, a0, v0] == [1, 8, 9, 10, 11, 12, 13].map(|i| lnw + i * 4 * c as u64),
             "RWKV-7: unexpected parameter layout");
-        self.run("rwkv_tail", &[], [h, rows, 1], &[
+        let kernel = if n == 64 && state % 8 == 0 && stride % 8 == 0 { "rwkv_decode" } else { "rwkv_tail" };
+        self.run(kernel, &[], [h, rows, 1], &[
             &r, &k, &vraw, &wout, &aout, &vout, &vfirst, &gout, &lnw, &state, &y, &1u32, &(c as u32), &(n as u32), &(first as u32), &eps, &(stride as u32), &0u32,
         ])
     }
@@ -2046,7 +2049,8 @@ impl Backend for Vk {
         // The Vulkan minimum push constant limit is 128 bytes. Validate the shared parameter pack.
         ensure!([lnb, w0, rk, kk, ka, a0, v0] == [1, 8, 9, 10, 11, 12, 13].map(|i| lnw + i * 4 * c as u64),
             "RWKV-7: unexpected parameter layout");
-        self.run("rwkv_tail", &[], [h, rows, 1], &[
+        let kernel = if state % 4 == 0 && stride % 4 == 0 { "rwkv_decode" } else { "rwkv_tail" };
+        self.run(kernel, &[], [h, rows, 1], &[
             &r, &k, &vraw, &wout, &aout, &vout, &vfirst, &gout, &lnw, &state, &y, &1u32, &(c as u32), &64u32, &(first as u32), &eps, &((stride / 2) as u32), &1u32,
         ])
     }

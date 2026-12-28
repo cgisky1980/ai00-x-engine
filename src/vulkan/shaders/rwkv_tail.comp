@@ -1,5 +1,9 @@
 #version 460
+#ifdef RWKV_DECODE
+layout(local_size_x = 256) in;
+#else
 layout(local_size_x = 64) in;
+#endif
 #include "common.glsl"
 // Parameter indices follow Rwkv7Gpu's contiguous per-layer vector pack, starting at ln_w.
 layout(push_constant) uniform P {
@@ -8,6 +12,10 @@ layout(push_constant) uniform P {
     uint rows; uint c; uint n; uint first; float eps; uint stride; uint fp16;
 } p;
 shared float decay[64], key[64], unitK[64], delta[64], receptance[64];
+#ifdef RWKV_DECODE
+shared float values[64], result[64];
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer StatePair { vec2 v[]; };
+#endif
 
 void main() {
     uint i = gl_LocalInvocationID.x, n = p.n, c = p.c;
@@ -16,10 +24,12 @@ void main() {
     uint start = slot * p.stride + j * n;
     bool live = i < n;
     // As in rwkv-rsv dplr_seq, each lane keeps one recurrent row across the sequence.
+#ifndef RWKV_DECODE
     float s[64];
     if (live) for (uint l=0; l<n; ++l) {
         s[l] = p.fp16 != 0 ? unpackHalf2x16(uint(U16(p.state).v[start+l])).x : p.state.v[start+l];
     }
+#endif
     for (uint t=slot; t<slot+p.rows; ++t) {
         uint idx = t*c+j;
         float kk=0, a=0, v=0, skip=0;
@@ -35,10 +45,36 @@ void main() {
             skip = receptance[i]*key[i]*p.par.v[9*c+j];
         }
         float u = kk/max(sqrt(block_sum(kk*kk)),1e-12);
-        unitK[i] = u;
-        delta[i] = -u*a;
+        if (live) {
+            unitK[i] = u;
+            delta[i] = -u*a;
+#ifdef RWKV_DECODE
+            values[i] = v;
+#endif
+        }
         barrier();
         float y = 0;
+#ifdef RWKV_DECODE
+        // rwkv-rsv fuse_ka_dplr_norm mapping: a logical warp owns a row, two columns per lane.
+        uint col = 2u*LANE;
+        vec2 uk = vec2(unitK[col], unitK[col+1]);
+        vec2 w = vec2(decay[col], decay[col+1]);
+        vec2 k2 = vec2(key[col], key[col+1]);
+        vec2 b = vec2(delta[col], delta[col+1]);
+        vec2 r2 = vec2(receptance[col], receptance[col+1]);
+        for (uint row=WARP; row<64; row+=NWARPS) {
+            uint off = (slot*p.stride + head*4096u)/2u + row*32u + LANE;
+            vec2 pair = p.fp16 != 0 ? unpackHalf2x16(U32(p.state).v[off]) : StatePair(p.state).v[off];
+            float sa = warp_sum(dot(pair, uk));
+            pair = pair*w + values[row]*k2 + sa*b;
+            if (p.fp16 != 0) U32(p.state).v[off] = packHalf2x16(pair);
+            else StatePair(p.state).v[off] = pair;
+            float yr = warp_sum(dot(pair, r2));
+            if (LANE == 0) result[row] = yr;
+        }
+        barrier();
+        if (live) y = result[i];
+#else
         if (live) {
             float dotK = 0;
             for (uint l=0; l<n; ++l) dotK += s[l]*unitK[l];
@@ -47,6 +83,7 @@ void main() {
                 y += s[l]*receptance[l];
             }
         }
+#endif
         float mean = block_sum(y)/float(n);
         float d = live ? y-mean : 0;
         float norm = d*inversesqrt(block_sum(d*d)/float(n)+p.eps);
@@ -54,8 +91,10 @@ void main() {
         if (live) p.y.v[idx] = (norm*p.par.v[j]+p.par.v[c+j]+residual*v)*p.g.v[idx];
         barrier();
     }
+#ifndef RWKV_DECODE
     if (live) for (uint l=0; l<n; ++l) {
         if (p.fp16 != 0) U16(p.state).v[start+l] = uint16_t(packHalf2x16(vec2(s[l],0)));
         else p.state.v[start+l] = s[l];
     }
+#endif
 }
