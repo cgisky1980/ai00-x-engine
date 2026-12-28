@@ -10547,16 +10547,16 @@ extern "C" __global__ void sample_candidates(const float* logits, int base, int 
     __syncthreads();
     for (int k = 2; k <= M; k <<= 1) {
         for (int j = k >> 1; j > 0; j >>= 1) {
-            for (int i = tid; i < M; i += nt) {
-                int ixj = i ^ j;
-                if (ixj > i) {
-                    bool better_ji = sw[ixj] > sw[i] || (sw[ixj] == sw[i] && si[ixj] < si[i]);
-                    bool better_ij = sw[i] > sw[ixj] || (sw[i] == sw[ixj] && si[i] < si[ixj]);
-                    bool asc = (i & k) == 0;
-                    if (asc ? better_ji : better_ij) {
-                        float tf = sw[i]; sw[i] = sw[ixj]; sw[ixj] = tf;
-                        int ti = si[i]; si[i] = si[ixj]; si[ixj] = ti;
-                    }
+            // Insert a zero bit at j to enumerate each pair once, without idle lanes.
+            for (int pair = tid; pair < M / 2; pair += nt) {
+                int i = pair + (pair & ~(j - 1)), other = i + j;
+                float a = sw[i], b = sw[other];
+                int ia = si[i], ib = si[other];
+                bool swap = (i & k) == 0 ? (b > a || (b == a && ib < ia))
+                                         : (a > b || (a == b && ia < ib));
+                if (swap) {
+                    sw[i] = b; sw[other] = a;
+                    si[i] = ib; si[other] = ia;
                 }
             }
             __syncthreads();
@@ -10564,9 +10564,11 @@ extern "C" __global__ void sample_candidates(const float* logits, int base, int 
     }
     if (tid == 0) {
         int nz = 0;
-        while (nz < m && sw[nz] > 0.0f) nz++;
+        // Only the top-k prefix can participate in the draw (typically 50 of 2048).
+        int limit = top_k > 0 && top_k < m ? top_k : m;
+        while (nz < limit && sw[nz] > 0.0f) nz++;
         if (nz == 0) { out[0] = -1; return; }
-        int kc = top_k > 0 && top_k < nz ? top_k : nz;
+        int kc = nz;
         float total = 0.0f;
         for (int j = 0; j < kc; j++) total += sw[j];
         float acc = 0.0f;

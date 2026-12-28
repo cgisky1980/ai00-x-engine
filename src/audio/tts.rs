@@ -450,6 +450,8 @@ pub struct TtsServer {
     tokenizer: tokenizers::Tokenizer,
     talker: TextLlm,
     predictor: TextLlm,
+    // The captured chain retains these device addresses across requests.
+    predictor_graph: Option<(Buf, super::llm::AudioSampler)>,
     c2w: Code2Wav,
     c2w_state: C2wState,
     ctx: usize,
@@ -638,7 +640,7 @@ impl TtsServer {
         let window_schedule = match std::env::var("STRATA_TTS_FIRST_WINDOW").ok().and_then(|v| v.parse::<usize>().ok()) {
             Some(n) => vec![n.clamp(1, 72)],
             // With a CPU vocoder, doubling the next window can exhaust the playback buffer.
-            None if c2w_dev.is_some() && talker.gpu_backend().is_some_and(|be| be.name() == "vulkan") => vec![4, 8, 16, 32],
+            None if c2w_dev.is_some() && talker.gpu_backend().is_some_and(|be| matches!(be.name(), "vulkan" | "cuda")) => vec![4, 8, 16, 32],
             None if talker.gpu_backend().is_some_and(|be| be.name() == "vulkan") && c2w_dev.is_none() => vec![6; MAX_STEPS.div_ceil(6)],
             None => vec![8, 16, 32],
         };
@@ -647,6 +649,7 @@ impl TtsServer {
             tokenizer,
             talker,
             predictor,
+            predictor_graph: None,
             c2w,
             c2w_state,
             ctx,
@@ -724,7 +727,11 @@ impl TtsServer {
         ps.last_n = 0;
         ps.rng = crate::ops::seed(Some(pred_seed));
         let mut talk_smp = self.talker.audio_sampler(ts, 0, 2048, -1)?;
+        let pred_rng = ps.rng;
         let mut pred_smp = self.predictor.audio_sampler(ps, 0, 2048, -1)?;
+        if let Some((_, sampler)) = &self.predictor_graph {
+            self.predictor.reseed_predictor(sampler, pred_rng)?;
+        }
 
         let dev_mode = self.dev.is_some();
         // The predictor's 2-row prefill runs as one batched forward unless disabled for A/B checks.
@@ -800,26 +807,48 @@ impl TtsServer {
                 dev.be_t.dtod(&dev.tts_pad, 0, &dev.feedback, 0, 2048 * 4)?;
                 dev.be_t.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
                 dev.be_t.sync()?; // `pred_in` is read on the predictor's stream
-                self.predictor.reset()?;
-                self.predictor.set_head_slice(0)?;
-                // Whole codebook chain queued on the predictor stream: the 2-row prefill samples row 1 into
-                // pred_codes[0], then each step gathers codec row by the device code id, projects, runs one forward
-                // and samples into pred_codes[q-1]. No host wait or host embedding/hidden copy between steps.
-                pred_smp.set_window(2048, 2048, -1);
-                self.predictor.forward_dev2(&dev.pred_in, 0)?;
-                self.predictor.sample_dev_into(&mut pred_smp, 2048, 2048, -1, &dev.pred_codes, 0)?;
-                pred_smp.set_window(0, 2048, -1);
-                for q in 1..15 {
-                    dev.gather_codec_codeid(dev.be_p.as_ref(), q, &dev.pred_codes, (q - 1) * 4, &dev.tmp)?;
-                    dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
-                    dev.project(dev.be_p.as_ref(), &dev.tmp, dev.pred_in.addr())?;
-                    self.predictor.set_head_slice(q * 2048)?;
-                    self.predictor.forward_dev_step(&dev.pred_in, 0, 0)?;
-                    self.predictor.sample_dev_into(&mut pred_smp, 0, 2048, -1, &dev.pred_codes, q * 4)?;
+                if self.predictor_graph.is_none() { self.predictor.reset()?; }
+                if step == 1 && self.predictor_graph.is_none()
+                    && std::env::var_os("STRATA_TTS_NO_CHAIN_GRAPH").is_none()
+                    && std::env::var_os("STRATA_NO_GRAPH").is_none()
+                    && let Some(schedule) = self.predictor.predictor_schedule()?
+                {
+                    let replacement = self.predictor.audio_sampler(Sampler::greedy(), 0, 2048, -1)?;
+                    self.predictor_graph = Some((schedule, std::mem::replace(&mut pred_smp, replacement)));
+                    crate::say!("TTS CUDA predictor: recording 15 codebooks per frame");
                 }
-                dev.gather_codec_codeid(dev.be_p.as_ref(), 15, &dev.pred_codes, 14 * 4, &dev.tmp)?;
-                dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
-                dev.be_p.sync()?;
+                if let Some((schedule, sampler)) = &mut self.predictor_graph {
+                    dev.be_p.graph(0x5454_5300, &mut || {
+                        for q in 0..15 {
+                            self.predictor.predictor_forward(&dev.pred_in, schedule, q)?;
+                            let base = if q == 0 { 2048 } else { 0 };
+                            self.predictor.sample_dev_into(sampler, base, 2048, -1, &dev.pred_codes, q * 4)?;
+                            dev.gather_codec_codeid(dev.be_p.as_ref(), q + 1, &dev.pred_codes, q * 4, &dev.tmp)?;
+                            dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
+                            if q < 14 { dev.project(dev.be_p.as_ref(), &dev.tmp, dev.pred_in.addr())?; }
+                        }
+                        Ok(())
+                    })?;
+                } else {
+                    self.predictor.set_head_slice(0)?;
+                    // Whole codebook chain queued on the predictor stream: the 2-row prefill samples row 1 into
+                    // pred_codes[0], then each step gathers codec row by the device code id, projects, runs one forward
+                    // and samples into pred_codes[q-1]. No host wait or host embedding/hidden copy between steps.
+                    pred_smp.set_window(2048, 2048, -1);
+                    self.predictor.forward_dev2(&dev.pred_in, 0)?;
+                    self.predictor.sample_dev_into(&mut pred_smp, 2048, 2048, -1, &dev.pred_codes, 0)?;
+                    pred_smp.set_window(0, 2048, -1);
+                    for q in 1..15 {
+                        dev.gather_codec_codeid(dev.be_p.as_ref(), q, &dev.pred_codes, (q - 1) * 4, &dev.tmp)?;
+                        dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
+                        dev.project(dev.be_p.as_ref(), &dev.tmp, dev.pred_in.addr())?;
+                        self.predictor.set_head_slice(q * 2048)?;
+                        self.predictor.forward_dev_step(&dev.pred_in, 0, 0)?;
+                        self.predictor.sample_dev_into(&mut pred_smp, 0, 2048, -1, &dev.pred_codes, q * 4)?;
+                    }
+                    dev.gather_codec_codeid(dev.be_p.as_ref(), 15, &dev.pred_codes, 14 * 4, &dev.tmp)?;
+                    dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
+                }
                 let codes: Vec<i32> = dev.be_p.get::<i32>(&dev.pred_codes, 0, 15)?;
                 for &c in &codes {
                     all_codes.push(c);
@@ -913,7 +942,7 @@ impl TtsServer {
             let next_allow_eos = step + 1 >= MIN_NEW_TOKENS;
             talk_smp.set_window(0, 2048, if next_allow_eos { EOS } else { -1 });
             if let Some(dev) = self.dev.as_ref() {
-                dev.be_p.sync()?; // the feedback written on the predictor's stream is read on the talker's
+                if !chain { dev.be_p.sync()?; } // The chain's code read already waited for feedback.
                 next_code = self.talker.step_embed_dev_next(&dev.feedback, 0, 0, &mut talk_smp, false)?.0;
             } else {
                 let mut feedback = vec![0f32; 2048];

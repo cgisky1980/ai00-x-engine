@@ -3547,6 +3547,38 @@ mod tests {
     }
 
     #[test]
+    fn audio_candidate_sort_matches_cpu() {
+        let gpu = match Gpu::new(0) {
+            Ok(gpu) => gpu,
+            Err(e) => { eprintln!("skipping CUDA audio sampler test: {e:#}"); return; }
+        };
+        let g: &dyn Backend = &gpu;
+        let logits = g.alloc(4096 * 4).unwrap();
+        let rng = g.alloc(8).unwrap();
+        let out = g.alloc(4).unwrap();
+        let hist = g.alloc(4).unwrap();
+        for (n, k) in [(1, 1), (63, 0), (2048, 50), (2049, 50), (4096, 4096)] {
+            let data: Vec<_> = (0..n).map(|i| ((i * 37) % 211) as f32 / 50.0).collect();
+            g.put(&data, &logits, 0).unwrap();
+            let mut cpu = crate::ops::Sampler::greedy();
+            cpu.temp = 0.5;
+            cpu.top_k = k;
+            cpu.rng = 42;
+            g.put(&[cpu.rng], &rng, 0).unwrap();
+            let args = SampleArgs {
+                logits: logits.addr(), base: 0, n, extra: -1, hist: hist.addr(), hist_len: 0,
+                last_n: 0, repeat: 1.0, presence: 0.0, frequency: 0.0, temp: cpu.temp,
+                top_k: k, top_p: 1.0, min_p: 0.0, rng: rng.addr(), out: out.addr(), track: false,
+            };
+            for _ in 0..8 {
+                assert!(g.sample_candidates(&args).unwrap());
+                let got = g.get::<u32>(&out, 0, 1).unwrap()[0] as usize;
+                assert_eq!(got, cpu.pick(&data).unwrap(), "n={n}, top_k={k}");
+            }
+        }
+    }
+
+    #[test]
     fn wait_policy_gpu_sync_and_dtoh_smoke() {
         let gpu = match Gpu::new(0) {
             Ok(gpu) => gpu,

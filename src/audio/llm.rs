@@ -361,6 +361,27 @@ impl TextLlm {
         }
     }
 
+    pub(super) fn predictor_schedule(&self) -> Result<Option<Buf>> {
+        match &self.mode {
+            Mode::Gpu(g) => g.predictor_schedule(),
+            Mode::Cpu(_) => Ok(None),
+        }
+    }
+
+    pub(super) fn predictor_forward(&mut self, emb: &Buf, schedule: &Buf, q: usize) -> Result<()> {
+        match &mut self.mode {
+            Mode::Gpu(g) => g.predictor_forward(emb, schedule, q),
+            Mode::Cpu(_) => anyhow::bail!("CUDA predictor needs GPU mode"),
+        }
+    }
+
+    pub(super) fn reseed_predictor(&self, sampler: &AudioSampler, rng: u64) -> Result<()> {
+        match (&self.mode, &sampler.kind) {
+            (Mode::Gpu(g), SamplerKind::Gpu { dev, cfg }) if cfg.last_n == 0 => g.reseed_predictor(dev, rng),
+            _ => anyhow::bail!("captured predictor requires a history-free GPU sampler"),
+        }
+    }
+
     /// Whether the output head uses a per-step row slice.
     pub fn head_sliced(&self) -> bool {
         matches!(&self.mode, Mode::Gpu(g) if g.has_head_slice())
