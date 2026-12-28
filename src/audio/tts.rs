@@ -451,7 +451,7 @@ pub struct TtsServer {
     talker: TextLlm,
     predictor: TextLlm,
     // The captured chain retains these device addresses across requests.
-    predictor_graph: Option<(Buf, super::llm::AudioSampler)>,
+    predictor_graph: Option<super::llm::AudioSampler>,
     c2w: Code2Wav,
     c2w_state: C2wState,
     ctx: usize,
@@ -593,8 +593,8 @@ impl TtsServer {
         let pg: &'static Gguf = Box::leak(Box::new(Gguf::open(&predictor_path).with_context(|| format!("opening {}", predictor_path.display()))?));
         let ctx = opts.ctx.max(2048);
         let talker = TextLlm::load(tg, opts.gpu, ctx, 2048)?;
-        // Vulkan device addresses for codec tables and feedback must belong to the same VkDevice.
-        let shared = talker.gpu_backend().filter(|be| be.name() == "vulkan");
+        // Share the Vulkan device or CUDA stream so feedback is ordered without a host fence.
+        let shared = talker.gpu_backend().filter(|be| matches!(be.name(), "vulkan" | "cuda"));
         let mut predictor = TextLlm::load_shared(pg, opts.gpu, 512, 256, shared)?;
         crate::say!(
             "TTS talker/predictor loaded (gpu={}/{}, sampling={}/{})",
@@ -729,13 +729,15 @@ impl TtsServer {
         let mut talk_smp = self.talker.audio_sampler(ts, 0, 2048, -1)?;
         let pred_rng = ps.rng;
         let mut pred_smp = self.predictor.audio_sampler(ps, 0, 2048, -1)?;
-        if let Some((_, sampler)) = &self.predictor_graph {
+        if let Some(sampler) = &self.predictor_graph {
             self.predictor.reseed_predictor(sampler, pred_rng)?;
         }
 
         let dev_mode = self.dev.is_some();
         // The predictor's 2-row prefill runs as one batched forward unless disabled for A/B checks.
         let batch_pred = std::env::var_os("STRATA_TTS_NO_PREFILL_BATCH").is_none_or(|v| v == "0");
+        let chain = self.dev.is_some() && self.predictor.head_sliced() && batch_pred;
+        let joint = chain && self.dev.as_ref().is_some_and(|dev| dev.be_t.name() == "cuda");
         self.talker.reset()?;
         let t_pre = std::time::Instant::now();
         let (mut next_code, mut hidden) = if gpu_prompt {
@@ -794,7 +796,6 @@ impl TtsServer {
             let t_pred = std::time::Instant::now();
             let mut step_embeds: Vec<Vec<f32>> = Vec::new();
             let mut acoustic: Vec<i32> = Vec::with_capacity(15);
-            let chain = self.dev.is_some() && self.predictor.head_sliced() && batch_pred;
             if chain {
                 let dev = self.dev.as_ref().unwrap();
                 // Hidden stays in VRAM: normalize and project there, gather codec(0, code0) there, and start the
@@ -806,26 +807,23 @@ impl TtsServer {
                 dev.project(dev.be_t.as_ref(), &dev.tmp, dev.pred_in.addr() + 1024 * 4)?;
                 dev.be_t.dtod(&dev.tts_pad, 0, &dev.feedback, 0, 2048 * 4)?;
                 dev.be_t.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
-                dev.be_t.sync()?; // `pred_in` is read on the predictor's stream
+                if !joint { dev.be_t.sync()?; }
                 if self.predictor_graph.is_none() { self.predictor.reset()?; }
                 if step == 1 && self.predictor_graph.is_none()
                     && std::env::var_os("STRATA_TTS_NO_CHAIN_GRAPH").is_none()
                     && std::env::var_os("STRATA_NO_GRAPH").is_none()
-                    && let Some(schedule) = self.predictor.predictor_schedule()?
+                    && self.predictor.predictor_graph_ok(&pred_smp)
                 {
                     let replacement = self.predictor.audio_sampler(Sampler::greedy(), 0, 2048, -1)?;
-                    self.predictor_graph = Some((schedule, std::mem::replace(&mut pred_smp, replacement)));
+                    self.predictor_graph = Some(std::mem::replace(&mut pred_smp, replacement));
                     crate::say!("TTS CUDA predictor: recording 15 codebooks per frame");
                 }
-                if let Some((schedule, sampler)) = &mut self.predictor_graph {
+                if let Some(sampler) = &self.predictor_graph {
                     dev.be_p.graph(0x5454_5300, &mut || {
                         for q in 0..15 {
-                            self.predictor.predictor_forward(&dev.pred_in, schedule, q)?;
-                            let base = if q == 0 { 2048 } else { 0 };
-                            self.predictor.sample_dev_into(sampler, base, 2048, -1, &dev.pred_codes, q * 4)?;
-                            dev.gather_codec_codeid(dev.be_p.as_ref(), q + 1, &dev.pred_codes, q * 4, &dev.tmp)?;
-                            dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
-                            if q < 14 { dev.project(dev.be_p.as_ref(), &dev.tmp, dev.pred_in.addr())?; }
+                            let input = if q == 0 { &dev.pred_in } else { &dev.tmp };
+                            self.predictor.predictor_forward(input, &dev.proj, &dev.proj_b, q)?;
+                            self.predictor.predictor_feedback(sampler, q, &dev.pred_codes, &dev.codec[q+1], &dev.feedback, &dev.tmp)?;
                         }
                         Ok(())
                     })?;
@@ -849,8 +847,16 @@ impl TtsServer {
                     dev.gather_codec_codeid(dev.be_p.as_ref(), 15, &dev.pred_codes, 14 * 4, &dev.tmp)?;
                     dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
                 }
-                let codes: Vec<i32> = dev.be_p.get::<i32>(&dev.pred_codes, 0, 15)?;
-                for &c in &codes {
+                if joint {
+                    // Queue the next semantic token after the last feedback add. One read per frame.
+                    let extra = if step + 1 >= MIN_NEW_TOKENS { EOS } else { -1 };
+                    self.talker.forward_dev_step(&dev.feedback, 0, 0)?;
+                    self.talker.sample_dev_into(&mut talk_smp, 0, 2048, extra, &dev.pred_codes, 15 * 4)?;
+                }
+                let codes = dev.be_p.get::<i32>(&dev.pred_codes, 0, if joint { 16 } else { 15 })?;
+                ensure!(codes.iter().all(|&id| id >= 0), "TTS sampling produced an invalid token");
+                if joint { next_code = codes[15] as u32; }
+                for &c in &codes[..15] {
                     all_codes.push(c);
                     acoustic.push(c);
                 }
@@ -937,6 +943,7 @@ impl TtsServer {
             self.decode_windows(&all_codes, &mut decoded_frames, false, &mut out_audio, &mut emit)?;
             dec_loop += t_dec.elapsed();
 
+            if joint { continue; }
             // Feedback embedding for the talker: sum of 16 codec embeddings + tts_pad.
             let t_talk = std::time::Instant::now();
             let next_allow_eos = step + 1 >= MIN_NEW_TOKENS;
@@ -967,16 +974,21 @@ impl TtsServer {
         let frames_gen = all_codes.len() / 16;
         let gen_ms = (gen_loop.saturating_sub(dec_loop)).as_secs_f64() * 1000.0;
         let dec_ms = (dec_loop + dec_tail).as_secs_f64() * 1000.0;
+        let stages = if joint {
+            "talker + predictor, single readback".to_owned()
+        } else {
+            format!("talker {:.1}, predictor {:.1}", talk_time.as_secs_f64() * 1000.0 / frames_gen.max(1) as f64,
+                pred_time.as_secs_f64() * 1000.0 / frames_gen.max(1) as f64)
+        };
         crate::say!(
-            "TTS timing: prompt={} tok ({:.0}ms), prefill/first-token={:.0}ms, gen {} frames {:.0}ms ({:.1} ms/frame; talker {:.1}, predictor {:.1}), code2wav {:.0}ms, total={:.0}ms",
+            "TTS timing: prompt={} tok ({:.0}ms), prefill/first-token={:.0}ms, gen {} frames {:.0}ms ({:.1} ms/frame; {}), code2wav {:.0}ms, total={:.0}ms",
             n_prompt,
             prompt_time.as_secs_f64() * 1000.0,
             prefill_time.as_secs_f64() * 1000.0,
             frames_gen,
             gen_ms,
             if frames_gen > 0 { gen_ms / frames_gen as f64 } else { 0.0 },
-            talk_time.as_secs_f64() * 1000.0 / frames_gen.max(1) as f64,
-            pred_time.as_secs_f64() * 1000.0 / frames_gen.max(1) as f64,
+            stages,
             dec_ms,
             t_syn.elapsed().as_secs_f64() * 1000.0
         );

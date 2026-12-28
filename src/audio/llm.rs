@@ -100,10 +100,11 @@ impl TextLlm {
     }
 
     fn gpu_mode(model: &'static Model<'static>, ctx: usize, chunk: usize, shared: Option<&dyn Backend>) -> Result<Mode> {
-        let be = match shared {
+        let mut be = match shared {
             Some(backend) => backend.share()?,
             None => crate::backend::open(std::env::var("AI00_AUDIO_BACKEND").ok().as_deref(), 0).context("opening GPU device 0")?,
         };
+        if shared.is_some() { be.tune_audio_decode(); }
         crate::say!("audio: decoder backend {}", be.name());
         let types = crate::gpu_model::gpu_weight_types(model.w.g);
         be.preflight(&types, false).context("GPU preflight")?;
@@ -361,17 +362,23 @@ impl TextLlm {
         }
     }
 
-    pub(super) fn predictor_schedule(&self) -> Result<Option<Buf>> {
-        match &self.mode {
-            Mode::Gpu(g) => g.predictor_schedule(),
-            Mode::Cpu(_) => Ok(None),
+    pub(super) fn predictor_graph_ok(&self, sampler: &AudioSampler) -> bool {
+        matches!(&self.mode, Mode::Gpu(g) if g.predictor_graph_ok())
+            && matches!(&sampler.kind, SamplerKind::Gpu { cfg, .. } if cfg.last_n == 0 && cfg.temp == 0.5
+                && cfg.top_k == 50 && cfg.top_p == 1.0 && cfg.min_p == 0.0)
+    }
+
+    pub(super) fn predictor_forward(&mut self, emb: &Buf, proj: &GpuTensor, bias: &Buf, q: usize) -> Result<()> {
+        match &mut self.mode {
+            Mode::Gpu(g) => g.predictor_forward(emb, proj, bias, q),
+            Mode::Cpu(_) => anyhow::bail!("CUDA predictor needs GPU mode"),
         }
     }
 
-    pub(super) fn predictor_forward(&mut self, emb: &Buf, schedule: &Buf, q: usize) -> Result<()> {
-        match &mut self.mode {
-            Mode::Gpu(g) => g.predictor_forward(emb, schedule, q),
-            Mode::Cpu(_) => anyhow::bail!("CUDA predictor needs GPU mode"),
+    pub(super) fn predictor_feedback(&self, sampler: &AudioSampler, q: usize, codes: &Buf, codec: &GpuTensor, feedback: &Buf, tmp: &Buf) -> Result<()> {
+        match (&self.mode, &sampler.kind) {
+            (Mode::Gpu(g), SamplerKind::Gpu { dev, .. }) => g.predictor_feedback(dev, q, codes, codec, feedback, tmp),
+            _ => anyhow::bail!("CUDA predictor needs GPU sampling"),
         }
     }
 

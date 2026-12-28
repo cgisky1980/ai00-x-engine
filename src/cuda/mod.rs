@@ -144,6 +144,7 @@ pub struct Gpu {
     copy_ev: std::sync::Mutex<Option<CudaEvent>>,
     /// Launches so far in the current `batch` (usize::MAX outside one).
     nb: AtomicUsize,
+    serial_audio: bool,
     fns: HashMap<String, CudaFunction>,
     /// The int8 prefill GEMM (`gemmi_*`/`gemmis_*`) is compiled in and loaded: sm_80+ only (see `int8_gemm_arch`).
     i8_gemm: bool,
@@ -1040,6 +1041,7 @@ impl Gpu {
             "qwen3a_ln".to_string(), "qwen3a_conv_bias_pos".to_string(), "qwen3a_gelu_bias".to_string(), "qwen3a_attn".to_string(),
             "qwen3a_mel_im2col".to_string(), "qwen3a_conv_im2col".to_string(), "qwen3a_features".to_string(),
             "sample_apply_penalty".to_string(), "sample_commit".to_string(), "sample_full".to_string(), "sample_candidates".to_string(),
+            "tts_predict_input".to_string(),
             "bias_add".to_string(), "fill_range_ids".to_string(), "tts_row_by_code".to_string(),
             "asr_mel_dft".to_string(), "asr_mel_bank".to_string(), "asr_mel_norm".to_string(), "tts_prompt_embed".to_string(),
             "c2w_quant_decode".to_string(), "c2w_conv_im2col".to_string(), "c2w_convt_scatter".to_string(),
@@ -1108,7 +1110,7 @@ impl Gpu {
         let sms = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)? as usize;
         // `mma.m8n8k16.s8` (sm_75) needs tensor cores: the sm_75 cards without them (GTX 16 series) stay on the f16 path.
         let rwkv_imma = (maj > 7 || (maj == 7 && min >= 5)) && !(maj == 7 && no_tensor_cores(&name));
-        let g = Gpu { ctx, side: stream.fork()?, copy: stream.fork()?, in_copy: Default::default(), copy_ev: Default::default(), stream, nb: AtomicUsize::new(usize::MAX), fns, i8_gemm, dp4a_gemm, q8, prefill_input: Default::default(), moe_gate_q8: Default::default(), gd: Default::default(), sk: Default::default(), xh: Default::default(), xk: Default::default(), skc: Default::default(), sms, kv_mode: if kv_k_mode == kv_v_mode { kv_k_mode } else { 10 }, kv_k_mode, kv_v_mode, qsa_policy, qsa_auto_log: Default::default(), flags, int8_mma, turing, rwkv_imma, pascal, max_smem: max_optin, am, tk_part: Default::default(), tk_out: Default::default(), graphs: Default::default(), graphs_full: Default::default(), capturing: Default::default(), ring, marks: Default::default(), done, wait_policy, lag: Default::default(), fr: Default::default(), cs: Default::default(), mla_part: Default::default(), pinned: Default::default(), margin: AtomicUsize::new(0) };
+        let g = Gpu { ctx, side: stream.fork()?, copy: stream.fork()?, in_copy: Default::default(), copy_ev: Default::default(), stream, serial_audio: false, nb: AtomicUsize::new(usize::MAX), fns, i8_gemm, dp4a_gemm, q8, prefill_input: Default::default(), moe_gate_q8: Default::default(), gd: Default::default(), sk: Default::default(), xh: Default::default(), xk: Default::default(), skc: Default::default(), sms, kv_mode: if kv_k_mode == kv_v_mode { kv_k_mode } else { 10 }, kv_k_mode, kv_v_mode, qsa_policy, qsa_auto_log: Default::default(), flags, int8_mma, turing, rwkv_imma, pascal, max_smem: max_optin, am, tk_part: Default::default(), tk_out: Default::default(), graphs: Default::default(), graphs_full: Default::default(), capturing: Default::default(), ring, marks: Default::default(), done, wait_policy, lag: Default::default(), fr: Default::default(), cs: Default::default(), mla_part: Default::default(), pinned: Default::default(), margin: AtomicUsize::new(0) };
         LIVE_GPUS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(g)
     }
@@ -1807,6 +1809,9 @@ impl Gpu {
 }
 
 impl Backend for Gpu {
+    fn tune_audio_decode(&mut self) {
+        self.serial_audio = std::env::var_os("STRATA_TTS_PARALLEL_BATCH").is_none();
+    }
     fn name(&self) -> &'static str { "cuda" }
     fn device(&self) -> String { self.ctx.name().unwrap_or_default() }
     fn share(&self) -> anyhow::Result<Box<dyn Backend>> {
@@ -1823,6 +1828,7 @@ impl Backend for Gpu {
             copy_ev: Default::default(),
             stream: self.stream.clone(),
             nb: AtomicUsize::new(usize::MAX),
+            serial_audio: false,
             fns: self.fns.clone(),
             i8_gemm: self.i8_gemm,
             dp4a_gemm: self.dp4a_gemm,
@@ -2057,6 +2063,7 @@ impl Backend for Gpu {
     // Every op batched on CUDA is one launch, so alternating launches never splits an op over the two streams. Copies
     // do not count: they all go to the side stream.
     fn batch(&self, f: &mut dyn FnMut() -> anyhow::Result<()>) -> anyhow::Result<()> {
+        if self.serial_audio { return f(); }
         self.side.join(&self.stream)?;
         self.nb.store(0, Relaxed);
         let r = f();
@@ -2067,7 +2074,7 @@ impl Backend for Gpu {
 
     fn beside_overlaps(&self) -> bool { true }
 
-    fn batch_overlaps(&self) -> bool { true }
+    fn batch_overlaps(&self) -> bool { !self.serial_audio }
 
     fn beside_active(&self) -> bool { self.nb.load(Relaxed) != usize::MAX || self.in_copy.load(Relaxed) }
 
@@ -2883,6 +2890,17 @@ impl Backend for Gpu {
         launch!(self, "c2w_post_conv", cfg((t as u32, 1), 256, 0), x, st, w, bias, y, t as i32, ic as i32, k as i32);
         Ok(())
     }
+    fn tts_predict_input(&self, src: u64, proj: u64, bias: u64, x: u64, step: u64, rope: u64, head: u64, q: usize) -> anyhow::Result<()> {
+        let threads = if q == 0 { 2048 } else { 1024 * 32 };
+        launch!(self, "tts_predict_input", cfg((threads / 128, 1), 128, 0), src, proj, bias, x, step, rope, head, q as i32);
+        Ok(())
+    }
+    fn tts_sample_feedback(&self, logits: u64, rng: u64, out: u64, codec: u64, feedback: u64, embedding: u64) -> anyhow::Result<()> {
+        launch!(self, "sample_candidates", cfg((1, 1), 256, 2048 * 8),
+            logits, 0i32, 2048i32, -1i32, 0u64, 0i32, 0i32, 1.0f32, 0.0f32, 0.0f32, 0.5f32,
+            50i32, 1.0f32, 0.0f32, rng, out, 0u64, 0i32, 0i32, 0i32, 2048i32, codec, feedback, embedding);
+        Ok(())
+    }
     fn sample_candidates(&self, a: &SampleArgs) -> anyhow::Result<bool> {
         let m = a.n + usize::from(a.extra >= 0);
         if a.n == 0 || a.n > i32::MAX as usize || m == 0 || m > MAX_SAMPLE_CANDIDATES { return Ok(false); }
@@ -2891,7 +2909,8 @@ impl Backend for Gpu {
         launch!(self, "sample_candidates", cfg((1, 1), 256, smem),
             a.logits, a.base as i32, a.n as i32, a.extra, a.hist, a.hist_len as i32, a.last_n,
             a.repeat, a.presence, a.frequency, a.temp, a.top_k as i32, a.top_p, a.min_p,
-            a.rng, a.out, a.hist, a.hist_len as i32, a.track as i32, GPU_SAMPLER_HIST as i32, mp as i32);
+            a.rng, a.out, a.hist, a.hist_len as i32, a.track as i32, GPU_SAMPLER_HIST as i32, mp as i32,
+            0u64, 0u64, 0u64);
         Ok(true)
     }
     fn sample_full(&self, a: &SampleArgs) -> anyhow::Result<bool> {
@@ -3544,6 +3563,60 @@ mod tests {
         assert_eq!(WaitPolicy::Spin.event_flags(), None);
         assert_eq!(WaitPolicy::Blocking.event_flags(), Some(sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC));
         assert_eq!(WaitPolicy::Adaptive.event_flags(), Some(sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC));
+    }
+
+    #[test]
+    fn tts_fused_projection_and_feedback() -> anyhow::Result<()> {
+        let gpu = match Gpu::new(0) {
+            Ok(gpu) => gpu,
+            Err(e) => { eprintln!("skipping CUDA TTS test: {e:#}"); return Ok(()); }
+        };
+        let g: &dyn Backend = &gpu;
+        let logits = g.alloc(2048 * 4)?;
+        let rng = g.alloc(8)?;
+        let code = g.alloc(4)?;
+        let codec = g.alloc(2048 * 2048 * 4)?;
+        let feedback = g.alloc(2048 * 4)?;
+        let emb = g.alloc(2048 * 4)?;
+        g.put(&[42u64], &rng, 0)?;
+        g.put(&[80f32], &logits, 2047)?;
+        let row: Vec<f32> = (0..2048).map(|i| i as f32 / 2048.0).collect();
+        g.put(&row, &codec, 2047 * 2048)?;
+        for dst in [emb.addr(), 0] {
+            g.tts_sample_feedback(logits.addr(), rng.addr(), code.addr(), codec.addr(), feedback.addr(), dst)?;
+        }
+        assert_eq!(g.get::<i32>(&code, 0, 1)?, [2047]);
+        assert_eq!(g.get::<f32>(&emb, 0, 2048)?, row);
+        assert_eq!(g.get::<f32>(&feedback, 0, 2048)?, row.iter().map(|v| 2.0 * v).collect::<Vec<_>>());
+        let proj = g.alloc(1024 * 2048 * 4)?;
+        let weights: Vec<f32> = (0..1024 * 2048).map(|i| ((i % 37) as f32 - 18.0) / 37.0).collect();
+        g.put(&weights, &proj, 0)?;
+        let w = GpuTensor::new(GgmlType::F32, 1024, 2048, proj);
+        let bias = g.alloc(1024 * 4)?;
+        g.put(&row[..1024], &bias, 0)?;
+        let reference = g.alloc(1024 * 4)?;
+        g.gemv(&w, emb.addr(), reference.addr())?;
+        g.bias_add(reference.addr(), bias.addr(), 1, 1024)?;
+        let x = g.alloc(2048 * 4)?;
+        let step = g.alloc(16)?;
+        let rope = g.alloc(32)?;
+        let head = g.alloc(4)?;
+        for q in [0, 1, 14] {
+            g.tts_predict_input(emb.addr(), w.ptr, bias.addr(), x.addr(), step.addr(), rope.addr(), head.addr(), q)?;
+            assert_eq!(g.get::<i32>(&head, 0, 1)?, [q as i32 * 2048]);
+            if q == 0 {
+                assert_eq!(g.get::<f32>(&x, 0, 2048)?, row);
+                assert_eq!(g.get::<i32>(&step, 0, 4)?, [0, 0, 1, 0]);
+                assert_eq!(g.get::<i32>(&rope, 0, 4)?, [0, 0, 1, 0]);
+            } else {
+                let p = q as i32 + 1;
+                assert_eq!(g.get::<i32>(&step, 0, 2)?, [p, 0]);
+                assert_eq!(g.get::<i32>(&rope, 0, 8)?, [p, 0, p, 0, p, 0, 0, 0]);
+                let expected = g.get::<f32>(&reference, 0, 1024)?;
+                assert!(g.get::<f32>(&x, 0, 1024)?.iter().zip(expected).all(|(a, b)| *a == b));
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -264,6 +264,8 @@ impl HostSignal {
 pub type SignalWaiter = std::sync::Arc<dyn Fn(HostSignal) -> anyhow::Result<()> + Send + Sync>;
 
 pub trait Backend: Send {
+    /// Allow a backend to avoid cross-stream joins for the small audio decode matrices.
+    fn tune_audio_decode(&mut self) {}
     /// "cuda", "vulkan" or "hip".
     fn name(&self) -> &'static str;
     /// The GPU's name as the driver reports it.
@@ -734,6 +736,14 @@ pub trait Backend: Send {
     /// Greedy sample (temp <= 0) over the full logits row with penalties from `a.hist[..a.hist_len]`; writes the
     /// token id to `a.out` and appends it to the history when `a.track`. `Ok(false)` when unsupported.
     fn sample_greedy(&self, _a: &SampleArgs) -> anyhow::Result<bool> { Ok(false) }
+    /// Qwen3-TTS CUDA graph input: initial two rows or a projected codec row and its position.
+    fn tts_predict_input(&self, _src: u64, _proj: u64, _bias: u64, _x: u64, _step: u64, _rope: u64, _head: u64, _q: usize) -> anyhow::Result<()> {
+        anyhow::bail!("TTS predictor fusion unavailable")
+    }
+    fn tts_sample_feedback(&self, _logits: u64, _rng: u64, _out: u64, _codec: u64, _feedback: u64, _embedding: u64) -> anyhow::Result<()> {
+        anyhow::bail!("TTS feedback fusion unavailable")
+    }
+
     /// Sample over a small candidate window (`n + extra <= MAX_SAMPLE_CANDIDATES`): penalties, temperature, top-k,
     /// top-p, min-p and the xorshift draw in one kernel. `Ok(false)` when unsupported.
     fn sample_candidates(&self, _a: &SampleArgs) -> anyhow::Result<bool> { Ok(false) }

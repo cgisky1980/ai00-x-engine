@@ -10481,7 +10481,8 @@ extern "C" __global__ void sample_full(const float* logits, int n, float temp, u
 extern "C" __global__ void sample_candidates(const float* logits, int base, int n, int extra, const int* hist, int hist_len,
                                              int last_n, float repeat, float presence, float frequency, float temp,
                                              int top_k, float top_p, float min_p, unsigned long long* rng, int* out,
-                                             int* dhist, int dslot, int track, int cap, int M) {
+                                             int* dhist, int dslot, int track, int cap, int M,
+                                             const float* codec, float* feedback, float* embedding) {
     extern __shared__ unsigned char smem[];
     float* sw = (float*)smem;
     int* si = (int*)(sw + M);
@@ -10562,12 +10563,15 @@ extern "C" __global__ void sample_candidates(const float* logits, int base, int 
             __syncthreads();
         }
     }
+    __shared__ int sampled;
     if (tid == 0) {
+        // Keep early exits inside the draw: the whole block participates in codec feedback.
+        auto draw = [&]() -> int {
         int nz = 0;
         // Only the top-k prefix can participate in the draw (typically 50 of 2048).
         int limit = top_k > 0 && top_k < m ? top_k : m;
         while (nz < limit && sw[nz] > 0.0f) nz++;
-        if (nz == 0) { out[0] = -1; return; }
+        if (nz == 0) return -1;
         int kc = nz;
         float total = 0.0f;
         for (int j = 0; j < kc; j++) total += sw[j];
@@ -10584,9 +10588,12 @@ extern "C" __global__ void sample_candidates(const float* logits, int base, int 
             while (t < kp && sw[t] >= wmin) t++;
             kp = t;
         }
-        if (kp <= 0) { out[0] = -1; return; }
-        float sum = 0.0f;
-        for (int j = 0; j < kp; j++) sum += sw[j];
+        if (kp <= 0) return -1;
+        float sum = acc;
+        if (kp != np) {
+            sum = 0.0f;
+            for (int j = 0; j < kp; j++) sum += sw[j];
+        }
         unsigned long long r = *rng;
         r ^= r << 13; r ^= r >> 7; r ^= r << 17;
         *rng = r;
@@ -10597,9 +10604,38 @@ extern "C" __global__ void sample_candidates(const float* logits, int base, int 
             rr -= sw[j];
             if (rr < 0.0f) { pick = si[j]; break; }
         }
-        out[0] = pick;
-        if (track && dslot >= 0 && dslot < cap) dhist[dslot] = pick;
+        return pick;
+        };
+        sampled = draw();
+        out[0] = sampled;
+        if (track && sampled >= 0 && dslot >= 0 && dslot < cap) dhist[dslot] = sampled;
     }
+    if (codec) {
+        __syncthreads();
+        for (int j = tid; j < 2048; j += nt) {
+            float v = (unsigned)sampled < 2048u ? codec[sampled * 2048 + j] : 0.0f;
+            feedback[j] += v;
+            if (embedding) embedding[j] = v;
+        }
+    }
+}
+
+// One warp per output row, multiple rows per block. Preserve the F32 GEMV
+// accumulation order. The first block also sets the next codebook's position.
+extern "C" __global__ void tts_predict_input(const float* src, const float* proj, const float* bias,
+                                            float* x, int* step, int* rope, int* head, int q) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0) *head = q * 2048;
+    if (q == 0) {
+        if (i < 2048) x[i] = src[i];
+        if (i < 4) step[i] = rope[i] = (i == 2);
+        return;
+    }
+    if (i < 2) step[i] = i == 0 ? q + 1 : 0;
+    if (i < 8) rope[i] = i < 6 && !(i & 1) ? q + 1 : 0;
+    int row = i >> 5;
+    gemv_row<0, 1024, false>((const u8*)(proj + row * 2048), src, x, row, 2048);
+    if ((i & 31) == 0) x[row] += bias[row];
 }
 
 // ---- Qwen3-TTS code2wav decoder ----

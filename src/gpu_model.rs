@@ -4284,43 +4284,36 @@ impl<'a> GpuModel<'a> {
 
     /// Fixed Qwen3-TTS predictor schedule. Capture only after the first frame has
     /// allocated KV and RoPE tables. All inputs, including positions, live in VRAM.
-    pub(crate) fn predictor_schedule(&self) -> anyhow::Result<Option<Buf>> {
+    pub(crate) fn predictor_graph_ok(&self) -> bool {
         if self.gpu.name() != "cuda" || !self.has_head_slice() || !self.forward_graph_allowed()
             || self.worker.is_some() || self.next.is_some() || self.windowed(self.cur)
             || self.kv_rows() < 16 || self.rope_offset != 0 || self.m.cfg.mrope_sections.is_some()
             || !self.layers.iter().all(|l| matches!(l.mixer, Mixer::Attn { .. }))
             || !self.rows.is_empty() || self.m.cfg.n_embd != 1024
-        { return Ok(None); }
-        let mut data = Vec::new();
-        for q in 0..15 {
-            let p = if q == 0 { 0 } else { q + 1 };
-            data.extend_from_slice(&[q * 2048i32, p, 0, if q == 0 { 1 } else { p }, 0, p, 0, 0, 0]);
-        }
-        let buf = self.gpu.alloc(data.len() * 4)?;
-        self.gpu.put(&data, &buf, 0)?;
-        Ok(Some(buf))
+        { return false; }
+        true
     }
 
-    pub(crate) fn predictor_forward(&mut self, emb: &Buf, schedule: &Buf, q: usize) -> anyhow::Result<()> {
+    pub(crate) fn predictor_forward(&mut self, emb: &Buf, proj: &GpuTensor, bias: &Buf, q: usize) -> anyhow::Result<()> {
         // Dense causal attention overwrites every visible KV row before reading it.
         // Replay starts at position zero, so no full-cache clear is needed per frame.
         if q == 0 { self.pos = 0; }
         let nt = if q == 0 { 2 } else { 1 };
-        let offset = q * 9 * 4;
         let g = &self.gpu;
-        g.dtod(schedule, offset, &self.bufs["head_base"], 0, 4)?;
-        g.dtod(schedule, offset + 4, &self.step_buf, 0, nt * 8)?;
-        if q == 0 {
-            g.dtod(schedule, offset + 4, &self.rope_buf, 0, 16)?;
-        } else {
-            g.dtod(schedule, offset + 4, &self.mrope_buf, 0, 32)?;
-        }
-        g.dtod(emb, 0, &self.x, 0, nt * self.m.cfg.n_embd * 4)?;
+        let rope = if q == 0 { &self.rope_buf } else { &self.mrope_buf };
+        g.tts_predict_input(emb.addr(), proj.ptr, bias.addr(), self.x.addr(), self.step_buf.addr(),
+            rope.addr(), self.bufs["head_base"].addr(), q)?;
         self.mrope = q != 0;
         let result = self.forward(nt, gq_min(self.pos, nt), None);
         self.mrope = false;
         result?;
         self.after_forward(nt)
+    }
+
+    pub(crate) fn predictor_feedback(&self, smp: &GpuSampler, q: usize, codes: &Buf, codec: &GpuTensor, feedback: &Buf, tmp: &Buf) -> anyhow::Result<()> {
+        let logits = self.logits.addr() + if q == 0 { 2048 * 4 } else { 0 };
+        self.gpu.tts_sample_feedback(logits, smp.rng.addr(), codes.addr() + (q * 4) as u64, codec.ptr,
+            feedback.addr(), if q == 14 { 0 } else { tmp.addr() })
     }
 
     pub(crate) fn reseed_predictor(&self, sampler: &GpuSampler, rng: u64) -> anyhow::Result<()> {
