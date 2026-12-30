@@ -102,6 +102,33 @@ pub struct KvMemStats {
     pub spill_writes: u64,
     pub spill_reads: u64,
     pub spill_evictions: u64,
+    /// Bytes of the trailing partial blocks (outside the store budget, kept per workspace).
+    pub tail_bytes: usize,
+    /// Bytes of the workspace token histories (`4 B` per token).
+    pub workspace_token_bytes: usize,
+    /// Bytes of the Mean-K index held by the in-memory blocks (included in `store_bytes`).
+    pub index_bytes: usize,
+    /// Exact tracked host bytes: `store_bytes + tail_bytes + workspace_token_bytes`.
+    pub accounted_bytes: usize,
+}
+
+/// Directory entry of one sealed logical block: the block id it lives under plus a fingerprint of its tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirEntry {
+    bid: u32,
+    hash: u64,
+}
+
+/// FNV-1a fingerprint of a block's token sequence (lets a divergence reuse blocks whose tokens did not change).
+fn token_hash(tokens: &[u32]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &t in tokens {
+        for b in t.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h ^ (tokens.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
 struct Workspace {
@@ -109,8 +136,11 @@ struct Workspace {
     owner: u64,
     /// All ingested tokens (the prefix history used for workspace matching).
     tokens: Vec<u32>,
-    /// Sealed blocks live in `store` under keys `(id, 0..sealed_blocks)`; some may have been evicted.
-    sealed_blocks: usize,
+    /// Sealed block directory, indexed by logical block number: `Some(entry)` = live block under key
+    /// `(id, entry.bid)` (some may have been evicted to the spill file); `None` = a slot still waiting to be appended.
+    dir: Vec<Option<DirEntry>>,
+    /// Next monotonic block id handed out in incremental mode.
+    next_bid: u32,
     /// Trailing partial block (< block_tokens) kept out of the evictable store.
     tail: Option<Arc<KvBlock>>,
     last_used: u64,
@@ -126,6 +156,8 @@ pub struct KvMemManager {
     next_ws: u64,
     tick: u64,
     stats: KvMemStats,
+    /// Content-matched block reuse across a divergence (off: truncate the whole suffix at the divergence boundary).
+    incremental: bool,
 }
 
 impl KvMemManager {
@@ -142,8 +174,22 @@ impl KvMemManager {
         let fp = spill::fingerprint(&geom, cfg.block_tokens, &sample, slot_bytes);
         let store = BlockStore::with_spill(cpu_bytes, cfg.nvme_dir.as_deref(), cfg.nvme_bytes, slot_bytes, fp)?;
         let stats = KvMemStats { store_budget_bytes: cpu_bytes, ..Default::default() };
-        Ok(KvMemManager { cfg, geom, sample, store, workspaces: HashMap::new(), next_ws: 1, tick: 0, stats })
+        Ok(KvMemManager { cfg, geom, sample, store, workspaces: HashMap::new(), next_ws: 1, tick: 0, stats, incremental: false })
     }
+
+    /// Enables or disables content-matched block reuse across a divergence (`STRATA_KVMEM_INCREMENTAL`). When
+    /// enabled, complete blocks whose tokens are unchanged keep their entry instead of being dropped; blocks whose
+    /// tokens changed are retired (removed from memory and spill) and appended again. Off by default (truncate path).
+    pub fn set_incremental(&mut self, on: bool) {
+        self.incremental = on;
+        if on {
+            for ws in self.workspaces.values_mut() {
+                let next = ws.dir.iter().flatten().map(|e| e.bid + 1).max().unwrap_or(0).max(ws.next_bid);
+                ws.next_bid = next;
+            }
+        }
+    }
+    pub fn incremental(&self) -> bool { self.incremental }
 
     pub fn config(&self) -> &KvMemConfig { &self.cfg }
     pub fn geom(&self) -> &KvGeom { &self.geom }
@@ -169,20 +215,72 @@ impl KvMemManager {
         let id = self.next_ws;
         self.next_ws += 1;
         let tick = self.next_tick();
-        self.workspaces.insert(id, Workspace { id, owner, tokens: Vec::new(), sealed_blocks: 0, tail: None, last_used: tick });
+        self.workspaces.insert(id, Workspace { id, owner, tokens: Vec::new(), dir: Vec::new(), next_bid: 0, tail: None, last_used: tick });
         id
     }
 
     fn truncate_workspace(&mut self, ws_id: u64, keep_tokens: usize) {
         let bsz = self.cfg.block_tokens;
-        let Some(ws) = self.workspaces.get_mut(&ws_id) else { return; };
         let keep_blocks = keep_tokens / bsz;
-        let old_blocks = ws.sealed_blocks;
-        ws.tokens.truncate(keep_tokens);
-        ws.sealed_blocks = keep_blocks;
-        ws.tail = None;
-        for bi in keep_blocks..old_blocks {
-            self.store.remove((ws_id, bi as u32));
+        let mut dead = Vec::new();
+        if let Some(ws) = self.workspaces.get_mut(&ws_id) {
+            ws.tokens.truncate(keep_tokens);
+            if ws.dir.len() > keep_blocks {
+                dead.extend(ws.dir.drain(keep_blocks..).flatten().map(|e| e.bid));
+            }
+            ws.tail = None;
+        }
+        for bid in dead {
+            self.store.remove((ws_id, bid));
+        }
+    }
+
+    /// Rebuilds `ws_id`'s block directory for target history `ids` after a divergence at block boundary `aligned`.
+    ///
+    /// Complete blocks inside the matched prefix stay live; later complete blocks are reused when an old live block
+    /// carries the same token content; slots without a match become `None` (to be appended); every old block that is
+    /// no longer referenced is removed from memory and the spill file (its KV belongs to the old context and must
+    /// never be selected again).
+    fn rewrite_dir_for(&mut self, ws_id: u64, ids: &[u32], aligned: usize) {
+        let bsz = self.cfg.block_tokens;
+        let new_total = ids.len() / bsz;
+        let aligned_blocks = aligned / bsz;
+        let dead = {
+            let Some(ws) = self.workspaces.get_mut(&ws_id) else { return; };
+            let old = std::mem::take(&mut ws.dir);
+            let mut new_dir: Vec<Option<DirEntry>> = vec![None; new_total];
+            let mut used = vec![false; old.len()];
+            // 1) Complete blocks fully inside the matched prefix stay live.
+            for k in 0..aligned_blocks.min(old.len()) {
+                if let Some(e) = old[k] {
+                    if k < new_total { new_dir[k] = Some(e); }
+                    used[k] = true;
+                }
+            }
+            // 2) Later complete blocks: reuse an old live block whose tokens match the new block content.
+            for k in aligned_blocks..new_total {
+                let h = token_hash(&ids[k * bsz..(k + 1) * bsz]);
+                let same = old.get(k).copied().flatten().filter(|e| !used[k] && e.hash == h);
+                let pick = if let Some(e) = same {
+                    Some((k, e))
+                } else {
+                    old.iter().enumerate().find(|&(oi, oe)| !used[oi] && oe.is_some_and(|e| e.hash == h)).map(|(oi, oe)| (oi, oe.unwrap()))
+                };
+                if let Some((oi, e)) = pick {
+                    used[oi] = true;
+                    new_dir[k] = Some(e);
+                }
+            }
+            // 3) Retire every old block no longer referenced.
+            let mut dead = Vec::new();
+            for (oi, oe) in old.into_iter().enumerate() {
+                if !used[oi] && let Some(e) = oe { dead.push(e.bid); }
+            }
+            ws.dir = new_dir;
+            dead
+        };
+        for bid in dead {
+            self.store.remove((ws_id, bid));
         }
     }
 
@@ -191,7 +289,8 @@ impl KvMemManager {
     /// Returns `(workspace id, matched tokens)`. When `ids` extends the stored history the whole history is kept
     /// (including a trailing partial block). When `ids` diverges inside the workspace, the workspace is truncated to
     /// the block boundary at or below the divergence so the caller re-ingests from `matched`; no common prefix starts
-    /// a new workspace.
+    /// a new workspace. With [`Self::set_incremental`] enabled, complete blocks after the divergence whose tokens are
+    /// unchanged are kept by content match, so an edit only retires the blocks whose tokens actually changed.
     pub fn match_workspace(&mut self, owner: u64, ids: &[u32]) -> anyhow::Result<(u64, usize)> {
         let mut best: Option<(u64, usize)> = None;
         for ws in self.workspaces.values() {
@@ -204,9 +303,20 @@ impl KvMemManager {
         let matched = if lcp == full {
             full
         } else {
-            let aligned = (lcp / self.cfg.block_tokens) * self.cfg.block_tokens;
-            self.truncate_workspace(ws_id, aligned);
-            aligned
+            let bsz = self.cfg.block_tokens;
+            let aligned = (lcp / bsz) * bsz;
+            if self.incremental {
+                self.rewrite_dir_for(ws_id, ids, aligned);
+                let ws = self.workspaces.get_mut(&ws_id).expect("workspace exists");
+                let covered = ws.dir.iter().take_while(|e| e.is_some()).count();
+                let matched = (covered * bsz).min(ids.len());
+                ws.tokens = ids[..matched].to_vec();
+                ws.tail = None;
+                matched
+            } else {
+                self.truncate_workspace(ws_id, aligned);
+                aligned
+            }
         };
         self.touch_ws(ws_id);
         self.refresh_stats();
@@ -214,7 +324,8 @@ impl KvMemManager {
     }
 
     /// Appends newly captured tokens and their raw K/V (`raw_k[attn_idx]` / `raw_v[attn_idx]`, f16 bits, layout
-    /// `[token][kv head][head_dim]`) to the workspace, sealing full blocks into the store.
+    /// `[token][kv head][head_dim]`) to the workspace, sealing full blocks into the store. A full block whose logical
+    /// slot already holds a content-matched block (reused after a divergence) is skipped instead of rewritten.
     pub fn append(&mut self, ws_id: u64, new_tokens: &[u32], raw_k: &[Vec<u16>], raw_v: &[Vec<u16>]) -> anyhow::Result<()> {
         let row = self.geom.row_elems();
         let n_attn = self.geom.n_attn;
@@ -225,9 +336,9 @@ impl KvMemManager {
             ensure!(raw_k[ai].len() == want && raw_v[ai].len() == want,
                 "kvmem append: layer {ai} has {} K / {} V values, expected {want}", raw_k[ai].len(), raw_v[ai].len());
         }
-        let (mut tail, mut sealed, cur_tokens) = {
+        let (mut tail, mut dir, mut next_bid, cur_tokens) = {
             let ws = self.workspaces.get(&ws_id).ok_or_else(|| anyhow::anyhow!("kvmem: unknown workspace {ws_id}"))?;
-            (ws.tail.clone(), ws.sealed_blocks, ws.tokens.len())
+            (ws.tail.clone(), ws.dir.clone(), ws.next_bid, ws.tokens.len())
         };
         ensure!(cur_tokens + new_tokens.len() <= self.cfg.workspace_tokens,
             "kvmem: workspace {ws_id} would exceed {} tokens ({cur_tokens} + {})", self.cfg.workspace_tokens, new_tokens.len());
@@ -240,8 +351,8 @@ impl KvMemManager {
         while off < new_tokens.len() {
             let have = tail.as_ref().map_or(0, |t| t.len());
             let take = (bsz - have).min(new_tokens.len() - off);
-            let mut k = Vec::with_capacity(n_attn);
-            let mut v = Vec::with_capacity(n_attn);
+            let mut kk_list = Vec::with_capacity(n_attn);
+            let mut vv_list = Vec::with_capacity(n_attn);
             for ai in 0..n_attn {
                 let mut kk = Vec::with_capacity((have + take) * row);
                 let mut vv = Vec::with_capacity((have + take) * row);
@@ -251,18 +362,39 @@ impl KvMemManager {
                 }
                 kk.extend_from_slice(&raw_k[ai][off * row..(off + take) * row]);
                 vv.extend_from_slice(&raw_v[ai][off * row..(off + take) * row]);
-                k.push(kk);
-                v.push(vv);
+                kk_list.push(kk);
+                vv_list.push(vv);
             }
             let mut toks = tail.as_ref().map_or_else(Vec::new, |t| t.tokens.clone());
             toks.extend_from_slice(&new_tokens[off..off + take]);
-            let key = (ws_id, sealed as u32);
-            let block = KvBlock::new(key, toks, sealed * bsz, k, v, &self.sample, &self.geom)?;
-            if block.len() == bsz {
-                self.store.insert(block, &HashSet::new())?;
-                sealed += 1;
+            let logical = (cur_tokens + off - have) / bsz;
+            if dir.len() <= logical {
+                dir.resize(logical + 1, None);
+            }
+            if toks.len() == bsz {
+                let h = token_hash(&toks);
+                let existing = dir[logical];
+                if existing.is_some_and(|e| e.hash == h) {
+                    // Content-matched block already in place (reused after a divergence): skip the rewrite.
+                } else {
+                    if let Some(e) = existing {
+                        self.store.remove((ws_id, e.bid));
+                    }
+                    let bid = if self.incremental {
+                        let b = next_bid;
+                        next_bid += 1;
+                        b
+                    } else {
+                        logical as u32
+                    };
+                    let block = KvBlock::new((ws_id, bid), toks, logical * bsz, kk_list, vv_list, &self.sample, &self.geom)?;
+                    self.store.insert(block, &HashSet::new())?;
+                    dir[logical] = Some(DirEntry { bid, hash: h });
+                }
                 tail = None;
             } else {
+                let bid = if self.incremental { next_bid } else { logical as u32 };
+                let block = KvBlock::new((ws_id, bid), toks, logical * bsz, kk_list, vv_list, &self.sample, &self.geom)?;
                 tail = Some(Arc::new(block));
             }
             off += take;
@@ -270,7 +402,8 @@ impl KvMemManager {
         let tick = self.next_tick();
         let ws = self.workspaces.get_mut(&ws_id).expect("checked above");
         ws.tokens.extend_from_slice(new_tokens);
-        ws.sealed_blocks = sealed;
+        ws.dir = dir;
+        ws.next_bid = next_bid;
         ws.tail = tail;
         ws.last_used = tick;
         self.stats.appends += 1;
@@ -287,12 +420,16 @@ impl KvMemManager {
     /// Like `plan`, with the sink target overridden (at least the system prefix, so a long system/tools block is not
     /// dropped from the view). The override is clamped to `budget_tokens`.
     pub fn plan_with_sink(&mut self, ws_id: u64, query: &QueryVectors, query_len: usize, ctx: usize, sink_tokens: usize) -> anyhow::Result<ViewPlan> {
-        let sealed = self.workspaces.get(&ws_id).ok_or_else(|| anyhow::anyhow!("kvmem: unknown workspace {ws_id}"))?.sealed_blocks;
-        let mut blocks: Vec<Arc<KvBlock>> = Vec::with_capacity(sealed + 1);
-        for bi in 0..sealed {
-            if let Some(b) = self.store.plan_block((ws_id, bi as u32)) { blocks.push(b); }
+        let (keys, tail) = {
+            let ws = self.workspaces.get(&ws_id).ok_or_else(|| anyhow::anyhow!("kvmem: unknown workspace {ws_id}"))?;
+            let keys: Vec<BlockKey> = ws.dir.iter().flatten().map(|e| (ws_id, e.bid)).collect();
+            (keys, ws.tail.clone())
+        };
+        let mut blocks: Vec<Arc<KvBlock>> = Vec::with_capacity(keys.len() + 1);
+        for key in keys {
+            if let Some(b) = self.store.plan_block(key) { blocks.push(b); }
         }
-        if let Some(t) = self.workspaces.get(&ws_id).and_then(|w| w.tail.clone()) { blocks.push(t); }
+        if let Some(t) = tail { blocks.push(t); }
         let mut cfg = self.cfg.plan_config();
         cfg.sink_tokens = sink_tokens.min(cfg.budget_tokens);
         let mut plan = plan_view(&blocks, &cfg, query, self.geom.nkv, self.geom.head_dim, query_len, ctx);
@@ -321,7 +458,7 @@ impl KvMemManager {
 
     fn refresh_stats(&mut self) {
         self.stats.workspaces = self.workspaces.len();
-        self.stats.sealed_blocks = self.workspaces.values().map(|w| w.sealed_blocks).sum();
+        self.stats.sealed_blocks = self.workspaces.values().map(|w| w.dir.iter().filter(|e| e.is_some()).count()).sum();
         self.stats.tail_blocks = self.workspaces.values().filter(|w| w.tail.is_some()).count();
         self.stats.store_blocks = self.store.len();
         self.stats.store_bytes = self.store.used_bytes();
@@ -333,6 +470,12 @@ impl KvMemManager {
         self.stats.spill_writes = self.store.spill_writes();
         self.stats.spill_reads = self.store.spill_reads();
         self.stats.spill_evictions = self.store.spill_evictions();
+        let tail_bytes: usize = self.workspaces.values().filter_map(|w| w.tail.as_ref()).map(|t| t.bytes).sum();
+        let workspace_token_bytes: usize = self.workspaces.values().map(|w| w.tokens.len() * 4).sum();
+        self.stats.tail_bytes = tail_bytes;
+        self.stats.workspace_token_bytes = workspace_token_bytes;
+        self.stats.index_bytes = self.store.index_bytes();
+        self.stats.accounted_bytes = self.stats.store_bytes + tail_bytes + workspace_token_bytes;
     }
 }
 
@@ -410,6 +553,11 @@ mod tests {
         assert_eq!(st.sealed_blocks, 5);
         assert_eq!(st.store_blocks, 5);
         assert_eq!(st.store_bytes, 5 * bb);
+        assert!(m.store.verify_accounting());
+        assert!(st.index_bytes > 0, "Mean-K index bytes are tracked");
+        assert_eq!(st.accounted_bytes, st.store_bytes + st.tail_bytes + st.workspace_token_bytes);
+        assert_eq!(st.tail_bytes, 0);
+        assert_eq!(st.workspace_token_bytes, 20 * 4);
         assert_eq!(m.workspace_tokens(ws).unwrap(), &tokens[..]);
 
         // Budget 12 tokens, sink 4 (block 0), recent 4 (block 4), candidates 1..3: Mean-K picks block 1.
@@ -440,6 +588,11 @@ mod tests {
         assert_eq!(m.stats().sealed_blocks, 5);
         assert_eq!(m.stats().tail_blocks, 1);
         assert_eq!(m.workspace_tokens(ws).unwrap().len(), 22);
+        let st2 = m.stats();
+        assert!(st2.tail_bytes > 0, "the trailing partial block is accounted");
+        assert_eq!(st2.accounted_bytes, st2.store_bytes + st2.tail_bytes + st2.workspace_token_bytes);
+        assert_eq!(st2.workspace_token_bytes, 22 * 4);
+        assert!(m.store.verify_accounting());
         let plan = m.plan(ws, &query_selecting_block1(&g), 4, 64).unwrap();
         assert!(plan.view_tokens <= 12);
         assert!(plan.blocks.iter().map(|b| b.key.1).collect::<Vec<_>>().windows(2).all(|w| w[0] < w[1]));
@@ -500,5 +653,69 @@ mod tests {
         m3.append(ws4, &tokens[..8], &k, &v).unwrap();
         let (k, v) = raw_for(&tokens[8..9], &geom());
         assert!(m3.append(ws4, &tokens[8..9], &k, &v).is_err());
+    }
+
+    #[test]
+    fn incremental_reuses_unchanged_blocks_across_divergence() {
+        let g = geom();
+        let c = cfg(4);
+        let mut m = KvMemManager::new(c, g.clone()).unwrap();
+        m.set_incremental(true);
+        assert!(m.incremental());
+        let tokens: Vec<u32> = (0..20).collect();
+        let (ws, matched) = m.match_workspace(7, &tokens).unwrap();
+        assert_eq!(matched, 0);
+        let (k, v) = raw_for(&tokens, &g);
+        m.append(ws, &tokens, &k, &v).unwrap();
+        assert_eq!(m.stats().sealed_blocks, 5);
+        for bid in 0..5u32 {
+            assert!(m.store.contains((ws, bid)), "block {bid} present");
+        }
+
+        // Edit block 1 only ([4..8] -> [100..104]); blocks 0, 2, 3, 4 keep their tokens.
+        let mut edited: Vec<u32> = tokens[..4].to_vec();
+        edited.extend([100, 101, 102, 103]);
+        edited.extend_from_slice(&tokens[8..]);
+        let (ws2, matched) = m.match_workspace(7, &edited).unwrap();
+        assert_eq!(ws2, ws);
+        // Block 0 is kept, block 1 is retired, blocks 2..4 are reused; the contiguous prefix stops at block 1.
+        assert_eq!(matched, 4);
+        assert!(m.store.contains((ws, 0)));
+        assert!(!m.store.contains((ws, 1)), "stale block retired from memory and spill");
+        assert!(m.store.contains((ws, 2)) && m.store.contains((ws, 3)) && m.store.contains((ws, 4)), "unchanged blocks survive");
+        assert_eq!(m.workspace_tokens(ws).unwrap(), &edited[..4]);
+        assert_eq!(m.stats().sealed_blocks, 4);
+
+        // Append the remainder: block 1 is created under a fresh block id while the reused blocks are skipped.
+        let (k, v) = raw_for(&edited[4..], &g);
+        m.append(ws, &edited[4..], &k, &v).unwrap();
+        assert_eq!(m.workspace_tokens(ws).unwrap(), &edited[..]);
+        let st = m.stats();
+        assert_eq!(st.sealed_blocks, 5);
+        assert_eq!(st.store_blocks, 5);
+        assert!(m.store.contains((ws, 5)), "replacement block gets a fresh id");
+        assert!(!m.store.contains((ws, 1)));
+        // The reused block 2 (tokens 8..12, value 50) is still selectable by Mean-K; retired block 1 is not.
+        let plan = m.plan(ws, &query_selecting_block1(&g), 4, 64).unwrap();
+        let keys: Vec<u32> = plan.blocks.iter().map(|b| b.key.1).collect();
+        assert!(keys.contains(&2), "reused block 2 selected: {keys:?}");
+        assert!(!keys.contains(&1), "retired block never selected: {keys:?}");
+        assert_eq!(plan.view_tokens, 12);
+        assert!(m.store.verify_accounting());
+        // Re-running match with the same edited history is an exact prefix hit.
+        assert_eq!(m.match_workspace(7, &edited).unwrap(), (ws, 20));
+
+        // A second edit (block 3 only) keeps blocks 0..2 and reuses block 4, retiring only the old block 3.
+        let mut edited2 = edited.clone();
+        edited2[12..16].copy_from_slice(&[200, 201, 202, 203]);
+        let (ws3, matched) = m.match_workspace(7, &edited2).unwrap();
+        assert_eq!((ws3, matched), (ws, 12));
+        assert!(m.store.contains((ws, 2)) && m.store.contains((ws, 4)) && m.store.contains((ws, 5)), "blocks 2, 4, 5 survive");
+        assert!(!m.store.contains((ws, 3)), "old block 3 retired");
+        let (k, v) = raw_for(&edited2[12..], &g);
+        m.append(ws, &edited2[12..], &k, &v).unwrap();
+        assert_eq!(m.workspace_tokens(ws).unwrap(), &edited2[..]);
+        assert_eq!(m.stats().sealed_blocks, 5);
+        assert_eq!(m.stats().store_blocks, 5);
     }
 }

@@ -48,6 +48,11 @@ KVMem 把长对话历史保存在主机内存（可溢出到磁盘 `STRATKM` 文
   `reused_prefix_tokens`、`ingest_ms`、`retrieve_ms`、`assemble_ms`、`install_ms`、`replay_ms`、`fallback`。
 - `GET /api/stats` 的 `kvmem` 对象包含 workspace/块/存储/溢出统计、请求数与回退数。
 - `STRATA_KVMEM_TRACE=1` 在日志中打印每次检索的视图构成与各阶段耗时（含 `pinned staging true/false`）。
+- `STRATA_KVMEM_INCREMENTAL=1` 开启**增量块复用**（默认关）：请求历史与已有 workspace 分叉时，不再从分叉块开始的
+  整段后缀截断重灌，而是按 token 内容指纹保留未变化的整块、只退役（从内存与溢出文件移除）内容变化的块并把新块追加
+  进去，新块使用单调递增的块号；未变化的块继续参与 Mean-K 检索。被保留块的 KV 产生于旧因果上下文（近似，与 HKV
+  `update_diff` 同类取舍），开启前应先在目标任务上验证质量；混合模型的循环层仍按「完整历史末状态」近似，不受此开关
+  影响。关闭时保持原有截断路径。
 
 ## 当前限制
 
@@ -56,3 +61,9 @@ KVMem 把长对话历史保存在主机内存（可溢出到磁盘 `STRATKM` 文
 - `--parallel > 1` 多槽、QSA/PLE、图像/M-RoPE 尚未支持。
 - `STRATKM` 溢出文件是运行时二级缓存（进程内有效，重启清空），跨进程 workspace 持久化/暖启动尚未实现。
 - 视图安装目前每次重建（未做差分更新与分层双缓冲流水）。
+- Mean-K 索引按 f16 存储（每元素 2 B）。HKV 式 Super-Box 上界剪枝暂未采用：本引擎的 Mean-K 分数是跨候选块的
+  softmax 归一化均值，分母依赖全部候选块，不像 HKV 的 QSAIndexer `relu(q·k)` 分数那样可以逐块独立上界剪枝；若要
+  上界剪枝需要更换打分公式并重新做 Phase 0 质量验证。
+- `STRATKM` v2 布局：文件头占满 4 KiB（槽偏移 4 KiB 对齐）、槽大小为 4 KiB 的倍数、每记录带 8 字节 FNV-1a 校验和
+  （`[len u32][payload][checksum u64]`），连续槽合并为单次读（≤64 槽或 8 MiB）；读回不释放槽，块再次被逐出时不重复
+  写盘。校验失败按错误处理（请求回退原路径），不会使用损坏数据。

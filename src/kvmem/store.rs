@@ -44,6 +44,15 @@ impl BlockStore {
 
     pub fn budget_bytes(&self) -> usize { self.budget_bytes }
     pub fn used_bytes(&self) -> usize { self.used_bytes }
+    /// Bytes of Mean-K index held by the in-memory blocks (f16, `2 B` per element).
+    pub fn index_bytes(&self) -> usize {
+        self.entries.values().map(|e| e.block.mean_k.iter().map(|m| m.len() * 2).sum::<usize>()).sum()
+    }
+    /// Cross-checks the byte counter against the cached entries and the LRU index (exact accounting invariant).
+    pub fn verify_accounting(&self) -> bool {
+        let sum = self.entries.values().map(|e| e.bytes).sum::<usize>();
+        sum == self.used_bytes && self.by_use.len() == self.entries.len()
+    }
     pub fn evictions(&self) -> u64 { self.evictions }
     pub fn len(&self) -> usize { self.entries.len() }
     pub fn is_empty(&self) -> bool { self.entries.is_empty() && self.spill.as_ref().is_none_or(|s| s.used_slots() == 0) }

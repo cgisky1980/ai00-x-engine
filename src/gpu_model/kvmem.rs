@@ -241,7 +241,11 @@ impl GpuModel<'_> {
             cfg.recent_tokens = cfg.recent_tokens.min(cfg.budget_tokens);
         }
         let geom = KvGeom { n_attn: attn_layers.len(), nkv: c.n_head_kv, head_dim: c.head_dim, n_rot: c.n_rot, rope_base: c.rope_base };
-        let mgr = KvMemManager::new(cfg, geom.clone())?;
+        let mut mgr = KvMemManager::new(cfg, geom.clone())?;
+        if std::env::var("STRATA_KVMEM_INCREMENTAL").is_ok_and(|v| v != "0") {
+            mgr.set_incremental(true);
+            crate::say!("kvmem: incremental block reuse enabled (STRATA_KVMEM_INCREMENTAL)");
+        }
         let mut layer_to_attn = vec![None; c.n_layer];
         for (ai, &i) in attn_layers.iter().enumerate() {
             if self.first + i < layer_to_attn.len() { layer_to_attn[self.first + i] = Some(ai); }

@@ -21,6 +21,19 @@ const HEADER_LEN: usize = ALIGN;
 /// bytes, whichever comes first.
 const MAX_COALESCE_SLOTS: usize = 64;
 const MAX_COALESCE_BYTES: usize = 8 << 20;
+/// Each slot record ends with an 8-byte checksum of the encoded payload (`[len u32][payload][checksum u64]`).
+const RECORD_TRAILER: usize = 8;
+
+/// Non-cryptographic 64-bit checksum (FNV-1a over the payload, mixed with its length) used to reject corrupt or
+/// tampered slot payloads fail-closed before decoding.
+fn record_checksum(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^ (data.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
 
 /// Stable fingerprint of the block layout the file holds (geometry, block size, sampled layers, slot size).
 pub fn fingerprint(geom: &super::block::KvGeom, block_tokens: usize, sample: &[usize], slot_bytes: usize) -> u64 {
@@ -137,7 +150,7 @@ impl SpillStore {
     /// Writes `block` into a slot (replacing any old copy of the same key). Returns false when the block does not fit.
     pub fn put(&mut self, block: &KvBlock) -> anyhow::Result<bool> {
         let data = encode_block(block)?;
-        if 4 + data.len() > self.slot_bytes {
+        if 4 + data.len() + RECORD_TRAILER > self.slot_bytes {
             return Ok(false);
         }
         if self.map.contains_key(&block.key) {
@@ -148,9 +161,10 @@ impl SpillStore {
         self.file.seek(SeekFrom::Start(off))?;
         self.file.write_all(&(data.len() as u32).to_le_bytes())?;
         self.file.write_all(&data)?;
+        self.file.write_all(&record_checksum(&data).to_le_bytes())?;
         let tick = self.tick + 1;
         self.tick = tick;
-        self.map.insert(block.key, SpillLoc { slot, bytes: (4 + data.len()) as u32, last_used: tick });
+        self.map.insert(block.key, SpillLoc { slot, bytes: (4 + data.len() + RECORD_TRAILER) as u32, last_used: tick });
         self.metas.insert(block.key, BlockMeta { len: block.tokens.len(), pos0: block.pos0, mean_k: block.mean_k.clone(), bytes: block.bytes });
         self.by_use.insert(tick, block.key);
         self.writes += 1;
@@ -207,8 +221,11 @@ impl SpillStore {
                 let off = (slot - req[i].0) as usize * slot_bytes;
                 let rec = &buf[off..off + slot_bytes];
                 let n = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as usize;
-                ensure!(n > 0 && 4 + n <= slot_bytes, "kvmem nvme: corrupt slot length {n}");
-                out.push((key, decode_block(key, &rec[4..4 + n])?));
+                ensure!(n > 0 && 4 + n + RECORD_TRAILER <= slot_bytes, "kvmem nvme: corrupt slot length {n} in slot {slot}");
+                let payload = &rec[4..4 + n];
+                let stored = u64::from_le_bytes(rec[4 + n..4 + n + RECORD_TRAILER].try_into().unwrap());
+                ensure!(record_checksum(payload) == stored, "kvmem nvme: checksum mismatch in slot {slot}");
+                out.push((key, decode_block(key, payload)?));
             }
             i = j;
         }
@@ -424,6 +441,27 @@ mod tests {
         let got = s.read_many(&[(1, 0), (1, 2)]).unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(s.reads() - before, 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn corrupt_slot_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("strata_kvmem_spill_corrupt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = geom();
+        let sample = sample_layers(g.n_attn, &LayerSample::All);
+        let b0 = block((1, 0), 7);
+        let slot = (b0.bytes + 512).next_multiple_of(ALIGN);
+        let fp = fingerprint(&g, 4, &sample, slot);
+        let mut s = SpillStore::open(&dir, slot, 2, fp).unwrap();
+        assert!(s.put(&b0).unwrap());
+        // Flip one payload byte on disk (past the 4-byte record length).
+        let mut f = std::fs::OpenOptions::new().write(true).open(s.path()).unwrap();
+        f.seek(SeekFrom::Start((HEADER_LEN as u64) + 8)).unwrap();
+        f.write_all(&[0xff]).unwrap();
+        f.sync_all().unwrap();
+        let err = s.read((1, 0)).unwrap_err();
+        assert!(format!("{err:#}").contains("checksum mismatch"), "unexpected error: {err:#}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
