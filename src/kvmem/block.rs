@@ -24,7 +24,8 @@ impl KvGeom {
 ///
 /// `k` is the position-independent raw key (QK-norm applied, RoPE not yet applied) and `v` is the value, both kept as
 /// f16 bits per attention layer in `[token][kv head][head_dim]` order. `mean_k` holds the Mean-K vector of each
-/// sampled attention layer (aligned with `LayerSample` resolution in [`super::index::sample_layers`]).
+/// sampled attention layer as f16 bits (aligned with `LayerSample` resolution in
+/// [`super::index::sample_layers`]).
 #[derive(Clone, Debug)]
 pub struct KvBlock {
     pub key: BlockKey,
@@ -32,7 +33,7 @@ pub struct KvBlock {
     pub pos0: usize,
     pub k: Vec<Vec<u16>>,
     pub v: Vec<Vec<u16>>,
-    pub mean_k: Vec<Vec<f32>>,
+    pub mean_k: Vec<Vec<u16>>,
     pub bytes: usize,
 }
 
@@ -55,7 +56,7 @@ impl KvBlock {
         let bytes = tokens.len() * 4
             + k.iter().map(|l| l.len() * 2).sum::<usize>()
             + v.iter().map(|l| l.len() * 2).sum::<usize>()
-            + mean_ks.iter().map(|m| m.len() * 4).sum::<usize>();
+            + mean_ks.iter().map(|m| m.len() * 2).sum::<usize>();
         Ok(KvBlock { key, tokens, pos0, k, v, mean_k: mean_ks, bytes })
     }
 
@@ -79,7 +80,7 @@ mod tests {
         assert_eq!(b.len(), 2);
         assert_eq!(b.mean_k.len(), 2);
         let kv_bytes = 2 * 2 * (2 * row) * 2; // 2 layers x 2 sides x 2 tokens x row x 2 B
-        let mean_bytes = 2 * row * 4;
+        let mean_bytes = 2 * row * 2;
         assert_eq!(b.bytes, 2 * 4 + kv_bytes + mean_bytes);
         assert!(KvBlock::new((7, 0), vec![1, 2], 0, k, v, &[0, 5], &g).is_err());
         assert!(KvBlock::new((7, 0), vec![1, 2, 3], 0, vec![vec![0u16; 2 * row], vec![0u16; 2 * row]], vec![vec![0u16; 2 * row], vec![0u16; 2 * row]], &[0], &g).is_err());

@@ -53,16 +53,44 @@ impl BlockStore {
     pub fn spill_capacity_bytes(&self) -> usize { self.spill.as_ref().map_or(0, |s| s.capacity_bytes()) }
     pub fn spill_evictions(&self) -> u64 { self.spill.as_ref().map_or(0, |s| s.evictions()) }
     pub fn spill_writes(&self) -> u64 { self.spill.as_ref().map_or(0, |s| s.writes()) }
+    pub fn spill_reads(&self) -> u64 { self.spill.as_ref().map_or(0, |s| s.reads()) }
 
     /// Returns a block from memory, loading it back from the spill file when it was evicted to disk.
+    /// The spilled copy stays on disk, so evicting this block again does not rewrite it.
     pub fn get(&mut self, key: BlockKey) -> Option<Arc<KvBlock>> {
         if let Some(e) = self.entries.get(&key) { return Some(e.block.clone()); }
-        let block = self.spill.as_mut()?.take(key).ok().flatten()?;
+        let block = self.spill.as_mut()?.read(key).ok().flatten()?;
+        Some(self.cache_loaded(key, block))
+    }
+
+    /// Loads several blocks, reading the spilled ones in coalesced runs (see [`SpillStore::read_many`]).
+    /// Returns every requested block that is in memory or in the spill file; blocks that are missing are omitted.
+    pub fn load_many(&mut self, keys: &[BlockKey]) -> anyhow::Result<HashMap<BlockKey, Arc<KvBlock>>> {
+        let mut out = HashMap::with_capacity(keys.len());
+        let mut spilled = Vec::new();
+        for &key in keys {
+            if let Some(e) = self.entries.get(&key) {
+                out.insert(key, e.block.clone());
+            } else if self.spill.as_ref().is_some_and(|s| s.contains(key)) {
+                spilled.push(key);
+            }
+        }
+        if !spilled.is_empty() {
+            let loaded = self.spill.as_mut().expect("checked above").read_many(&spilled)?;
+            for (key, block) in loaded {
+                out.insert(key, self.cache_loaded(key, block));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Caches a block loaded from the spill file (evicting LRU blocks to make room); a block that still does not fit
+    /// is handed out without caching.
+    fn cache_loaded(&mut self, key: BlockKey, block: KvBlock) -> Arc<KvBlock> {
         let bytes = block.bytes;
-        // Make room (spilling the victims further); if it still does not fit, hand out the block without caching it.
         self.evict_to_fit(bytes, &HashSet::new());
         if self.used_bytes + bytes > self.budget_bytes {
-            return Some(Arc::new(block));
+            return Arc::new(block);
         }
         let tick = self.tick + 1;
         self.tick = tick;
@@ -70,7 +98,7 @@ impl BlockStore {
         self.used_bytes += bytes;
         self.entries.insert(key, Entry { block: arc.clone(), last_used: tick, bytes });
         self.by_use.insert(tick, key);
-        Some(arc)
+        arc
     }
 
     pub fn contains(&self, key: BlockKey) -> bool {
@@ -156,10 +184,13 @@ impl BlockStore {
                 self.used_bytes -= e.bytes;
                 self.evictions += 1;
                 n += 1;
-                if let Some(sp) = self.spill.as_mut()
-                    && let Err(err) = sp.put(&e.block)
-                {
-                    crate::detail!("kvmem spill: {err:#}");
+                if let Some(sp) = self.spill.as_mut() {
+                    if sp.contains(key) {
+                        // The block was loaded from the spill file and is still backed there: just refresh recency.
+                        sp.touch(key);
+                    } else if let Err(err) = sp.put(&e.block) {
+                        crate::detail!("kvmem spill: {err:#}");
+                    }
                 }
             }
         }
@@ -219,7 +250,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let b0 = block((1, 0), 0);
         let bsize = b0.bytes;
-        let slot = (bsize + 1024).next_multiple_of(256);
+        let slot = (bsize + 1024).next_multiple_of(crate::kvmem::spill::ALIGN);
         let mut s = BlockStore::with_spill(2 * bsize, Some(&dir), 4 * slot, slot, 42).unwrap();
         let b1 = block((1, 1), 0);
         let b2 = block((1, 2), 0);
@@ -230,15 +261,26 @@ mod tests {
         assert_eq!(s.evictions(), 1);
         assert_eq!(s.spill_used_slots(), 1);
         assert_eq!(s.spill_capacity_slots(), 4);
-        // (1,0) was evicted to the spill file; `get` loads it back (spilling the next LRU block) with exact content.
+        assert_eq!(s.spill_writes(), 1);
+        // (1,0) was evicted to the spill file; `load_many` reads it back (evicting the next LRU block) with exact
+        // content and leaves the disk copy in place.
         assert!(s.contains((1, 0)));
-        let got = s.get((1, 0)).unwrap();
+        let loaded = s.load_many(&[(1, 0), (1, 1)]).unwrap();
+        assert_eq!(loaded.len(), 2, "in-memory (1,1) and spilled (1,0) are both returned");
+        let got = loaded.get(&(1, 0)).unwrap();
         assert_eq!(got.key, b0.key);
         assert_eq!(got.k, b0.k);
         assert_eq!(got.v, b0.v);
         assert_eq!(got.mean_k, b0.mean_k);
         assert!(s.entries.contains_key(&(1, 0)));
-        assert!(s.spill_used_slots() <= 1);
+        assert_eq!(s.spill_writes(), 2, "only the evicted in-memory block (1,1) is written");
+        assert_eq!(s.spill_reads(), 1);
+        assert_eq!(s.spill_used_slots(), 2);
+        // A block that is already backed by the spill file is not rewritten when evicted again.
+        assert!(s.touch((1, 2)));
+        let b3 = block((1, 3), 0);
+        s.insert(b3, &HashSet::new()).unwrap();
+        assert_eq!(s.spill_writes(), 2, "evicting spill-backed (1,0) only touches its LRU entry");
         // Removing the workspace frees memory and spill slots.
         s.remove_workspace(1);
         assert_eq!(s.spill_used_slots(), 0);

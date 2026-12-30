@@ -100,6 +100,7 @@ pub struct KvMemStats {
     pub spill_bytes: usize,
     pub spill_capacity_bytes: usize,
     pub spill_writes: u64,
+    pub spill_reads: u64,
     pub spill_evictions: u64,
 }
 
@@ -134,10 +135,10 @@ impl KvMemManager {
         let sample = sample_layers(geom.n_attn, &cfg.layers);
         ensure!(!sample.is_empty(), "kvmem: no attention layers selected for Mean-K scoring");
         let row = geom.row_elems();
-        let block_bytes = cfg.block_tokens * 4 + cfg.block_tokens * row * 2 * 2 * geom.n_attn + sample.len() * row * 4;
+        let block_bytes = cfg.block_tokens * 4 + cfg.block_tokens * row * 2 * 2 * geom.n_attn + sample.len() * row * 2;
         ensure!(cfg.cpu_bytes >= block_bytes, "kvmem: cpu_bytes {} is smaller than one block ({block_bytes} B)", cfg.cpu_bytes);
         let cpu_bytes = cfg.cpu_bytes;
-        let slot_bytes = (block_bytes + 1024).next_multiple_of(256);
+        let slot_bytes = (block_bytes + 1024).next_multiple_of(spill::ALIGN);
         let fp = spill::fingerprint(&geom, cfg.block_tokens, &sample, slot_bytes);
         let store = BlockStore::with_spill(cpu_bytes, cfg.nvme_dir.as_deref(), cfg.nvme_bytes, slot_bytes, fp)?;
         let stats = KvMemStats { store_budget_bytes: cpu_bytes, ..Default::default() };
@@ -295,11 +296,15 @@ impl KvMemManager {
         let mut cfg = self.cfg.plan_config();
         cfg.sink_tokens = sink_tokens.min(cfg.budget_tokens);
         let mut plan = plan_view(&blocks, &cfg, query, self.geom.nkv, self.geom.head_dim, query_len, ctx);
-        // Load the selected blocks that were scored from spill metadata back into memory.
-        for slot in &mut plan.blocks {
-            if slot.k.is_empty() {
-                let key = slot.key;
-                *slot = self.store.get(key).ok_or_else(|| anyhow::anyhow!("kvmem: spilled block {key:?} could not be loaded"))?;
+        // Load the selected blocks that were scored from spill metadata back into memory in coalesced reads.
+        let missing: Vec<BlockKey> = plan.blocks.iter().filter(|b| b.k.is_empty()).map(|b| b.key).collect();
+        if !missing.is_empty() {
+            let loaded = self.store.load_many(&missing)?;
+            for slot in &mut plan.blocks {
+                if slot.k.is_empty() {
+                    let key = slot.key;
+                    *slot = loaded.get(&key).cloned().ok_or_else(|| anyhow::anyhow!("kvmem: spilled block {key:?} could not be loaded"))?;
+                }
             }
         }
         for b in &plan.blocks { self.store.touch(b.key); }
@@ -326,6 +331,7 @@ impl KvMemManager {
         self.stats.spill_bytes = self.store.spill_bytes();
         self.stats.spill_capacity_bytes = self.store.spill_capacity_bytes();
         self.stats.spill_writes = self.store.spill_writes();
+        self.stats.spill_reads = self.store.spill_reads();
         self.stats.spill_evictions = self.store.spill_evictions();
     }
 }
@@ -339,7 +345,7 @@ mod tests {
     fn block_bytes(cfg: &KvMemConfig, g: &KvGeom) -> usize {
         let row = g.row_elems();
         let sample = sample_layers(g.n_attn, &cfg.layers);
-        cfg.block_tokens * 4 + cfg.block_tokens * row * 2 * 2 * g.n_attn + sample.len() * row * 4
+        cfg.block_tokens * 4 + cfg.block_tokens * row * 2 * 2 * g.n_attn + sample.len() * row * 2
     }
 
     fn cfg(block_tokens: usize) -> KvMemConfig {

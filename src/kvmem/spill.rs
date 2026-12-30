@@ -12,8 +12,15 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const MAGIC: &[u8; 8] = b"STRATKM\0";
-pub const VERSION: u32 = 1;
-const HEADER_LEN: usize = 64;
+pub const VERSION: u32 = 2;
+/// Sector alignment for the slot matrix: the file header occupies one whole 4 KiB block so every slot starts on a
+/// 4 KiB boundary (the same alignment `O_DIRECT` / unbuffered I/O requires on both Linux and Windows).
+pub const ALIGN: usize = 4096;
+const HEADER_LEN: usize = ALIGN;
+/// Upper bounds for one coalesced read: consecutive spilled slots are read in a single I/O up to this many slots or
+/// bytes, whichever comes first.
+const MAX_COALESCE_SLOTS: usize = 64;
+const MAX_COALESCE_BYTES: usize = 8 << 20;
 
 /// Stable fingerprint of the block layout the file holds (geometry, block size, sampled layers, slot size).
 pub fn fingerprint(geom: &super::block::KvGeom, block_tokens: usize, sample: &[usize], slot_bytes: usize) -> u64 {
@@ -34,6 +41,7 @@ pub fn fingerprint(geom: &super::block::KvGeom, block_tokens: usize, sample: &[u
 struct SpillLoc {
     slot: u32,
     bytes: u32,
+    last_used: u64,
 }
 
 /// Lightweight metadata of a spilled block kept in memory so planning can score it without reading the K/V back.
@@ -41,7 +49,7 @@ struct SpillLoc {
 pub struct BlockMeta {
     pub len: usize,
     pub pos0: usize,
-    pub mean_k: Vec<Vec<f32>>,
+    pub mean_k: Vec<Vec<u16>>,
     pub bytes: usize,
 }
 
@@ -57,13 +65,16 @@ pub struct SpillStore {
     by_use: BTreeMap<u64, BlockKey>,
     tick: u64,
     writes: u64,
+    reads: u64,
     evictions: u64,
 }
 
 impl SpillStore {
     /// Creates (or truncates) the `STRATKM` file in `dir` and sizes it for `n_slots` slots of `slot_bytes` each.
+    /// `slot_bytes` must be a positive multiple of [`ALIGN`] so every slot offset is 4 KiB aligned.
     pub fn open(dir: &Path, slot_bytes: usize, n_slots: usize, fp: u64) -> anyhow::Result<Self> {
-        ensure!(slot_bytes >= 16 && slot_bytes <= u32::MAX as usize, "kvmem nvme: bad slot size {slot_bytes}");
+        ensure!(slot_bytes >= ALIGN && slot_bytes <= u32::MAX as usize, "kvmem nvme: bad slot size {slot_bytes}");
+        ensure!(slot_bytes.is_multiple_of(ALIGN), "kvmem nvme: slot size {slot_bytes} is not a multiple of {ALIGN}");
         ensure!(n_slots > 0 && n_slots <= u32::MAX as usize, "kvmem nvme: no slots");
         std::fs::create_dir_all(dir).with_context(|| format!("kvmem nvme: cannot create {}", dir.display()))?;
         let mut path = dir.join("kvmem.stratkm");
@@ -94,7 +105,7 @@ impl SpillStore {
         Ok(SpillStore {
             file, path, slot_bytes, n_slots,
             free: (0..n_slots as u32).rev().collect(),
-            map: HashMap::new(), metas: HashMap::new(), by_use: BTreeMap::new(), tick: 0, writes: 0, evictions: 0,
+            map: HashMap::new(), metas: HashMap::new(), by_use: BTreeMap::new(), tick: 0, writes: 0, reads: 0, evictions: 0,
         })
     }
 
@@ -105,6 +116,8 @@ impl SpillStore {
     pub fn used_bytes(&self) -> usize { self.map.values().map(|l| l.bytes as usize).sum() }
     pub fn capacity_bytes(&self) -> usize { self.slot_bytes * self.n_slots }
     pub fn writes(&self) -> u64 { self.writes }
+    /// Number of physical read calls issued by [`Self::read`] / [`Self::read_many`] (coalesced runs count once).
+    pub fn reads(&self) -> u64 { self.reads }
     pub fn evictions(&self) -> u64 { self.evictions }
     pub fn contains(&self, key: BlockKey) -> bool { self.map.contains_key(&key) }
 
@@ -137,7 +150,7 @@ impl SpillStore {
         self.file.write_all(&data)?;
         let tick = self.tick + 1;
         self.tick = tick;
-        self.map.insert(block.key, SpillLoc { slot, bytes: (4 + data.len()) as u32 });
+        self.map.insert(block.key, SpillLoc { slot, bytes: (4 + data.len()) as u32, last_used: tick });
         self.metas.insert(block.key, BlockMeta { len: block.tokens.len(), pos0: block.pos0, mean_k: block.mean_k.clone(), bytes: block.bytes });
         self.by_use.insert(tick, block.key);
         self.writes += 1;
@@ -147,26 +160,64 @@ impl SpillStore {
     /// Metadata of a spilled block (kept in memory; lets planning score blocks without reading them back).
     pub fn meta(&self, key: BlockKey) -> Option<&BlockMeta> { self.metas.get(&key) }
 
-    /// Reads the block for `key` (if spilled) and frees its slot; the caller moves it back into memory.
-    pub fn take(&mut self, key: BlockKey) -> anyhow::Result<Option<KvBlock>> {
-        let Some(loc) = self.map.remove(&key) else { return Ok(None); };
-        self.metas.remove(&key);
-        // Drop the LRU entry for this key.
-        if let Some((&t, _)) = self.by_use.iter().find(|(_, k)| **k == key) { self.by_use.remove(&t); }
-        let mut len = [0u8; 4];
-        self.file.seek(SeekFrom::Start(self.slot_offset(loc.slot)))?;
-        self.file.read_exact(&mut len)?;
-        let n = u32::from_le_bytes(len) as usize;
-        ensure!(n > 0 && 4 + n <= self.slot_bytes, "kvmem nvme: corrupt slot length {n}");
-        let mut data = vec![0u8; n];
-        self.file.read_exact(&mut data)?;
-        self.free.push(loc.slot);
-        decode_block(key, &data).map(Some)
+    /// Marks a spilled block as recently used (moves it to the back of the spill eviction order).
+    pub fn touch(&mut self, key: BlockKey) {
+        let tick = self.tick + 1;
+        let Some(loc) = self.map.get_mut(&key) else { return; };
+        self.by_use.remove(&loc.last_used);
+        loc.last_used = tick;
+        self.tick = tick;
+        self.by_use.insert(tick, key);
+    }
+
+    /// Reads the spilled block for `key` without consuming its slot (the disk copy stays valid, so evicting the
+    /// in-memory copy later does not need to write it again).
+    pub fn read(&mut self, key: BlockKey) -> anyhow::Result<Option<KvBlock>> {
+        Ok(self.read_many(std::slice::from_ref(&key))?.into_iter().next().map(|(_, b)| b))
+    }
+
+    /// Reads several spilled blocks, coalescing consecutive slots into single reads (up to [`MAX_COALESCE_SLOTS`]
+    /// slots or [`MAX_COALESCE_BYTES`] bytes per read). Slots stay allocated; every key read moves to the back of the
+    /// spill LRU order. Keys that are not spilled are skipped; the returned blocks follow slot order.
+    pub fn read_many(&mut self, keys: &[BlockKey]) -> anyhow::Result<Vec<(BlockKey, KvBlock)>> {
+        let mut req: Vec<(u32, BlockKey)> = keys.iter().filter_map(|&key| self.map.get(&key).map(|loc| (loc.slot, key))).collect();
+        if req.is_empty() {
+            return Ok(Vec::new());
+        }
+        req.sort_unstable_by_key(|&(slot, key)| (slot, key));
+        req.dedup_by(|a, b| a.1 == b.1);
+        for &(_, key) in &req {
+            self.touch(key);
+        }
+        let slot_bytes = self.slot_bytes;
+        let max_run_slots = (MAX_COALESCE_BYTES / slot_bytes.max(1)).clamp(1, MAX_COALESCE_SLOTS);
+        let mut out = Vec::with_capacity(req.len());
+        let mut i = 0usize;
+        while i < req.len() {
+            let mut j = i + 1;
+            while j < req.len() && j - i < max_run_slots && req[j].0 == req[j - 1].0 + 1 {
+                j += 1;
+            }
+            let n_slots = (req[j - 1].0 - req[i].0 + 1) as usize;
+            let mut buf = vec![0u8; n_slots * slot_bytes];
+            self.file.seek(SeekFrom::Start(self.slot_offset(req[i].0)))?;
+            self.file.read_exact(&mut buf)?;
+            self.reads += 1;
+            for &(slot, key) in &req[i..j] {
+                let off = (slot - req[i].0) as usize * slot_bytes;
+                let rec = &buf[off..off + slot_bytes];
+                let n = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as usize;
+                ensure!(n > 0 && 4 + n <= slot_bytes, "kvmem nvme: corrupt slot length {n}");
+                out.push((key, decode_block(key, &rec[4..4 + n])?));
+            }
+            i = j;
+        }
+        Ok(out)
     }
 
     pub fn remove(&mut self, key: BlockKey) {
         if let Some(loc) = self.map.remove(&key) {
-            if let Some((&t, _)) = self.by_use.iter().find(|(_, k)| **k == key) { self.by_use.remove(&t); }
+            self.by_use.remove(&loc.last_used);
             self.free.push(loc.slot);
         }
         self.metas.remove(&key);
@@ -203,6 +254,7 @@ fn encode_block(block: &KvBlock) -> anyhow::Result<Vec<u8>> {
         for &x in m { out.extend_from_slice(&x.to_le_bytes()); }
     }
     Ok(out)
+
 }
 
 fn decode_block(key: BlockKey, data: &[u8]) -> anyhow::Result<KvBlock> {
@@ -251,11 +303,11 @@ fn decode_block(key: BlockKey, data: &[u8]) -> anyhow::Result<KvBlock> {
     let mut mean_k = Vec::with_capacity(n_mean);
     for _ in 0..n_mean {
         let len = rd_u32(&mut at)? as usize;
-        ensure!(len * 4 <= data.len() - at, "kvmem nvme: truncated Mean-K");
+        ensure!(len * 2 <= data.len() - at, "kvmem nvme: truncated Mean-K");
         let mut m = Vec::with_capacity(len);
         for _ in 0..len {
-            m.push(f32::from_le_bytes(data[at..at + 4].try_into().unwrap()));
-            at += 4;
+            m.push(u16::from_le_bytes([data[at], data[at + 1]]));
+            at += 2;
         }
         mean_k.push(m);
     }
@@ -263,7 +315,7 @@ fn decode_block(key: BlockKey, data: &[u8]) -> anyhow::Result<KvBlock> {
     let bytes = tokens.len() * 4
         + k.iter().map(|l| l.len() * 2).sum::<usize>()
         + v.iter().map(|l| l.len() * 2).sum::<usize>()
-        + mean_k.iter().map(|m| m.len() * 4).sum::<usize>();
+        + mean_k.iter().map(|m| m.len() * 2).sum::<usize>();
     Ok(KvBlock { key, tokens, pos0, k, v, mean_k, bytes })
 }
 
@@ -292,7 +344,8 @@ mod tests {
         let g = geom();
         let sample = sample_layers(g.n_attn, &LayerSample::All);
         let b0 = block((1, 0), 7);
-        let slot = (b0.bytes + 512).next_multiple_of(256);
+        let slot = (b0.bytes + 512).next_multiple_of(ALIGN);
+        assert!(slot.is_multiple_of(ALIGN));
         let fp = fingerprint(&g, 4, &sample, slot);
         let mut s = SpillStore::open(&dir, slot, 2, fp).unwrap();
         assert_eq!(s.path().file_name().unwrap(), "kvmem.stratkm");
@@ -307,18 +360,22 @@ mod tests {
         assert_eq!(s.evictions(), 1);
         assert!(!s.contains((1, 0)));
         assert!(s.contains((1, 1)) && s.contains((1, 2)));
-        // Taking b1 frees its slot and returns the exact block.
-        let got = s.take((1, 1)).unwrap().unwrap();
+        // Reading b1 returns the exact block and keeps its slot allocated (non-destructive backing store).
+        let got = s.read((1, 1)).unwrap().unwrap();
         assert_eq!(got.key, b1.key);
         assert_eq!(got.tokens, b1.tokens);
         assert_eq!(got.k, b1.k);
         assert_eq!(got.v, b1.v);
         assert_eq!(got.mean_k, b1.mean_k);
         assert_eq!(got.bytes, b1.bytes);
-        assert!(!s.contains((1, 1)));
-        assert_eq!(s.remove_workspace(1), 1);
+        assert!(s.contains((1, 1)));
+        assert_eq!(s.reads(), 1);
+        assert!(s.read((1, 9)).unwrap().is_none());
+        assert_eq!(s.reads(), 1, "a missing key issues no read");
+        assert_eq!(s.remove_workspace(1), 2);
         assert_eq!(s.used_slots(), 0);
-        // Header is a valid STRATKM v1 header with the fingerprint.
+        // Header is a valid STRATKM v1 header with the fingerprint, padded to a 4 KiB aligned slot matrix.
+        assert_eq!(HEADER_LEN, ALIGN);
         let mut h = [0u8; HEADER_LEN];
         File::open(s.path()).unwrap().read_exact(&mut h).unwrap();
         assert_eq!(&h[..8], MAGIC);
@@ -326,6 +383,47 @@ mod tests {
         assert_eq!(u64::from_le_bytes(h[12..20].try_into().unwrap()), fp);
         assert_eq!(u32::from_le_bytes(h[20..24].try_into().unwrap()) as usize, slot);
         assert_eq!(u32::from_le_bytes(h[24..28].try_into().unwrap()) as usize, 2);
+        assert_eq!(std::fs::metadata(s.path()).unwrap().len() as usize, HEADER_LEN + 2 * slot);
+        // Slot sizes must be 4 KiB multiples.
+        assert!(SpillStore::open(&dir.join("bad"), ALIGN - 1, 1, fp).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn read_many_coalesces_consecutive_slots() {
+        let dir = std::env::temp_dir().join(format!("strata_kvmem_spill_coalesce_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = geom();
+        let sample = sample_layers(g.n_attn, &LayerSample::All);
+        let blocks: Vec<KvBlock> = (0..3u16).map(|i| block((1, i as u32), 3 + i * 4)).collect();
+        let slot = (blocks[0].bytes + 512).next_multiple_of(ALIGN);
+        let fp = fingerprint(&g, 4, &sample, slot);
+        let mut s = SpillStore::open(&dir, slot, 4, fp).unwrap();
+        for b in &blocks {
+            assert!(s.put(b).unwrap());
+        }
+        // Consecutive slots 0,1,2 are read in one physical read.
+        let got = s.read_many(&[(1, 0), (1, 1), (1, 2)]).unwrap();
+        assert_eq!(s.reads(), 1);
+        assert_eq!(got.len(), 3);
+        for (b, (key, got)) in blocks.iter().zip(&got) {
+            assert_eq!(*key, b.key);
+            assert_eq!(got.k, b.k);
+            assert_eq!(got.v, b.v);
+            assert_eq!(got.mean_k, b.mean_k);
+        }
+        // Duplicate requests collapse to one block; a single slot still costs one read.
+        let got = s.read_many(&[(1, 1), (1, 1)]).unwrap();
+        assert_eq!(s.reads(), 2);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, (1, 1));
+        // Non-consecutive slots split into separate reads (slots 0 and 2, slot 1 freed).
+        s.remove((1, 1));
+        s.put(&blocks[0]).unwrap();
+        let before = s.reads();
+        let got = s.read_many(&[(1, 0), (1, 2)]).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(s.reads() - before, 2);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

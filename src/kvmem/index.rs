@@ -31,11 +31,12 @@ pub fn sample_layers(n_attn: usize, layers: &LayerSample) -> Vec<usize> {
     v
 }
 
-/// Mean of the raw K rows of one attention layer (`n_tokens` rows of `nkv * head_dim` f16 values).
-pub fn mean_k(raw_k: &[u16], n_tokens: usize, nkv: usize, hd: usize) -> Vec<f32> {
+/// Mean of the raw K rows of one attention layer (`n_tokens` rows of `nkv * head_dim` f16 values), stored as f16
+/// bits to halve the index footprint (`4 B -> 2 B` per element; scoring decodes to f32).
+pub fn mean_k(raw_k: &[u16], n_tokens: usize, nkv: usize, hd: usize) -> Vec<u16> {
     let row = nkv * hd;
     let mut out = vec![0f32; row];
-    if n_tokens == 0 { return out; }
+    if n_tokens == 0 { return vec![0u16; row]; }
     for t in 0..n_tokens {
         let base = t * row;
         for j in 0..row {
@@ -43,8 +44,7 @@ pub fn mean_k(raw_k: &[u16], n_tokens: usize, nkv: usize, hd: usize) -> Vec<f32>
         }
     }
     let inv = 1.0 / n_tokens as f32;
-    for v in &mut out { *v *= inv; }
-    out
+    out.into_iter().map(|v| half::f16::from_f32(v * inv).to_bits()).collect()
 }
 
 /// Query-side raw vectors for Mean-K scoring: per sampled attention layer, `q_tokens` rows of `nkv * head_dim`
@@ -83,7 +83,7 @@ pub fn score_candidates(cands: &[&KvBlock], query: &QueryVectors, nkv: usize, hd
                 for (bi, b) in cands.iter().enumerate() {
                     let kv = &b.mean_k[si][g * hd..g * hd + hd];
                     let mut d = 0f32;
-                    for i in 0..hd { d += qv[i] * kv[i]; }
+                    for i in 0..hd { d += qv[i] * half::f16::from_bits(kv[i]).to_f32(); }
                     s[bi] = d * inv;
                 }
                 let mx = s.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
@@ -124,6 +124,9 @@ mod tests {
         }
         let m = mean_k(&raw, 2, nkv, hd);
         assert_eq!(m.len(), row);
-        for v in m { assert!((v - 3.0).abs() < 1e-6); }
+        for v in m {
+            let f = half::f16::from_bits(v).to_f32();
+            assert!((f - 3.0).abs() < 1e-3, "f16 mean {f} should round to 3.0");
+        }
     }
 }
