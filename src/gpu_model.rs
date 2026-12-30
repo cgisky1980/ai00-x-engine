@@ -868,6 +868,10 @@ pub struct GpuModel<'a> {
     /// qwen4exp PLE: the normalized rows of the last 16 positions (see `ple_conv`), its copy at `save_state`, the two
     /// previous tokens for the n-gram hash and their copy. The rings are per slot (`cur` indexes them).
     ple_ring: Option<Vec<(Buf, Buf)>>,
+    /// Set while a KVMem execution view is installed: the view compacts and reorders history blocks, so QSA sparse
+    /// selection (whose pooled keys sit at the original positions) is skipped and the attention layers attend densely
+    /// over the view instead. Cleared on `reset` and at the start of every `prefill_cached`.
+    kvmem_dense_qsa: bool,
     qsa: Option<QsaBufs>,
     ple_prev: [i64; 2],
     saved_ple_prev: [i64; 2],
@@ -2073,7 +2077,7 @@ impl<'a> GpuModel<'a> {
         Ok(GpuModel { m, gpu, layers, output_norm, output_hc, output, ple_ring, qsa, ple_prev: [-1, -1], saved_ple_prev: [-1, -1], ple_undo: ([-1, -1], vec![]), bufs, x, worker, logits, amax, ids, slots, step_buf, ple_step, rope_buf, rope_offset: 0, hada, mrope: false, mrope_buf: gpu_mrope, pf_mrope: None, pf_mrope_buf: None, ctx, pos: 0, saved, saved_pos: 0, saved_ids: vec![], reply_base: vec![], reply_mark: 0, reply_kept: false, sys: None, parked: vec![], owner: 0, saved_owner: 0, sys_owner: 0, cache_ram: 0, cache, adapt_every, adapt_swaps, keep_decode_set, hits: 0, misses: 0, tokens: 0, mailbox_writes: Default::default(), mailbox_reads: Default::default(), pids, dense_pf, host_exp, hc_defer: Default::default(), hc_pend: Default::default(), hc_cnt, cpu_time: Duration::ZERO, handoff_route_scratch: Default::default(), handoff_cpu_y: Default::default(), resumed: Default::default(), lora_applied: Default::default(), lora_down, lora_tmp, lora_host, lora_host_deltas: lora_host || std::env::var_os("STRATA_LORA_HOST").is_some(), drafts: (0, 0), split_time: Default::default(), k, nsnap, short: 32, pf, pf_auto, pf_arena, prompt_cache_path: None, bt, mtp, dflash, ext_draft, ext_draft_pend: Vec::new(), drafts_off: None, mhc_ones, graph_tag: 0, ngram: None, first: range.start, next: None, rpc: Vec::new(), vram_margin,
                       cur: 0, seqs, kv_cap: if grow { vec![kv0; ns] } else { vec![] }, kv0,
                       kv_win: if grow { vec![0; ns] } else { vec![] }, kv_drop: if grow { vec![0; ns] } else { vec![] },
-                      kv_window_on: std::env::var_os("STRATA_KV_WINDOW").is_some_and(|v| v != "0"), rows: vec![], row_keys: HashMap::new(), row_tokens: 0, cpu_frac: 0.5, cpu_unsampled: 0, kv_stage, hand: Vec::new(), probe: None, kvmem: None })
+                      kv_window_on: std::env::var_os("STRATA_KV_WINDOW").is_some_and(|v| v != "0"), rows: vec![], row_keys: HashMap::new(), row_tokens: 0, cpu_frac: 0.5, cpu_unsampled: 0, kv_stage, hand: Vec::new(), probe: None, kvmem: None, kvmem_dense_qsa: false })
     }
 
     /// Clear KV and recurrent state (and forget the `prefill_cached` prefix, whose KV this zeroes).
@@ -2123,6 +2127,7 @@ impl<'a> GpuModel<'a> {
         }
         self.pos = 0;
         self.rope_offset = 0;
+        self.kvmem_dense_qsa = false;
         self.ple_prev = [-1, -1];
         for r in &mut self.rpc { r.send(rpc::RESET, &[])?; }
         if let Some(n) = self.next.as_mut() { n.reset()?; }
@@ -3912,7 +3917,13 @@ impl<'a> GpuModel<'a> {
     fn qsa_par(&self, nt: usize) -> bool {
         let kw = self.kv_window().0;
         let n = if kw > 0 { kw } else { self.pos + nt };
-        self.qsa.as_ref().is_some_and(|b| n >= self.gpu.qsa_par_min().max(4 * (b.top + 1)))
+        self.qsa_bufs().is_some_and(|b| n >= self.gpu.qsa_par_min().max(4 * (b.top + 1)))
+    }
+
+    /// The QSA scratch when the indexer runs in this forward: `None` on non-QSA models and while a KVMem view is
+    /// active (the view's compacted/reordered positions have no matching QSA pooled keys, so attention runs dense).
+    fn qsa_bufs(&self) -> Option<&QsaBufs> {
+        if self.kvmem_dense_qsa { None } else { self.qsa.as_ref() }
     }
 
     // Explicit handoff submits a route and waits on the host during the forward. An armed hidden probe records
@@ -3927,7 +3938,7 @@ impl<'a> GpuModel<'a> {
         if self.forward_graph_allowed() {
             // The RoPE path (fused, offset positions, M-RoPE) is part of the recorded ops.
             let rope = if self.mrope { 2 } else { (self.rope_offset != 0) as u64 } | (self.windowed(self.cur) as u64) << 2;
-            self.gpu.graph(self.graph_tag | nt as u64 | (gq as u32 as u64) << 8 | (self.cur as u64) << 40 | rope << 48 | (self.qsa_par(nt) as u64) << 52, &mut || self.forward(nt, gq, None))
+            self.gpu.graph(self.graph_tag | nt as u64 | (gq as u32 as u64) << 8 | (self.cur as u64) << 40 | rope << 48 | (self.kvmem_dense_qsa as u64) << 51 | (self.qsa_par(nt) as u64) << 52, &mut || self.forward(nt, gq, None))
         } else { self.forward(nt, gq, None) }
     }
 
@@ -5733,7 +5744,7 @@ impl<'a> GpuModel<'a> {
                             })?;
                         }
                         // QSA: each row pools its key into and selects blocks from its own slot's pooled keys.
-                        let (sel, sst) = match (qsa, &self.qsa) {
+                        let (sel, sst) = match (qsa, self.qsa_bufs()) {
                             (Some(a), Some(b)) => {
                                 mv2(&a.qp, &a.kp, "iq", "ik")?;
                                 for (r, &(sl, _)) in self.rows.iter().enumerate() {
@@ -5783,7 +5794,7 @@ impl<'a> GpuModel<'a> {
                         g.kv_store(p("k"), p("v"), kc[self.cur].addr(), vc[self.cur].addr(), kv, nt, step, hd)?;
                     }
                     if kv_only { return Ok(0) }
-                    let (sel, sst) = match (qsa, &self.qsa) {
+                    let (sel, sst) = match (qsa, self.qsa_bufs()) {
                         (Some(a), Some(b)) => {
                             mv2(&a.qp, &a.kp, "iq", "ik")?;
                             g.qsa_pool(p("ik"), b.ring[self.cur].addr() + a.ring, a.pool[self.cur].addr(), a.kn.ptr, step, nt, c.n_rot, c.rope_base, eps, kd)?;

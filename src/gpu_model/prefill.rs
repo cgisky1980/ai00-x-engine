@@ -620,6 +620,9 @@ impl GpuModel<'_> {
             k.last = None;
             k.pending = None;
         }
+        // Normal requests run the model's native attention (QSA active on qwen4exp); only `kvmem_prefill_cached` sets
+        // the dense-over-view mode after installing a compact view.
+        self.kvmem_dense_qsa = false;
         if self.kvmem_overflow_wanted(tokens) {
             match self.kvmem_prefill_cached(tokens, sys, keep, between) {
                 Ok(r) => return Ok(r),
@@ -1217,7 +1220,7 @@ impl GpuModel<'_> {
                     // the mask path as the default A/B side).
                     // A layer the gather kernel has no variant for, or with a sink or window, keeps the mask.
                     let gather = gather && sink.is_none() && win == 0 && crate::cuda::attn_prefill_gather_fits(nh, nkv, hd);
-                    let (qm, mw, qsel) = match (qsa, &self.qsa) {
+                    let (qm, mw, qsel) = match (qsa, self.qsa_bufs()) {
                         (Some(a), Some(b)) => {
                             let (ik, iq, iqn) = (at(l.c), at(l.c + n * super::QSA_D), at(l.c + n * (1 + super::QSA_H) * super::QSA_D));
                             let (dq, nq) = (super::QSA_D, super::QSA_H * super::QSA_D);

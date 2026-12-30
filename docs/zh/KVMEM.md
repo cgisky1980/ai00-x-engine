@@ -10,9 +10,13 @@ KVMem 把长对话历史保存在主机内存（可溢出到磁盘 `STRATKM` 文
   CUDA 使用 pinned host 视图 staging，Vulkan 使用可分页 staging。
 - q8/q4/q2/q5 缓存通过 prefill 阶段的 raw K/V 截获工作；精确前缀复用（`--kvmem-prefix-cache`）、普通路径增量记录与回复尾部提交目前仅 f16 缓存启用。
 - 仅主引擎单槽（`--parallel 1`）、纯文本（不支持图像 / M-RoPE）。
-- 模型不能有 MTP draft（`--mtp 0`）、QSA indexer、PLE、attention sinks、滑动窗口注意力层，或 spark / minicpm5
+- 模型不能有 MTP draft（`--mtp 0`）、attention sinks、滑动窗口注意力层，或 spark / minicpm5
   特殊注意力路径。不满足时启动会打印 `kvmem: disabled: ...` 并保持关闭，原有行为不变。
 - 混合模型（如 Qwen3.5 DeltaNet）：注意力层使用块视图，DeltaNet 等循环层保留完整历史末状态（近似）。
+- Qwen4（`qwen4exp`，带 QSA indexer、PLE 与 hyper-connections）已支持（仍需 `--mtp 0`）：历史预填充阶段
+  注意力层仍走原生 QSA 稀疏注意力；安装紧凑视图后，查询重放与 decode 阶段注意力层对视图做 **dense 注意力**
+  （视图块已按紧凑位置重排并重新施加 RoPE，原位置的 QSA pooled key 不再对应，因此不再做 QSA 二次选块）。
+  这是对 Qwen4 原生稀疏注意力的视图内近似，长历史任务上建议先做任务级对比验证。
 
 ## 参数
 
@@ -58,7 +62,9 @@ KVMem 把长对话历史保存在主机内存（可溢出到磁盘 `STRATKM` 文
 
 - 查询向量优先使用历史尾部 64 token 的真实 raw Q（QK-norm 后、RoPE 前，按 GQA 分组平均到 KV 头）；
   当前缀复用覆盖了尾部部分 token 或 `n_head % n_head_kv != 0` 时回退到 raw K 代理。
-- `--parallel > 1` 多槽、QSA/PLE、图像/M-RoPE 尚未支持。
+- `--parallel > 1` 多槽、图像/M-RoPE 尚未支持。
+- 视图生效期间 Qwen4 的 QSA 稀疏选块会被跳过（dense 注意力覆盖整个视图，耗时随视图 token 数线性增长，通常
+  仍远小于 MoE decode 开销）；QSA pooled key 的块级重建留作后续优化。
 - `STRATKM` 溢出文件是运行时二级缓存（进程内有效，重启清空），跨进程 workspace 持久化/暖启动尚未实现。
 - 视图安装目前每次重建（未做差分更新与分层双缓冲流水）。
 - Mean-K 索引按 f16 存储（每元素 2 B）。HKV 式 Super-Box 上界剪枝暂未采用：本引擎的 Mean-K 分数是跨候选块的

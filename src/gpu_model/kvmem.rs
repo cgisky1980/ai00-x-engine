@@ -197,8 +197,9 @@ impl GpuModel<'_> {
         ensure!(self.next.is_none() && self.rpc.is_empty(), "split or RPC models are not supported");
         ensure!(self.seqs.len() == 1, "--parallel > 1 is not supported");
         ensure!(matches!(self.gpu.name(), "cuda" | "vulkan"), "only the CUDA and Vulkan backends are supported (got {})", self.gpu.name());
-        ensure!(self.qsa.is_none(), "models with a QSA indexer are not supported yet");
-        ensure!(self.ple_ring.is_none(), "models with PLE are not supported yet");
+        if self.qsa.is_some() {
+            crate::say!("kvmem: QSA model detected; attention layers attend densely over the compact view while a KVMem view is active");
+        }
         ensure!(self.mtp.is_none(), "the MTP draft head must be off (--mtp 0)");
         ensure!(self.dflash.is_none() && self.ext_draft.is_none(), "draft models are not supported");
         ensure!(self.pf.is_some(), "the prefill buffer is required");
@@ -524,6 +525,16 @@ impl GpuModel<'_> {
             }
         }
         self.kvmem_ensure_capture()?;
+        // PLE models (qwen4exp): prefetch the n-gram table rows of the history while the chunks run, as
+        // `prefill_with` does; without it each chunk's `ple_batch` faults its rows synchronously from the model file.
+        let ple_pre = (self.ple_ring.is_some() && std::env::var("STRATA_PLE_AHEAD").map_or(true, |v| v != "0")).then(|| {
+            let pre = crate::weights::Prefetch::start();
+            for rs in self.m.ple_page_batches(self.ple_prev, &tokens[start..q0]) {
+                if rs.is_empty() { break; }
+                pre.send(rs);
+            }
+            pre
+        });
         let mut p = start;
         while p < q0 {
             let end = (p + chunk).min(q0);
@@ -574,6 +585,7 @@ impl GpuModel<'_> {
             }
             p = end;
         }
+        drop(ple_pre);
         self.save_state()?;
         if !self.kv_cap.is_empty() {
             self.kv_win[self.cur] = 0;
@@ -630,6 +642,10 @@ impl GpuModel<'_> {
         let pinned_staging = self.kvmem.as_ref().unwrap().dev.pinned();
         self.restore_state()?;
         self.pos = plan.view_tokens;
+        // The view reorders/compacts the attention history, so its positions no longer match the QSA indexer's pooled
+        // keys: from the query replay through decode the attention layers run dense over the compact view (the query
+        // itself is still prefilled with the full-history DeltaNet/PLE state restored above).
+        self.kvmem_dense_qsa = true;
         self.saved_ids.clear();
         self.saved_owner = 0;
         self.sys = None;
@@ -883,5 +899,41 @@ mod tests {
                 assert!((g - want).abs() <= 2e-3 * (1.0 + want.abs()), "pos {pos} elem {j}: {g} vs {want}");
             }
         }
+    }
+
+    /// A KVMem view skips the QSA indexer (`qsa_bufs` is `None`) and `reset` returns to the model's native attention.
+    #[test]
+    fn dense_view_flag_skips_qsa_and_reset_clears_it() {
+        let dir = std::env::temp_dir().join(format!("strata_kvmem_dense_qsa_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.gguf");
+        crate::testutil::make_qwen3(&path, 0);
+        let gg = Gguf::open(&path).unwrap();
+        let m = Model::load(&gg).unwrap();
+        let Ok(bk) = crate::backend::open(Some("cuda"), 0) else {
+            eprintln!("SKIP: no CUDA backend");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        };
+        let mut gm = GpuModel::load(&m, bk, 64, 32, 0, 0).unwrap();
+        gm.enable_kvmem(tiny_cfg()).unwrap();
+        assert!(gm.qsa_bufs().is_none(), "a non-QSA model has no indexer scratch");
+        gm.qsa = Some(crate::gpu_model::QsaBufs {
+            ring: vec![gm.gpu.zeros::<f32>(1).unwrap()],
+            saved: vec![gm.gpu.zeros::<f32>(1).unwrap()],
+            score: gm.gpu.zeros::<f32>(1).unwrap(),
+            sel: gm.gpu.zeros::<i32>(1).unwrap(),
+            mask: gm.gpu.zeros::<u32>(1).unwrap(),
+            top: 1, nbs: 1, sst: 1, mw: 1,
+        });
+        assert!(gm.qsa_bufs().is_some());
+        gm.kvmem_dense_qsa = true;
+        assert!(gm.qsa_bufs().is_none(), "a KVMem view skips QSA sparse selection");
+        assert!(!gm.qsa_par(64));
+        gm.reset().unwrap();
+        assert!(!gm.kvmem_dense_qsa, "reset returns to native attention");
+        assert!(gm.qsa_bufs().is_some());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
