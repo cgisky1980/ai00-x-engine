@@ -48,6 +48,11 @@ minijinja-contrib = { version = "3.1", default-features = false, features = ["py
 indexmap = "2"
 # Extracts the curated TTS preset voice archive (preset_speakers.zip) downloaded with the voice model.
 zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
+# mili-tts (Apache-2.0, zh-en bilingual 24 kHz, CPU): pure-Rust frontends, chibi-tts frozen trunk and FiLM voice adapters.
+zh_frontend = { git = "https://github.com/kevinzhow/mili-tts.git", rev = "72c36fb7873e4e01b6928cb77bc3e277a4cde4f3", features = ["neural-yomi"] }
+en_frontend = { git = "https://github.com/kevinzhow/mili-tts.git", rev = "72c36fb7873e4e01b6928cb77bc3e277a4cde4f3" }
+chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "f0da3a1bb62d09ccec84401378bc63c64692b373" }
+chibi-tts = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "f0da3a1bb62d09ccec84401378bc63c64692b373" }
 
 [profile.release]
 opt-level = 3

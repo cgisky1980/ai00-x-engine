@@ -8,6 +8,8 @@ pub mod code2wav;
 pub mod http;
 pub mod llm;
 pub mod mel;
+pub mod mili;
+mod mili_reader;
 pub mod qwen3a;
 pub mod tts;
 

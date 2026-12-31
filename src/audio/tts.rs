@@ -1064,6 +1064,17 @@ fn handle(server: &mut TtsServer, stream: &mut TcpStream) -> Result<()> {
 }
 
 pub fn run(opts: TtsOptions) -> Result<()> {
+    // `AI00_TTS_ENGINE=mili|qwen` forces a backend; by default a `<model-dir>/mili` trunk selects mili-tts and any
+    // other model dir keeps the Qwen3-TTS backend.
+    let forced = std::env::var("AI00_TTS_ENGINE").unwrap_or_default();
+    let use_mili = match forced.trim().to_ascii_lowercase().as_str() {
+        "mili" | "mili-tts" => true,
+        "qwen" | "qwen3" | "qwen3-tts" => false,
+        _ => super::mili::detect(&opts.model_dir).is_some(),
+    };
+    if use_mili {
+        return super::mili::run(&opts);
+    }
     let mut server = TtsServer::load(&opts)?;
     let listener = TcpListener::bind(&opts.addr).with_context(|| format!("cannot listen on {}", opts.addr))?;
     crate::say!("TTS server listening on http://{}/", listener.local_addr()?);

@@ -104,6 +104,26 @@ curl --data-binary @speech_16k_mono_f32.pcm \
 - 响应：**原始 little-endian f32、24 kHz 单声道 PCM**（`Content-Type: application/octet-stream`，响应头 `X-Sample-Rate: 24000`）。
 - `stream=true` 时使用 `Transfer-Encoding: chunked` 按句/块边生成边返回，适合低延迟播放。
 
+#### mili-tts 后端（中英双语 + 独立中文音色，CPU）
+
+`<model-dir>/mili/` 存在 trunk GGUF 或独立音色 GGUF 时 `tts` 自动切到 [mili-tts](https://github.com/kevinzhow/mili-tts)（v0.3.1，24 kHz）；`AI00_TTS_ENGINE=mili|qwen` 可强制后端。目录内容（均为 Apache-2.0）：
+
+| 文件 | 大小 | SHA-256（kevinzhow/mili-tts @ v0.3.1） |
+|---|---|---|
+| `mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf`（双语冻结主干） | 5,067,648 | `7d906c8c849f80d1bec8a5b61e368c3bcbd0ac3d2d1cdcf8dfcf5fe550d3b5a6` |
+| `mili-tts-zh-en-v0.3.0-suqing-pn1p0-q8_0.film.gguf`（FiLM 音色） | 128,992 | `0bda8bbb64a0ef5a8d24eca13f08332145273f5da3faa57625a42e9263547c08` |
+| `mili-tts-zh-en-v0.3.0-linxi-pn1p0-q8_0.film.gguf`（FiLM 音色） | 128,992 | `7165b0314f631c36df56e6b89367e212087c939e13638d444d749d0fd1bae85b` |
+| `mili-tts-zh-en-v0.3.0-luchuan-pn1p0-q8_0.film.gguf`（FiLM 音色） | 128,992 | `6e58988e787758a763e47332b47d80ca2c78d8492eabbaed4d6e4835bc118df6` |
+| `mili-yomi-zh-q8_0.gguf`（可选，多音字/停顿模型） | 3,003,648 | `3b0047ca00e52fbb7b19c74f8d8ccabff23720aa92dfbd1479df695614a54003` |
+
+- 音色两类：
+  - **双语 FiLM 音色**（`*.film.gguf`）：挂在双语主干上，支持中文 / 英文 / 中英混读（`zh-en-l1-1`，111 符号，9 音高/重音）；id 取 `film.voice_name`（`suqing` 苏晴 / `linxi` 林溪 / `luchuan` 陆川）。
+  - **独立中文音色**（`zh-l1-1` 单音色 GGUF，如 `mili-tts-zh-suqing-q8_0.gguf` 或 `mili-tts-zh add-voice` / `train`+`export-gguf` 产物）：无 trunk 也能用；文件 `voices` 表里每个音色都注册为独立音色（仅中文），与同名 FiLM 音色冲突时 id 自动加 `-zh` 后缀（如 `suqing-zh`，名称「苏晴（独立）」）。
+- 请求字段：`text`；`speaker` 为音色 id 或名称；未知音色（含旧 `female_youth/0024` 等 preset 音色 id）回退默认音色（优先 `suqing`）。可选 `speed`（在语言默认语速上乘 `zh=0.98/en=0.92/cs=0.95`）、`pitch`（半音）、`seed`（默认 0）、`stream`。`instruct` 与 Qwen 采样字段忽略。
+- 响应同样为原始 little-endian f32 24 kHz 单声道 PCM；`stream=true` 每句一个 chunk。
+- `GET /health` 返回 `{"status":"ok","engine":"mili","model":"mili-tts","sample_rate":24000,"voices":[...]}`；`GET /v1/voices` 返回 `{"voices":[{"id","name","license","default","film","standalone"}]}`。
+- 新增音色：把 `.film.gguf` 或独立 `zh-l1-1` 单音色 GGUF 放进 `<model-dir>/mili/`，重启 `tts` 即出现在 `/v1/voices`，无需改代码。
+
 ### POST `/v1/embeddings`（`ai00-engine embed`，默认 `127.0.0.1:8093`）
 
 OpenAI 形状的向量接口。`input` 可以是：

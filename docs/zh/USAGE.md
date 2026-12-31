@@ -14,7 +14,7 @@
 | `serve` | OpenAI / Anthropic 兼容服务 + Web Console |
 | `chat` | 终端对话 |
 | `asr` | Qwen3-ASR 语音识别服务（`POST /v1/asr`） |
-| `tts` | Qwen3-TTS 语音合成服务（`POST /v1/tts`） |
+| `tts` | 语音合成服务（`POST /v1/tts`）：`<model-dir>/mili` 有 trunk GGUF 时自动走 mili-tts（中英双语、CPU），否则走 Qwen3-TTS |
 | `embed` | EmbeddingGemma 2 + Gemma4V 向量 / 多模态嵌入服务 |
 | `bench-rwkv` | RWKV-7 批量并发解码吞吐基准（与单流一致性校验） |
 | `features` / `hidden` | RWKV-7 均值隐藏特征批量提取 / HTTP 特征服务（JEV） |
@@ -41,6 +41,8 @@ ai00-engine serve --router models.toml --default-model qwen4 --gpu
 # ASR / TTS
 ai00-engine asr --model-dir D:\models\asr --gpu --addr 127.0.0.1:8091
 ai00-engine tts --model-dir D:\models\tts --quant q4_k_m --gpu --addr 127.0.0.1:8092
+# TTS 自动识别：D:\models\tts\mili\ 下放 trunk GGUF + *.film.gguf 音色（+ 可选 yomi）时走 mili-tts（CPU，忽略 --gpu/--quant）
+ai00-engine tts --model-dir D:\models\tts --addr 127.0.0.1:8092
 
 # RWKV-7 基准 / 特征
 ai00-engine bench-rwkv --model D:\models\rwkv7-2.9b.gguf --batch 1,8,32,64,128,256 --steps 12 --reps 2 --check 4
@@ -97,7 +99,7 @@ ai00-engine bench --model D:\models\qwen4-35b-a3b.gguf --gpu --pp 512,4096 --tg 
 | 命令 | 关键参数 |
 |---|---|
 | `asr` | `--model-dir`（必需）、`--model`、`--mmproj`、`--addr`（默认 `127.0.0.1:8091`）、`--gpu`、`--ctx`（默认 4096） |
-| `tts` | `--model-dir`（必需）、`--quant`（默认 `q4_k_m`）、`--addr`（默认 `127.0.0.1:8092`）、`--gpu`、`--ctx`（默认 8192） |
+| `tts` | `--model-dir`（必需）、`--quant`（默认 `q4_k_m`，仅 Qwen3-TTS）、`--addr`（默认 `127.0.0.1:8092`）、`--gpu`（仅 Qwen3-TTS；mili-tts 恒为 CPU）、`--ctx`（默认 8192）。`AI00_TTS_ENGINE=mili\|qwen` 可强制后端，默认按 `<model-dir>/mili` 是否有 trunk GGUF 自动选择 |
 
 ### `bench-rwkv`
 
@@ -132,7 +134,8 @@ ai00-engine bench --model D:\models\qwen4-35b-a3b.gguf --gpu --pp 512,4096 --tg 
 | 方法 | 路径 | 服务 | 说明 |
 |---|---|---|---|
 | POST | `/v1/asr` | `asr` | 原始 f32le、16 kHz 单声道 PCM → `{"text": ...}` |
-| POST | `/v1/tts` | `tts` | JSON 请求 → f32le 24 kHz 单声道 PCM；`stream=true` 分块流式 |
+| POST | `/v1/tts` | `tts` | JSON 请求 → f32le 24 kHz 单声道 PCM；`stream=true` 分块流式（Qwen3-TTS 或 mili-tts） |
+| GET | `/v1/voices` | `tts` | mili-tts 音色列表（`*.film.gguf` 与独立 `zh-l1-1` 音色的 id / 名称 / 许可 / 默认 / 类型标记） |
 | POST | `/v1/embeddings` | `embed` | OpenAI 形状；输入可为字符串或 `{prompt_string, multimodal_data}` |
 
 ### Console 管理接口
