@@ -1165,6 +1165,9 @@ impl GpuModel<'_> {
                     g.gemm_dense(k, t, hm, ne, kk, kv, SAME_X)?;
                     g.gemm_dense(v, t, hm, ne, vv, kv, SAME_X)?;
                     g.gemm_dense(gate, t, hm, ne, at(l.a), gate.rows, SAME_X)?;
+                    // KVMem capture (raw, before this layer's RoPE): no QK-norm in the gated attention path.
+                    self.kvmem_capture_q(il, &pf.slab, l.b)?;
+                    self.kvmem_capture_kv(il, &pf.slab, l.c, l.c + 2 * n * kv)?;
                     if c.rope_layer.get(il).copied().unwrap_or(true) {
                         let (nr, base) = c.layer_rope(il);
                         g.rope_neox(at(l.b), hd, t * nh, nh, nr, rope, base)?;

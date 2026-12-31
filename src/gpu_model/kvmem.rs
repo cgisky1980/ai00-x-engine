@@ -204,21 +204,30 @@ impl GpuModel<'_> {
         ensure!(self.dflash.is_none() && self.ext_draft.is_none(), "draft models are not supported");
         ensure!(self.pf.is_some(), "the prefill buffer is required");
         ensure!(!c.attn_sinks, "attention sinks are not supported");
-        ensure!(!c.spark() && c.arch != "minicpm5_moe", "this attention variant is not supported yet");
+        ensure!(c.arch != "minicpm5_moe", "this attention variant is not supported yet");
         ensure!(c.n_rot.is_multiple_of(2) && c.n_rot <= c.head_dim, "unsupported RoPE dimensions {} / {}", c.n_rot, c.head_dim);
         let (km, vm) = (self.gpu.kv_k_mode(), self.gpu.kv_v_mode());
         ensure!(matches!(km, 0 | 1 | 2 | 3 | 7) && km == vm,
             "needs a symmetric non-turbo KV cache (--kv f16|q8|q4|q2|q5; got k={km}, v={vm})");
         let f16_cache = km == 0;
         let mut attn_layers = Vec::new();
+        let mut max_swa = 0usize;
         for (i, l) in self.layers.iter().enumerate() {
             if !matches!(l.mixer, Mixer::Attn { .. }) {
                 continue;
             }
             let il = self.first + i;
-            ensure!(!c.swa.get(il).copied().unwrap_or(false), "sliding-window attention layers are not supported");
-            let (nr, base) = c.layer_rope(il);
-            ensure!(nr == c.n_rot && base == c.rope_base, "per-layer RoPE differs at layer {il}");
+            if c.swa.get(il).copied().unwrap_or(false) {
+                ensure!(c.n_swa > 0, "sliding-window layer {il} without attention.sliding_window");
+                max_swa = max_swa.max(c.n_swa);
+            }
+            // Spark has per-layer RoPE (its sliding-window layers rope `head_dim` dims at base 10000 while its full
+            // layers rope `n_rot` dims at the model base), so each attention layer's rotation is validated and kept
+            // per layer rather than compared against the global pair.
+            if c.rope_layer.get(il).copied().unwrap_or(true) {
+                let (nr, _) = c.layer_rope(il);
+                ensure!(nr.is_multiple_of(2) && nr <= c.head_dim, "unsupported RoPE dimensions {nr} / {} at layer {il}", c.head_dim);
+            }
             attn_layers.push(i);
         }
         ensure!(!attn_layers.is_empty(), "no attention layers");
@@ -240,6 +249,18 @@ impl GpuModel<'_> {
             }
             cfg.sink_tokens = cfg.sink_tokens.min(cfg.budget_tokens);
             cfg.recent_tokens = cfg.recent_tokens.min(cfg.budget_tokens);
+        }
+        if max_swa > 0 {
+            // Sliding-window layers only attend to the last `n_swa` positions: the compact view must end with that
+            // contiguous recent tail, so the recent budget is raised to the window (and the view must fit it).
+            ensure!(cfg.budget_tokens >= max_swa,
+                "sliding-window attention needs a view budget of at least {max_swa} tokens (got {})", cfg.budget_tokens);
+            let before = cfg.recent_tokens;
+            cfg.recent_tokens = cfg.recent_tokens.max(max_swa).min(cfg.budget_tokens);
+            if cfg.recent_tokens != before {
+                crate::say!("kvmem: sliding-window attention needs the last {max_swa} tokens in the view; recent tokens {before} -> {}",
+                    cfg.recent_tokens);
+            }
         }
         let geom = KvGeom { n_attn: attn_layers.len(), nkv: c.n_head_kv, head_dim: c.head_dim, n_rot: c.n_rot, rope_base: c.rope_base };
         let mut mgr = KvMemManager::new(cfg, geom.clone())?;
@@ -295,7 +316,8 @@ impl GpuModel<'_> {
     /// the row index as the position (the kernels rope at `step[0]`, which is the row index).
     fn kvmem_read_rows(&self, row0: usize, row1: usize) -> anyhow::Result<(RawLayers, RawLayers)> {
         let k = self.kvmem.as_ref().context("kvmem not enabled")?;
-        let (nkv, hd, n_rot, base) = (k.geom.nkv, k.geom.head_dim, k.geom.n_rot, k.geom.rope_base);
+        let c = &self.m.cfg;
+        let (nkv, hd) = (k.geom.nkv, k.geom.head_dim);
         let row = nkv * hd;
         let n = row1 - row0;
         let g = &self.gpu;
@@ -305,8 +327,12 @@ impl GpuModel<'_> {
             let Mixer::Attn { kc, vc, .. } = &self.layers[li].mixer else { unreachable!() };
             let mut kbuf = g.get::<u16>(&kc[self.cur], row0 * row, n * row)?;
             let vbuf = g.get::<u16>(&vc[self.cur], row0 * row, n * row)?;
-            for t in 0..n {
-                inv_rope_neox_row(&mut kbuf[t * row..(t + 1) * row], nkv, hd, n_rot, row0 + t, base);
+            let use_rope = c.rope_layer.get(li).copied().unwrap_or(true);
+            let (n_rot, base) = c.layer_rope(li);
+            if use_rope {
+                for t in 0..n {
+                    inv_rope_neox_row(&mut kbuf[t * row..(t + 1) * row], nkv, hd, n_rot, row0 + t, base);
+                }
             }
             ks.push(kbuf);
             vs.push(vbuf);
@@ -474,6 +500,10 @@ impl GpuModel<'_> {
         let q0 = if keep > 0 { keep } else { n - 1 };
         ensure!(q0 > 0 && q0 <= cfg.workspace_tokens, "kvmem: history {q0} tokens outside --kvmem-workspace {}", cfg.workspace_tokens);
         ensure!(self.rope_offset == 0 && !self.mrope, "kvmem: only text prompts are supported");
+        // Spark is pure attention with RoPE baked into the cached K rows: the sliding history ingest moves rows down
+        // without re-roping them, so its history has to fit --ctx (raise --ctx; q8 KV is ~72 KB/token for Spark).
+        ensure!(!self.m.cfg.spark() || q0 <= self.ctx,
+            "Spark history of {q0} tokens exceeds --ctx {} (the sliding ingest would leave moved K rows rotated at their old positions; raise --ctx)", self.ctx);
         let row = geom.row_elems();
         let n_attn = geom.n_attn;
 
@@ -630,13 +660,18 @@ impl GpuModel<'_> {
                 _ => unreachable!(),
             }).collect()
         };
+        // Each attention layer is re-roped with its own pair at the compact view positions (Spark's SWA and full
+        // layers differ: head_dim/10000 vs n_rot/rope_base).
+        let ropes: Vec<(usize, f32)> = self.kvmem.as_ref().unwrap().attn_layers.iter().map(|&li| {
+            if self.m.cfg.rope_layer.get(li).copied().unwrap_or(true) { self.m.cfg.layer_rope(li) } else { (0, self.m.cfg.rope_base) }
+        }).collect();
         self.gpu.put(&[0i32, 0], &self.step_buf, 0)?;
         let t_inst = Instant::now();
         {
             let gpu = &*self.gpu;
             let step = self.step_buf.addr();
             let st = self.kvmem.as_mut().unwrap();
-            st.dev.install_staged(gpu, &staged, &caches, geom.n_rot, step, geom.rope_base)?;
+            st.dev.install_staged(gpu, &staged, &caches, &ropes, step)?;
         }
         let install_ms = t_inst.elapsed().as_secs_f64() * 1e3;
         let pinned_staging = self.kvmem.as_ref().unwrap().dev.pinned();

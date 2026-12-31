@@ -10,8 +10,13 @@ KVMem 把长对话历史保存在主机内存（可溢出到磁盘 `STRATKM` 文
   CUDA 使用 pinned host 视图 staging，Vulkan 使用可分页 staging。
 - q8/q4/q2/q5 缓存通过 prefill 阶段的 raw K/V 截获工作；精确前缀复用（`--kvmem-prefix-cache`）、普通路径增量记录与回复尾部提交目前仅 f16 缓存启用。
 - 仅主引擎单槽（`--parallel 1`）、纯文本（不支持图像 / M-RoPE）。
-- 模型不能有 MTP draft（`--mtp 0`）、attention sinks、滑动窗口注意力层，或 spark / minicpm5
-  特殊注意力路径。不满足时启动会打印 `kvmem: disabled: ...` 并保持关闭，原有行为不变。
+- 模型不能有 MTP draft（`--mtp 0`）、attention sinks，或 minicpm5 特殊注意力路径。不满足时启动会打印
+  `kvmem: disabled: ...` 并保持关闭，原有行为不变。
+- Spark（`spark2_5`，逐头门控 + 合并 QKV + 无 QK-norm、混合滑窗/全注意力层）已支持：每个注意力层按自己的
+  RoPE 参数在视图安装时重新施加（滑窗层 `head_dim`/base 10000，全注意力层 `n_rot`/模型 base）；滑窗层要求视图
+  尾部保留至少 `n_swa` 个连续最近 token（`recent_tokens` 会自动抬到 `n_swa`，且视图预算需 ≥ `n_swa`）。
+  Spark 历史长度必须不超过 `--ctx`（超过时滑窗历史 ingest 不会对平移后的 K 行重做 RoPE，会 fail-closed 报错并
+  提示提高 `--ctx`；Spark 的 q8 KV 约 72 KB/token，22 GB 卡上 128K 可装下）。
 - 混合模型（如 Qwen3.5 DeltaNet）：注意力层使用块视图，DeltaNet 等循环层保留完整历史末状态（近似）。
 - ngram 投机解码（`--spec-type ngram-simple,ngram-mod,ngram-cache` 等）可与 KVMem 同用：溢出路径会用完整
   prompt 历史初始化 `NgramDrafter`，草稿校验走视图上的多 token dense 前向，拒绝时按 Delta 快照/位置回滚；

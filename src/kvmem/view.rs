@@ -191,9 +191,13 @@ impl ViewDevice {
     /// Uploads the staged host buffers and writes them into the attention-layer caches with `kvmem_view_store_f16`.
     ///
     /// `caches` holds `(kc, vc)` device pointers per attention layer, in the same order as `KvGeom::n_attn`.
+    /// `ropes` holds `(n_rot, base)` per attention layer in that same order (`n_rot = 0` leaves the layer's K
+    /// unrotated); Spark's sliding-window layers rope `head_dim` dims at base 10000 while its full layers rope
+    /// `n_rot` dims at the model base, so the rotation is supplied per layer.
     /// `step` points to the device `[pos0, 0]` i32 pair (normally `pos0 = 0`: the compact view starts at row 0).
-    pub fn install_staged(&mut self, backend: &dyn Backend, staged: &StagedView, caches: &[(u64, u64)], n_rot: usize, step: u64, base: f32) -> anyhow::Result<()> {
+    pub fn install_staged(&mut self, backend: &dyn Backend, staged: &StagedView, caches: &[(u64, u64)], ropes: &[(usize, f32)], step: u64) -> anyhow::Result<()> {
         anyhow::ensure!(caches.len() == staged.n_attn, "kvmem install: {} caches for {} layers", caches.len(), staged.n_attn);
+        anyhow::ensure!(ropes.len() == staged.n_attn, "kvmem install: {} ropes for {} layers", ropes.len(), staged.n_attn);
         let total = staged.elems();
         if total == 0 { return Ok(()); }
         anyhow::ensure!(self.host_elems >= total && self.cap_elems >= total,
@@ -206,6 +210,7 @@ impl ViewDevice {
         backend.htod(&self.host_v.bytes()[..total_bytes], vbuf, 0)?;
         for (li, &(kc, vc)) in caches.iter().enumerate() {
             let off = (li * layer_elems * 2) as u64;
+            let (n_rot, base) = ropes[li];
             backend.kvmem_view_store_f16(kbuf.addr() + off, vbuf.addr() + off, kc, vc,
                 staged.n_tokens, staged.nkv, staged.head_dim, n_rot, step, base)?;
         }
@@ -214,10 +219,10 @@ impl ViewDevice {
     }
 
     /// Uploads a standalone `ViewStaging` (copies it into the host staging first) and writes the caches.
-    pub fn install(&mut self, backend: &dyn Backend, staging: &ViewStaging, caches: &[(u64, u64)], n_rot: usize, step: u64, base: f32) -> anyhow::Result<()> {
+    pub fn install(&mut self, backend: &dyn Backend, staging: &ViewStaging, caches: &[(u64, u64)], ropes: &[(usize, f32)], step: u64) -> anyhow::Result<()> {
         let n_attn = staging.k.len();
-        anyhow::ensure!(staging.v.len() == n_attn && caches.len() == n_attn,
-            "kvmem install: {} K / {} V layers vs {} caches", n_attn, staging.v.len(), caches.len());
+        anyhow::ensure!(staging.v.len() == n_attn && caches.len() == n_attn && ropes.len() == n_attn,
+            "kvmem install: {} K / {} V layers vs {} caches / {} ropes", n_attn, staging.v.len(), caches.len(), ropes.len());
         let layer_elems = staging.n_tokens * staging.nkv * staging.head_dim;
         let total = layer_elems * n_attn;
         if total == 0 { return Ok(()); }
@@ -239,7 +244,7 @@ impl ViewDevice {
         }
         self.host_elems = total;
         let staged = StagedView { n_tokens: staging.n_tokens, nkv: staging.nkv, head_dim: staging.head_dim, n_attn };
-        self.install_staged(backend, &staged, caches, n_rot, step, base)
+        self.install_staged(backend, &staged, caches, ropes, step)
     }
 }
 
@@ -298,10 +303,14 @@ mod tests {
             return;
         };
         let g = backend.as_ref();
-        for geom in [
-            KvGeom { n_attn: 2, nkv: 2, head_dim: 64, n_rot: 16, rope_base: 1e4 },
-            KvGeom { n_attn: 1, nkv: 4, head_dim: 256, n_rot: 64, rope_base: 1e6 },
-        ] {
+        let cases: Vec<(KvGeom, Vec<(usize, f32)>)> = vec![
+            (KvGeom { n_attn: 2, nkv: 2, head_dim: 64, n_rot: 16, rope_base: 1e4 }, vec![(16, 1e4); 2]),
+            (KvGeom { n_attn: 1, nkv: 4, head_dim: 256, n_rot: 64, rope_base: 1e6 }, vec![(64, 1e6); 1]),
+            // Spark-like mixed RoPE: a full-attention layer (64 dims, model base) and a sliding-window layer
+            // (head_dim dims, base 10000) in the same view.
+            (KvGeom { n_attn: 2, nkv: 4, head_dim: 256, n_rot: 64, rope_base: 5e6 }, vec![(64, 5e6), (256, 1e4)]),
+        ];
+        for (geom, ropes) in cases {
         let row = geom.row_elems();
         let block_tokens = 4usize;
         let rows = 2 * block_tokens;
@@ -344,12 +353,12 @@ mod tests {
         // must write the same cache rows.
         for pass in 0..2 {
             if pass == 0 {
-                dev.install(g, &staging, &caches, geom.n_rot, step.addr(), geom.rope_base).unwrap();
+                dev.install(g, &staging, &caches, &ropes, step.addr()).unwrap();
             } else {
                 let staged = dev.stage_plan(g, &plan, &geom).unwrap();
                 assert_eq!(staged, StagedView { n_tokens: rows, nkv: geom.nkv, head_dim: geom.head_dim, n_attn: geom.n_attn });
                 assert_eq!(staged.elems(), geom.n_attn * total);
-                dev.install_staged(g, &staged, &caches, geom.n_rot, step.addr(), geom.rope_base).unwrap();
+                dev.install_staged(g, &staged, &caches, &ropes, step.addr()).unwrap();
             }
             g.sync().unwrap();
             assert_eq!(dev.cap_elems(), geom.n_attn * total);
@@ -368,7 +377,10 @@ mod tests {
                 g.put(&raw_k, &gk, 0).unwrap();
                 g.put(&raw_v, &gv, 0).unwrap();
                 g.put(&[0i32, 0], &gstep, 0).unwrap();
-                g.rope_neox(gk.addr(), geom.head_dim, rows * geom.nkv, geom.nkv, geom.n_rot, gstep.addr(), geom.rope_base).unwrap();
+                let (n_rot, base) = ropes[li];
+                if n_rot > 0 {
+                    g.rope_neox(gk.addr(), geom.head_dim, rows * geom.nkv, geom.nkv, n_rot, gstep.addr(), base).unwrap();
+                }
                 for p in 0..rows {
                     g.put(&[p as i32, 0], &gstep, 0).unwrap();
                     g.kv_store(gk.addr() + (p * row * 4) as u64, gv.addr() + (p * row * 4) as u64, gkc.addr(), gvc.addr(), row, 1, gstep.addr(), geom.head_dim).unwrap();
