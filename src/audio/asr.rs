@@ -1,5 +1,7 @@
 //! Qwen3-ASR server: Qwen3-VL text model + Qwen3a audio encoder, mirroring the desk `AsrEngine`
-//! (prompt, greedy/repeat-penalty decoding, loop retry and text clean-up).
+//! (prompt, greedy/repeat-penalty decoding, loop retry and text clean-up). A model dir holding a TinyASR `.tzf`
+//! language pack runs the CPU TinyASR backend instead (see [`super::tinyasr`]); `AI00_ASR_ENGINE=tinyasr|qwen`
+//! forces either backend.
 //!
 //! `POST /v1/asr[?language=English]` takes raw little-endian f32 16 kHz mono PCM and returns `{"text": "..."}`.
 
@@ -403,6 +405,17 @@ fn handle(server: &mut AsrServer, stream: &mut std::net::TcpStream) -> Result<()
 }
 
 pub fn run(opts: AsrOptions) -> Result<()> {
+    // `AI00_ASR_ENGINE=tinyasr|qwen` forces a backend; by default a `.tzf(.gz)` language pack in the model dir
+    // selects TinyASR and any other model dir keeps the Qwen3-ASR backend.
+    let forced = std::env::var("AI00_ASR_ENGINE").unwrap_or_default();
+    let use_tinyasr = match forced.trim().to_ascii_lowercase().as_str() {
+        "tinyasr" | "tiny" => true,
+        "qwen" | "qwen3" | "qwen3-asr" => false,
+        _ => super::tinyasr::detect(&opts.model_dir).is_some(),
+    };
+    if use_tinyasr {
+        return super::tinyasr::run(&opts);
+    }
     let mut server = AsrServer::load(&opts)?;
     let listener = TcpListener::bind(&opts.addr).with_context(|| format!("cannot listen on {}", opts.addr))?;
     crate::say!("ASR server listening on http://{}/ (model {})", listener.local_addr()?, server.name);

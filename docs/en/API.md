@@ -77,6 +77,24 @@ curl --data-binary @speech_16k_mono_f32.pcm \
   "http://127.0.0.1:8091/v1/asr?language=Chinese"
 ```
 
+The backend follows the model directory: a TinyASR language pack (`*.tzf` / `*.tzf.gz`) selects the CPU TinyASR backend,
+anything else serves Qwen3-ASR; `AI00_ASR_ENGINE=tinyasr|qwen` forces a backend.
+
+#### TinyASR backend (same `POST /v1/asr` protocol)
+
+- Model dir: one or more language packs `<lang>.tzf(.gz)` (e.g. `zh.tzf.gz`, `en-es-it-pt.tzf.gz`; loaded on demand, the
+  last used one stays resident), `silero_vad.onnx(.gz)` (required), optional `tinylid.bin(.gz)` (spoken-language
+  identification) and `tinypar.tpar(.gz)` (paragraphs / line breaks); `.gz` files are decompressed at load time.
+  `--model FILE` picks one pack instead of every pack in the dir.
+- `language` accepts a code (`en`, `zh-Hans`, `yue`, `sr_latn`), a common English name (`English`, `Chinese`,
+  `Cantonese`, `Japanese`, ...) or a BCP-47 tag (`zh-CN`, `pt-BR`, matched by its base code); omitted, tinylid picks one of
+  the installed packs. Without tinylid only a single-language model resolves automatically; otherwise the request fails
+  with 500 and lists the available languages.
+- `GET /health` returns `{"status":"ok","model":"zh","engine":"tinyasr","languages":["zh-Hans","zh-Hant"]}` (with several
+  packs `model` joins the pack names with `+`).
+- CPU only (`--gpu` / `--ctx` ignored); `AI00_TINYASR_THREADS` (default: all logical cores) and `AI00_TINYASR_BEAM`
+  (default 4, 1 = greedy fastest) tune it.
+
 ### POST `/v1/tts` (`ai00-engine tts`, default `127.0.0.1:8092`)
 
 Request JSON:
@@ -178,17 +196,18 @@ Downloads land at `models/{repo}/{file}` and appear in `/api/models` once comple
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/audio/library` | Ai00-X official voice library (`library/audio.json`): returns `kind:"voice"`, `kind_name`, `kind_name_en`, `sections` (`asr` / `tts`) and `entries[]` (`kind=asr|tts`, `section`, `official:true`, `quant`, `files[]`, `size`, `vram_gb`, `ram_gb`, `install_dir`, `installed`, `present_bytes`, `model_dir`) plus `repo`, `hf_endpoint` |
-| POST | `/api/audio/install` | Install a voice model: `{"id":"qwen3-tts-1.7b-q4km"}`. Downloads the entry from the official repo `cgisky/ai00-x-gguf` into `models/<install_dir>` (ASR → `audio/asr/Qwen3-ASR-0.6B`, TTS → `audio/tts/Qwen3-TTS-1.7B`; TTS quants are flat and `shared/` assets are mapped via each file's `dest` to `mtmd/`, `tokenizer/`, `preset_speakers/`); `archive` files (`preset_speakers.zip`, 952 voices) are extracted automatically and the zip is removed after extraction; returns 202 with progress (`kind:"audio"`, `target`, `done`, `total`); returns `already_installed:true` when complete; 409 if another download/install is running; cancel via `POST /api/download/cancel` (keeps `.part` for resume) |
+| GET | `/api/audio/library` | Ai00-X voice library (`library/audio.json`): returns `kind:"voice"`, `kind_name`, `kind_name_en`, `sections` (`asr` / `tts`) and `entries[]` (`kind=asr|tts`, `section`, `official` — `true` for Ai00-X entries, `false` for third-party upstream repos such as `TelegramMessenger/TinyASR`, `quant`, `files[]`, `size`, `vram_gb`, `ram_gb`, `install_dir`, `installed`, `present_bytes`, `model_dir`) plus `repo`, `hf_endpoint` |
+| POST | `/api/audio/install` | Install a voice model: `{"id":"qwen3-tts-1.7b-q4km"}`. Downloads the entry from its `repo` (default official repo `cgisky/ai00-x-gguf`; TinyASR uses `TelegramMessenger/TinyASR`) into `models/<install_dir>` (ASR → `audio/asr/Qwen3-ASR-0.6B` / `audio/asr/TinyASR`, TTS → `audio/tts/Qwen3-TTS-1.7B`; TTS quants are flat and `shared/` assets are mapped via each file's `dest` to `mtmd/`, `tokenizer/`, `preset_speakers/`); `archive` files (`preset_speakers.zip`, 952 voices) are extracted automatically and the zip is removed after extraction; returns 202 with progress (`kind:"audio"`, `target`, `done`, `total`); returns `already_installed:true` when complete; 409 if another download/install is running; cancel via `POST /api/download/cancel` (keeps `.part` for resume) |
 | POST | `/api/audio/delete` | Delete an installed voice model: `{"id":"..."}`; only removes the entry dir inside the models folder (409 for env-overridden dirs or a running service); returns `{"ok":true,"removed","freed_bytes"}` and cleans up empty parent dirs |
-| GET | `/api/audio/status` | Returns `{asr:{...}, tts:{...}}` with `url`, `up` (health probe), `managed` (child spawned by the console), `installed`, `model_dir`, `entry_id`, `name`, `quant` |
-| POST | `/api/audio/start` | Start a voice service: `{"kind":"asr"|"tts", "gpu":true}`; spawns `ai00-engine asr|tts` from the current executable (default ports 8091 / 8092), waits for `/health` (up to 240 s) and returns the status object; 400 if the model is not installed |
+| GET | `/api/audio/status` | Returns `{asr:{...}, tts:{...}}` with `url`, `up` (health probe), `managed` (child spawned by the console), `installed`, `model_dir`, `entry_id`, `name`, `quant`; with several entries of a `kind` (Qwen3-ASR and TinyASR) an installed entry wins (first in library order when several are installed) |
+| POST | `/api/audio/start` | Start a voice service: `{"kind":"asr"|"tts", "gpu":true}`; spawns `ai00-engine asr|tts` from the current executable (default ports 8091 / 8092), waits for `/health` (up to 240 s) and returns the status object; 400 if the model is not installed; `asr` picks Qwen3-ASR or TinyASR from the model dir contents |
 | POST | `/api/audio/stop` | Stop a console-spawned voice service: `{"kind":"asr"|"tts"}`, returns the status object |
 | GET | `/api/audio/voices` | Voice metadata from `preset_speakers/**.json` of the installed TTS model dir (`id`, `name`, `category`, `description`, `gender`, `age`, `dialect`, `ref_text`, `official`), ordered by the 9 curated categories, up to 1200 entries (all 952 voices); `index.json` skipped |
 | POST | `/api/audio/asr[?language=Chinese]` | ASR demo proxy: body is raw 16 kHz mono f32le PCM (`Content-Type: application/octet-stream`, up to 64 MiB); forwarded to `AI00_ASR_URL` (default `http://127.0.0.1:8091`)/`/v1/asr`, returns `{"text":"...","elapsed_ms":N}`; 503 if the service is unreachable |
 | POST | `/api/audio/tts` | TTS demo proxy: JSON `{"text":"...", "voice_id":"female_youth/0024"?, "instruct":"...", "temperature":0.7, ...}`; loads the preset voice (default: first voice; supports both official `spk_emb` and desktop `speaker_embedding` schemas), forwards to `AI00_TTS_URL` (default `http://127.0.0.1:8092`)/`/v1/tts`; returns raw 24 kHz mono f32le PCM (`X-Sample-Rate: 24000`, `X-Elapsed-Ms`), 503 if unreachable |
 
-Override service URLs / model dirs with `AI00_ASR_URL`, `AI00_TTS_URL`, `AI00_ASR_MODEL_DIR`, `AI00_TTS_MODEL_DIR`.
+Override service URLs / model dirs with `AI00_ASR_URL`, `AI00_TTS_URL`, `AI00_ASR_MODEL_DIR`, `AI00_TTS_MODEL_DIR`;
+force the ASR backend with `AI00_ASR_ENGINE=tinyasr|qwen`, and tune TinyASR with `AI00_TINYASR_THREADS` / `AI00_TINYASR_BEAM`.
 
 ## 3.2 RWKV Lab: one prompt → N parallel streams
 

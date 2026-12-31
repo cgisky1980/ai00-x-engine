@@ -151,13 +151,23 @@ always set `--api-key`: a proxy that adds no such header looks like a local brow
 
 ## Speech, embedding and GUI servers
 
-### `asr`
+### `asr` (Qwen3-ASR and TinyASR)
 
 `ai00-engine asr --model-dir DIR [--model FILE] [--mmproj FILE] [--addr 127.0.0.1:8091] [--gpu] [--ctx 4096]`
 
-- Qwen3-ASR server: `POST /v1/asr` takes raw little-endian f32 16 kHz mono PCM and returns `{"text": ...}`; `GET /health` answers `{"status":"ok","model":"..."}`.
-- `--backend vulkan|cuda|hip` selects the GPU backend (together with `--gpu`); Vulkan runs a fused ASR path and reports `device_embeds` / `gpu_mel` at startup.
-- The text model must use architecture `qwen3vl` or `qwen3`; `--ctx` defaults to 4096.
+- Backend selection: a `--model-dir` holding a TinyASR language pack (`*.tzf` / `*.tzf.gz`) automatically uses the CPU
+  TinyASR backend (`--gpu` / `--ctx` ignored); otherwise it serves Qwen3-ASR. `AI00_ASR_ENGINE=tinyasr|qwen` forces one.
+- Shared protocol: `POST /v1/asr[?language=...]` takes raw little-endian f32 16 kHz mono PCM and returns `{"text": ...}`;
+  `GET /health` answers `{"status":"ok","model":"..."}` (TinyASR adds `"engine":"tinyasr"` and `languages`).
+- Qwen3-ASR: `--backend vulkan|cuda|hip` selects the GPU backend (together with `--gpu`); Vulkan runs a fused ASR path and
+  reports `device_embeds` / `gpu_mel` at startup. The text model must use architecture `qwen3vl` or `qwen3`; `--ctx`
+  defaults to 4096.
+- TinyASR dir (`--model-dir`): one or more language packs `<lang>.tzf(.gz)` (e.g. `zh.tzf.gz`, `en-es-it-pt.tzf.gz`;
+  loaded on demand, the last used one stays resident; `--model FILE` picks one pack), `silero_vad.onnx(.gz)` (required),
+  optional `tinylid.bin(.gz)` (picks the language when `language` is omitted) and `tinypar.tpar(.gz)` (paragraphs); `.gz`
+  files are decompressed at load time. `language` accepts a code (`en`, `zh-Hans`, `yue`), a common English name
+  (`English`, `Chinese`, `Cantonese`, ...) or a BCP-47 tag (`zh-CN`). `AI00_TINYASR_THREADS` (default: all logical cores)
+  and `AI00_TINYASR_BEAM` (default 4, 1 = greedy fastest) tune it. Protocol and files: [API.md](API.md).
 
 ### `tts` (Qwen3-TTS and mili-tts)
 
@@ -781,6 +791,8 @@ Experts that do not fit in VRAM are read from the GGUF through the page cache.
 | `STRATA_IMAGE_MIN_TOKENS=N`, `STRATA_IMAGE_MAX_TOKENS=N` | Image token budget. A smaller image is scaled up to at least N tokens, a bigger one down to at most N. |
 | `AI00_ASR_URL` / `AI00_TTS_URL` | ASR / TTS service URLs used by the console's speech demo proxies (default `http://127.0.0.1:8091` / `8092`). |
 | `AI00_ASR_MODEL_DIR` / `AI00_TTS_MODEL_DIR` | Override the ASR / TTS model dirs (for reusing an existing local dir; not deleted by the console). |
+| `AI00_ASR_ENGINE=tinyasr|qwen` | Force the `asr` subcommand backend (default: TinyASR when the model dir holds a `.tzf(.gz)` pack, else Qwen3-ASR). |
+| `AI00_TINYASR_THREADS` / `AI00_TINYASR_BEAM` | TinyASR inference threads (default: all logical cores) / full-context beam width (default 4, 1 = greedy fastest). |
 | `STRATA_VERBOSE=1` | Prints the developer lines: what the driver offers, memory details, worker counters. Add them to a bug report. |
 | `STRATA_WARMUP=0` | Skips the warm-up prefill of `serve`. |
 | `STRATA_PRELOAD` | `1` forces the background read of the model files, `0` turns it off. |

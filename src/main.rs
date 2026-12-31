@@ -7189,9 +7189,13 @@ fn audio_present(dir: &Path, entry: &serde_json::Value) -> (bool, u64) {
     }
     (all, present)
 }
-/// The audio library entry of `kind` (`asr` / `tts`) and its model dir.
+/// The audio library entry of `kind` (`asr` / `tts`) and its model dir. An installed entry wins over an
+/// uninstalled one (first in library order on ties), so several ASR backends (Qwen3-ASR / TinyASR packs) can
+/// share the single `asr` slot.
 fn audio_model_dir(base: &Path, kind: &str) -> Option<(serde_json::Value, PathBuf)> {
-    let entry = audio_entries().into_iter().find(|e| e["kind"].as_str() == Some(kind))?;
+    let entries: Vec<serde_json::Value> = audio_entries().into_iter().filter(|e| e["kind"].as_str() == Some(kind)).collect();
+    let installed = |e: &serde_json::Value| audio_present(&audio_dir_for(base, e), e).0;
+    let entry = entries.iter().find(|e| installed(e)).or_else(|| entries.first())?.clone();
     let dir = audio_dir_for(base, &entry);
     Some((entry, dir))
 }

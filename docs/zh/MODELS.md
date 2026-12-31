@@ -80,6 +80,7 @@
 | 类别 | 入口 | 模型 | 说明 |
 |---|---|---|---|
 | 语音识别 ASR | `asr` | **Qwen3-ASR 0.6B / 1.7B**（Q8_0 / BF16 + mmproj） | `POST /v1/asr`：16 kHz 单声道 f32le PCM → 文本；文本侧架构须为 `qwen3vl` 或 `qwen3`；支持 CUDA / Vulkan（融合 ASR）与 CPU |
+| 语音识别 ASR（TinyASR） | `asr` | **TinyASR**（`<model-dir>` 下 `.tzf` / `.tzf.gz` 语言包 + `silero_vad.onnx`，可选 `tinylid` / `tinypar`） | 端侧 INT4 Zipformer / Zapformer 多语言识别，约 30–40 MiB / 语言包、**恒为 CPU**；`POST /v1/asr` 同协议，`language` 接受代码 / 英文名 / BCP-47，省略时 tinylid 自动识别语种；`AI00_ASR_ENGINE=tinyasr\|qwen` 强制后端 |
 | 语音合成 TTS（Qwen） | `tts` | **Qwen3-TTS 1.7B**（talker / predictor / assets + shared mtmd / tokenizer + 952 音色） | `POST /v1/tts`：JSON → 24 kHz 单声道 f32le PCM，`stream=true` 流式；`--gpu` 支持 GPU 采样与 Code2Wav 加速 |
 | 语音合成 TTS（mili） | `tts` | **mili-tts**（`<model-dir>/mili/` 下 trunk GGUF + `*.film.gguf` 音色 + 可选 `yomi`，及独立中文单音色 GGUF） | 中英双语 FiLM 音色（suqing / linxi / luchuan）与独立中文音色（`zh-l1-1`）；24 kHz，**恒为 CPU**；`GET /v1/voices` 音色列表，`GET /` 内置试听页；`AI00_TTS_ENGINE=mili\|qwen` 可强制后端 |
 | 向量 / 多模态嵌入 | `embed` | **EmbeddingGemma 2**（`gemma-embedding2`）+ Gemma4V（mmproj） | `POST /v1/embeddings`（OpenAI 形状；字符串或 `{prompt_string, multimodal_data}`）；文本 / 图像嵌入 |
@@ -263,13 +264,15 @@ Console 模型管理页加对应标签与分组渲染即可（`renderLibrary` / 
 
 Console「模型管理 → 语音模型」单独管理 **Ai00-X 官方语音库**（Hugging Face 官方仓库 `cgisky/ai00-x-gguf`，量化标记
 **Ai00-X**，目录定义在 [`library/audio.json`](../../library/audio.json)，顶层 `kind: "voice"`、`sections: asr / tts`），
-只收录自家验证过的语音模型与官方预置音色；标签内按 **语音识别 ASR** / **语音合成 TTS** 分区展示，一键安装后自动出现在
-ASR / TTS 演示页：
+收录自家验证过的语音模型与官方预置音色，以及已验证的第三方端侧模型 **TinyASR**（直接取自上游仓库
+`TelegramMessenger/TinyASR`，条目 `official:false`）；标签内按 **语音识别 ASR** / **语音合成 TTS** 分区展示，一键安装后自动出现在
+ASR / TTS 演示页（同类型多条已安装时按库顺序取先；只装一条时自动选中它）：
 
 | # | 模型 | 类型 | 量化 | 推荐显存 / 内存 | 安装内容 |
 |---:|---|---|---|---|---|
 | 1 | **Qwen3-ASR 0.6B** | ASR | `Q8_0` | 2 GB / 4 GB | `asr/Qwen3-ASR-0.6B/Qwen3-ASR-0.6B-Q8_0.gguf` + `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf`（约 0.99 GB） |
-| 2 | **Qwen3-TTS 1.7B** | TTS | `Q4_K_M` | 4 GB / 8 GB | `qwen3_tts_talker/predictor/assets.Q4_K_M.gguf` + `shared/mtmd` 解码器 + `shared/tokenizer/tokenizer.json` + `shared/preset_speakers.zip`（**952 个精选音色**，约 15.2 MB 压缩包，解压为 `preset_speakers/<9 类>/`，共约 1.76 GB） |
+| 2 | **TinyASR 多语言轻量版** | ASR | `INT4` | 0 GB / 1 GB | `models/zh.tzf.gz` + `yue` + `en-es-it-pt` + `ja` + `ko` 五个语言包（中简/繁、粤、英、西、意、葡、日、韩）+ `silero_vad.onnx.gz` + `tinylid.bin.gz` + `tinypar.tpar.gz`（约 192 MB，上游 `TelegramMessenger/TinyASR`） |
+| 3 | **Qwen3-TTS 1.7B** | TTS | `Q4_K_M` | 4 GB / 8 GB | `qwen3_tts_talker/predictor/assets.Q4_K_M.gguf` + `shared/mtmd` 解码器 + `shared/tokenizer/tokenizer.json` + `shared/preset_speakers.zip`（**952 个精选音色**，约 15.2 MB 压缩包，解压为 `preset_speakers/<9 类>/`，共约 1.76 GB） |
 
 **官方仓库目录**（`cgisky/ai00-x-gguf`，按模型分目录、量化同目录以文件名区分、共用资源放模型目录的 `shared/`）：
 - `asr/Qwen3-ASR-0.6B/`、`tts/Qwen3-TTS-1.7B/`（量化文件）+ `tts/Qwen3-TTS-1.7B/shared/`（`mtmd/`、`tokenizer/`、
@@ -278,7 +281,8 @@ ASR / TTS 演示页：
   `male_youth` 127 / `male_mid` 397 / `male_old` 28），默认音色 `female_youth/0024`；每个音色 JSON 含
   `name / gender / age / dialect / description / ref_text / audio_codes / speaker_embedding(2048)`。
 
-- 安装位置：`模型目录/audio/asr/Qwen3-ASR-0.6B/` 与 `模型目录/audio/tts/Qwen3-TTS-1.7B/`；TTS 安装后量化文件平铺
+- 安装位置：`模型目录/audio/asr/Qwen3-ASR-0.6B/`、`模型目录/audio/asr/TinyASR/`（`.tzf.gz` 语言包与共享文件原样落盘，
+  引擎加载时自动解压）与 `模型目录/audio/tts/Qwen3-TTS-1.7B/`；TTS 安装后量化文件平铺
   （`qwen3_tts_talker.Q4_K_M.gguf` 等），`shared/` 中的 `mtmd/`、`tokenizer/`、`preset_speakers/` 映射到模型目录根下，
   布局与 `ai00-engine asr` / `ai00-engine tts --quant q4_k_m` 直接兼容；音色 zip 下载后自动解压并清理压缩包；支持断点续传
   （`.part`）与取消。
@@ -290,6 +294,16 @@ ASR / TTS 演示页：
 - 相关接口：`GET /api/audio/library`、`POST /api/audio/install`、`POST /api/audio/delete`、`GET /api/audio/status`、
   `POST /api/audio/start`、`POST /api/audio/stop`、`GET /api/audio/voices`、`POST /api/audio/asr`、`POST /api/audio/tts`，
   详见 [API.md](API.md)。
+
+### TinyASR 后端（语言包目录）
+
+`TinyASR`（上游 `TelegramMessenger/TinyASR`，[GitHub dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)）是纯 Rust、零依赖的
+端侧 INT4 语音识别库：`asr --model-dir` 目录下存在 `.tzf` / `.tzf.gz` 语言包时自动走 TinyASR 后端（**恒为 CPU**，忽略
+`--gpu` / `--ctx`），也可用 `AI00_ASR_ENGINE=tinyasr|qwen` 强制。目录可放多个语言包（如 `zh.tzf.gz`、`en-es-it-pt.tzf.gz`），
+引擎启动时探测各包语种、按需加载并让最近使用的包常驻；必需 `silero_vad.onnx(.gz)`，可选 `tinylid.bin(.gz)`（无 `language`
+参数时自动识别语种）与 `tinypar.tpar(.gz)`（段落 / 换行）。`.gz` 在加载时解压。`language` 接受语言代码（`en`、`zh-Hans`、
+`yue`）、常见英文名（`English`、`Chinese`、`Cantonese`…）或 BCP-47 标签（`zh-CN`）。完整协议、语言映射与模型文件见
+[API.md](API.md)。
 
 ### mili-tts 后端（本地目录模型）
 

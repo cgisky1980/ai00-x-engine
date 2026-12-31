@@ -53,7 +53,7 @@
 ### 3. 视觉、语音与 GUI 检测 / OCR
 
 - **视觉**：主引擎与 Gemma 4 / DeepSeek-V4.1 / Inkling 2 / Muse Glimmer / SenseNova-Loop 等支持 `--mmproj` 投影器（多图对话、截图理解；Qwen3-VL 另支持视频 `--video`）。
-- **ASR 语音识别**：`ai00-engine asr --model-dir <目录> [--gpu]`，`POST /v1/asr` 接收 16 kHz 单声道 f32le PCM 返回 `{"text": ...}`；支持 Qwen3-ASR-0.6B / 1.7B（Q8_0 / BF16）与配套 mmproj。
+- **ASR 语音识别**：`ai00-engine asr --model-dir <目录> [--gpu]`，`POST /v1/asr` 接收 16 kHz 单声道 f32le PCM 返回 `{"text": ...}`；支持 Qwen3-ASR-0.6B / 1.7B（Q8_0 / BF16）与配套 mmproj，以及 **TinyASR**（`<model-dir>` 含 `.tzf` / `.tzf.gz` 语言包时自动启用，端侧多语言 INT4、纯 CPU，可选 tinylid 语种识别与 tinypar 分段；`AI00_ASR_ENGINE=tinyasr|qwen` 强制后端）。
 - **TTS 语音合成**：`ai00-engine tts --model-dir <目录> [--quant q4_k_m] [--gpu]` 返回 24 kHz 单声道 f32le PCM，`stream=true` 流式；支持 Qwen3-TTS 1.7B（952 个官方音色）与 **mili-tts**（`<model-dir>/mili/` 有 trunk GGUF 时自动启用，中英双语 FiLM 音色 + 独立中文音色，CPU 后端，`GET /v1/voices` 音色列表与 `GET /` 试听页）。
 - **向量 / 多模态嵌入**：`embed` 提供 EmbeddingGemma 2 + Gemma4V 服务（OpenAI `/v1/embeddings` 形状，支持 `{prompt_string, multimodal_data}`）。
 - **GUI 检测 / OCR**：`gui-parse` / `gui-pack` 在引擎自带的 CUDA / Vulkan kernel 上运行 UITag、ScreenParser 与 PP-OCRv5 Mobile，不需要 NCNN 或 Python；详见 [GUI-Vulkan.md](../GUI-Vulkan.md)。
@@ -66,7 +66,7 @@
 
 - **OpenAI 兼容 API**：`POST /v1/chat/completions`（流式 / 非流式）、`GET /v1/models`、`POST /v1/messages`（Anthropic 形状），支持 `temperature / top_k / top_p / seed`、API Key、MCP 工具调用、前缀缓存（扩展对话只 prefill 新增部分）、`--parallel` 并发槽位、`--router` 多模型路由。
 - **Web Console**（`/`）：暗 / 浅主题、**中 / English 双语切换（i18n）**的现代化控制台 —— 概览（模型 / 资源 / 最近吞吐）、模型管理（**大模型库**、**语音模型**、**已下载管理**、按路径加载，每个模型显示推荐显存 / 内存）、**语音识别 ASR 演示页**（上传 / 录音 → 转写）、**语音合成 TTS 演示页**（官方预置音色、语气指令、试听与导出 WAV）、对话测试（真实调用 `/v1/chat/completions`）、RWKV 实验室、**说明文档页**（内嵌中文 / 英文 README / USAGE / MODELS / API）、系统与连接。
-- **Ai00-X 官方语音库（ASR / TTS）**：Console「模型管理 → 语音模型」一键安装并管理自家语音模型（[`library/audio.json`](../../library/audio.json)，托管于官方仓库 `cgisky/ai00-x-gguf`）：Qwen3-ASR 0.6B Q8_0（约 0.99 GB）与 Qwen3-TTS 1.7B Q4_K_M（约 1.76 GB，含 talker / predictor / assets / shared mtmd 解码器 / tokenizer 与打包为 `preset_speakers.zip` 的 **952 个精选预置音色**）；安装后在演示页一键启动 / 停止本机语音服务、生成字幕 / 音频并导出 WAV。
+- **Ai00-X 官方语音库（ASR / TTS）**：Console「模型管理 → 语音模型」一键安装并管理自家语音模型（[`library/audio.json`](../../library/audio.json)，托管于官方仓库 `cgisky/ai00-x-gguf`）：Qwen3-ASR 0.6B Q8_0（约 0.99 GB）、TinyASR 多语言轻量版（5 个 INT4 语言包 + Silero VAD / tinylid / tinypar，约 192 MB，取自上游 `TelegramMessenger/TinyASR`）与 Qwen3-TTS 1.7B Q4_K_M（约 1.76 GB，含 talker / predictor / assets / shared mtmd 解码器 / tokenizer 与打包为 `preset_speakers.zip` 的 **952 个精选预置音色**）；安装后在演示页一键启动 / 停止本机语音服务、生成字幕 / 音频并导出 WAV。
 - **GGUF 模型库与下载**：
   - 内置 [library/gguf.json](../../library/gguf.json) 精选目录（25 条），按分类分组：**RWKV-7 G1 全系列优先**（0.1B / 0.4B 为 G1d，1.5B / 2.9B / 7.2B / 13.3B 为 G1n，各含 `Q4_K_M` / `Q8_0`，7.2B / 13.3B 另含 `Q6_K`）→ **向量模型**（EmbeddingGemma 2）→ **MoE 专家模型**（Qwen4、DeepSeek-V4.1、GLM-5.3、Gemma 4、MiniCPM5、Mistral 5 Nano、Flint、Inkling 2、Raon-1、Kolibri 1.1、GigaChat 4、Hy4-flash）→ **其他大模型**（Qwen3.8-Flash-Next / Qwen3.8-27B、Muse Glimmer 1.5、SenseNova-Loop、Spark-X2.6）；支持搜索、按「全部 / 官方 / MoE / 来源」筛选、推荐量化（`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`）优先排序。
   - 输入 Hugging Face `owner/name` 或链接即可查询 `.gguf` 文件并下载，显示进度 / 大小 / 速度，可取消，分片模型自动整组下载；支持 `HF_ENDPOINT` 镜像（例如 `https://hf-mirror.com`）。
@@ -123,7 +123,7 @@ ai00-engine serve --models-dir D:\models --router models.toml --gpu
 # 长上下文：KVMem 工作区虚拟化（主引擎单槽）
 ai00-engine serve --model path/to/qwen4.gguf --gpu --kvmem
 
-# 语音服务（mili-tts 在 <model-dir>/mili/ 有模型时自动启用）
+# 语音服务（TinyASR 在 asr 目录含 .tzf(.gz) 时自动启用；mili-tts 在 <model-dir>/mili/ 有模型时自动启用）
 ai00-engine asr --model-dir D:\models\asr --gpu --addr 127.0.0.1:8091
 ai00-engine tts --model-dir D:\models\tts --quant q4_k_m --gpu --addr 127.0.0.1:8092
 
@@ -145,7 +145,7 @@ ai00-engine --help
 |---|---|
 | `serve` | OpenAI / Anthropic 兼容服务 + Web Console（默认 `127.0.0.1:8080`） |
 | `chat` / `generate` | 终端对话 / 单次生成 |
-| `asr` | Qwen3-ASR 语音识别服务（`POST /v1/asr`） |
+| `asr` | 语音识别服务（`POST /v1/asr`）：Qwen3-ASR 或 TinyASR |
 | `tts` | 语音合成服务（`POST /v1/tts`）：Qwen3-TTS 或 mili-tts |
 | `embed` | EmbeddingGemma 2 + Gemma4V 向量 / 多模态嵌入服务 |
 | `bench-rwkv` | RWKV-7 批量并发解码吞吐基准与一致性校验 |
@@ -164,7 +164,7 @@ ai00-engine --help
 
 - Console「模型管理」按类型分为 **大模型库**、**语音模型** 与 **已下载管理** 三个标签（后续可扩展图像 / 视频等类型）；中文 / English 界面可随时切换（i18n）。
 - **大模型库**（[`library/gguf.json`](../../library/gguf.json)，25 条）：按 `sections` 分组展示（**RWKV-7 G1d / G1n 系列 / 向量模型 / MoE 专家模型 / 其他大模型**）；每张卡片显示 **官方 / MoE 徽标**、推荐量化、全部可用量化、**推荐显存 / 内存**、硬件备注与标签。
-- **语音模型**（[`library/audio.json`](../../library/audio.json)）：官方维护的语音模型库，标签内按 **语音识别 ASR** / **语音合成 TTS** 分区展示；Qwen3-ASR / Qwen3-TTS 与 952 个精选音色（zip 打包），支持下载进度 / 取消、重新安装与删除，安装后可在 ASR / TTS 演示页直接使用。
+- **语音模型**（[`library/audio.json`](../../library/audio.json)）：语音模型库，标签内按 **语音识别 ASR** / **语音合成 TTS** 分区展示；Qwen3-ASR、TinyASR 多语言轻量版（上游 `TelegramMessenger/TinyASR` 的 INT4 语言包，CPU）、Qwen3-TTS 与 952 个精选音色（zip 打包），支持下载进度 / 取消、重新安装与删除，安装后可在 ASR / TTS 演示页直接使用。
 - **下载模型**：输入 Hugging Face `owner/name` 或链接查询并下载；分片模型自动整组下载；国内网络可启动前设置 `HF_ENDPOINT=https://hf-mirror.com`。
 - **已下载管理**：展示模型目录、数量与总大小，支持搜索、加载 / 卸载、按路径加载与删除（`POST /api/models/delete`）。
 - **维护自己的 GGUF 库**：内置目录在 `library/gguf.json`（`id / name / repo / provider / family / params / quant / quants / moe / tags / description`）；“收藏到模型库”的自定义仓库保存在模型目录 `ai00-library.json`。
@@ -210,7 +210,7 @@ src/
   deepseek/ glm/ gemma4/ hy4/ kolibri/ gigachat4/ inkling2/ raon/ nemochonk/ muse_glimmer/ kazet/
                        各独立路径模型族的实现
   expert_cache.rs      MoE 专家缓存与 CPU/GPU 混合放置
-  audio/               语音模块（Qwen3-ASR / Qwen3-TTS / code2wav / mili-tts）
+  audio/               语音模块（Qwen3-ASR / TinyASR / Qwen3-TTS / code2wav / mili-tts）
   vision/ embed.rs     视觉投影器（CLIP/mmproj）与嵌入
   kvmem/               KVMem 工作区虚拟化（块仓库、Mean-K、STRATKM 溢出）
   gui.rs gui_plans/    GUI 检测 / OCR（UITag、ScreenParser、PP-OCRv5）

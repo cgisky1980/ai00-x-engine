@@ -1,8 +1,8 @@
 {
-  "updated": "2026-12-23",
+  "updated": "2027-01-01",
   "title": "Ai00-X 语音模型库",
-  "description": "Ai00-X 官方语音库（Hugging Face: cgisky/ai00-x-gguf）：内置 Qwen3-ASR 语音识别与 Qwen3-TTS 语音合成模型及 952 个精选预置音色，一键安装后即可在 Console 语音演示页体验。",
-  "description_en": "Ai00-X official voice library (Hugging Face: cgisky/ai00-x-gguf): Qwen3-ASR speech recognition and Qwen3-TTS synthesis models with 952 curated preset voices, one-click install and ready-to-try demos in the console.",
+  "description": "Ai00-X 官方语音库（Hugging Face: cgisky/ai00-x-gguf）：内置 Qwen3-ASR / TinyASR 语音识别与 Qwen3-TTS 语音合成模型及 952 个精选预置音色，一键安装后即可在 Console 语音演示页体验。",
+  "description_en": "Ai00-X official voice library (Hugging Face: cgisky/ai00-x-gguf): Qwen3-ASR / TinyASR speech recognition and Qwen3-TTS synthesis models with 952 curated preset voices, one-click install and ready-to-try demos in the console.",
   "repo": "cgisky/ai00-x-gguf",
   "entries": [
     {
@@ -115,6 +115,76 @@
       "voices_count": 952,
       "official": true,
       "section": "tts"
+    },
+    {
+      "id": "tinyasr-multilingual",
+      "kind": "asr",
+      "name": "TinyASR 多语言轻量版",
+      "repo": "TelegramMessenger/TinyASR",
+      "provider": "Telegram Messenger · TinyASR",
+      "provider_en": "Telegram Messenger · TinyASR",
+      "family": "TinyASR",
+      "quant": "INT4",
+      "tags": [
+        "ASR",
+        "语音识别",
+        "多语言",
+        "超轻量",
+        "端侧",
+        "CPU"
+      ],
+      "tags_en": [
+        "ASR",
+        "Speech Recognition",
+        "Multilingual",
+        "Tiny",
+        "On-device",
+        "CPU"
+      ],
+      "description": "TinyASR 端侧多语言语音识别（INT4，纯 CPU，约 120× 实时）：5 个语言包覆盖中文（简/繁）、粤语、英语、西班牙语、意大利语、葡萄牙语、日语、韩语，附 Silero VAD、tinylid 语种识别与 tinypar 段落模型，共约 192 MB；纯 Rust 零依赖，安装后在 ASR 演示页一键启动即可上传或录制音频转写，不指定语言时自动识别语种。",
+      "description_en": "TinyASR on-device multilingual speech recognition (INT4, CPU-only, ~120x realtime): 5 language packs covering Chinese (Simplified/Traditional), Cantonese, English, Spanish, Italian, Portuguese, Japanese and Korean, bundled with Silero VAD, tinylid spoken-language identification and the tinypar paragraph model (~192 MB); pure Rust with no dependencies. Install, start the ASR demo, and upload or record audio; without a language selected it detects the spoken language itself.",
+      "vram_gb": 0,
+      "ram_gb": 1,
+      "quant_arg": "",
+      "install_dir": "audio/asr/TinyASR",
+      "source_prefix": "models/",
+      "size": 192243877,
+      "files": [
+        {
+          "path": "models/zh.tzf.gz",
+          "size": 37248428
+        },
+        {
+          "path": "models/yue.tzf.gz",
+          "size": 39728127
+        },
+        {
+          "path": "models/en-es-it-pt.tzf.gz",
+          "size": 32201841
+        },
+        {
+          "path": "models/ja.tzf.gz",
+          "size": 38764152
+        },
+        {
+          "path": "models/ko.tzf.gz",
+          "size": 37771646
+        },
+        {
+          "path": "models/silero_vad.onnx.gz",
+          "size": 1936861
+        },
+        {
+          "path": "models/tinylid.bin.gz",
+          "size": 3877996
+        },
+        {
+          "path": "models/tinypar.tpar.gz",
+          "size": 714826
+        }
+      ],
+      "official": false,
+      "section": "asr"
     }
   ],
   "kind": "voice",

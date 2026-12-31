@@ -53,6 +53,11 @@ zh_frontend = { git = "https://github.com/kevinzhow/mili-tts.git", rev = "72c36f
 en_frontend = { git = "https://github.com/kevinzhow/mili-tts.git", rev = "72c36fb7873e4e01b6928cb77bc3e277a4cde4f3" }
 chibi-core = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "f0da3a1bb62d09ccec84401378bc63c64692b373" }
 chibi-tts = { git = "https://github.com/kevinzhow/chibi_tts_flutter.git", rev = "f0da3a1bb62d09ccec84401378bc63c64692b373" }
+# tinyasr (Apache-2.0, CPU-only INT4 Zipformer/Zapformer ASR): pure-Rust offline speech recognition with
+# Silero VAD, tinylid language identification and tinypar paragraphing, no C/C++ dependencies.
+tinyasr = { git = "https://github.com/dkaraush/tinyasr.git", rev = "388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454" }
+# Gunzips the `.gz` model files of the voice library (TinyASR packs, Silero VAD, tinylid, tinypar) at load time.
+flate2 = "1"
 
 [profile.release]
 opt-level = 3

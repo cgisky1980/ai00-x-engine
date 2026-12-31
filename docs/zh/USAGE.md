@@ -126,13 +126,21 @@
 
 ## 语音、向量与 GUI 服务
 
-### `asr`
+### `asr`（Qwen3-ASR 与 TinyASR）
 
 `ai00-engine asr --model-dir DIR [--model FILE] [--mmproj FILE] [--addr 127.0.0.1:8091] [--gpu] [--ctx 4096]`
 
-- Qwen3-ASR 服务：`POST /v1/asr` 接收原始 little-endian f32、16 kHz 单声道 PCM，返回 `{"text": ...}`；`GET /health` 返回 `{"status":"ok","model":"..."}`。
-- `--backend vulkan|cuda|hip` 选择 GPU 后端（配合 `--gpu`）；Vulkan 走融合 ASR 路径，并在启动时报告 `device_embeds` / `gpu_mel`。
-- 文本侧模型架构须为 `qwen3vl` 或 `qwen3`；`--ctx` 默认 4096。
+- 后端选择：`--model-dir` 含 TinyASR 语言包（`*.tzf` / `*.tzf.gz`）时自动走 TinyASR 后端（CPU，忽略 `--gpu` / `--ctx`），否则为
+  Qwen3-ASR；`AI00_ASR_ENGINE=tinyasr|qwen` 可强制后端。
+- 统一协议：`POST /v1/asr[?language=...]` 接收原始 little-endian f32、16 kHz 单声道 PCM，返回 `{"text": ...}`；`GET /health`
+  返回 `{"status":"ok","model":"..."}`（TinyASR 还带 `"engine":"tinyasr"` 与 `languages`）。
+- Qwen3-ASR：`--backend vulkan|cuda|hip` 选择 GPU 后端（配合 `--gpu`）；Vulkan 走融合 ASR 路径，并在启动时报告
+  `device_embeds` / `gpu_mel`；文本侧模型架构须为 `qwen3vl` 或 `qwen3`；`--ctx` 默认 4096。
+- TinyASR 目录（`--model-dir`）：一个或多个语言包 `<lang>.tzf(.gz)`（如 `zh.tzf.gz`、`en-es-it-pt.tzf.gz`，按需加载、最近使用的
+  常驻，`--model FILE` 可指定单个包），必需 `silero_vad.onnx(.gz)`，可选 `tinylid.bin(.gz)`（无 `language` 参数时自动识别
+  语种）与 `tinypar.tpar(.gz)`（段落 / 换行）；`.gz` 加载时自动解压。`language` 接受代码（`en`、`zh-Hans`、`yue`）、
+  常见英文名（`English`、`Chinese`、`Cantonese`…）或 BCP-47 标签（`zh-CN`）。`AI00_TINYASR_THREADS`（默认所有逻辑核）与
+  `AI00_TINYASR_BEAM`（默认 4，1 为贪婪最快）可调。协议细节与模型文件见 [API.md](API.md)。
 
 ### `tts`（Qwen3-TTS 与 mili-tts）
 
@@ -660,6 +668,8 @@ Inkling 2 的 `--device 0,1` 需要显式开启：即使有两张卡，默认也
 | `STRATA_IMAGE_MIN_TOKENS=N`、`STRATA_IMAGE_MAX_TOKENS=N` | 图像 token 预算：更小的图放大到至少 N，更大的图缩小到至多 N。 |
 | `AI00_ASR_URL` / `AI00_TTS_URL` | Console 语音演示页代理访问的 ASR / TTS 服务地址（默认 `http://127.0.0.1:8091` / `8092`）。 |
 | `AI00_ASR_MODEL_DIR` / `AI00_TTS_MODEL_DIR` | 覆盖 ASR / TTS 模型目录（复用已有本地目录，Console 不删除）。 |
+| `AI00_ASR_ENGINE=tinyasr|qwen` | 强制 `asr` 子命令后端（默认按模型目录是否含 `.tzf(.gz)` 自动选择）。 |
+| `AI00_TINYASR_THREADS` / `AI00_TINYASR_BEAM` | TinyASR 推理线程数（默认所有逻辑核）/ 全上下文 beam 宽度（默认 4，1 为贪婪最快）。 |
 | `STRATA_VERBOSE=1` | 打印开发者行（驱动能力、内存细节、worker 计数），写 bug 报告时附上。 |
 | `STRATA_WARMUP=0` | 跳过 `serve` 的预热 prefill。 |
 | `STRATA_PRELOAD` | `1` 强制后台读入模型文件，`0` 关闭。 |

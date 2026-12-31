@@ -30,6 +30,7 @@ dependencies = [
  "console",
  "cudarc",
  "en_frontend",
+ "flate2",
  "half",
  "image",
  "indexmap",
@@ -42,6 +43,7 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "tinyasr",
  "tokenizers",
  "ureq",
  "zh_frontend",
@@ -1202,6 +1204,11 @@ dependencies = [
  "weezl",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
+source = "git+https://github.com/dkaraush/tinyasr.git?rev=388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454#388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454"
 
 [[package]]
 name = "tinyvec"

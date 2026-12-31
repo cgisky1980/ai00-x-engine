@@ -1,4 +1,4 @@
-//! Native audio models: Qwen3-ASR and Qwen3-TTS, without llama.cpp / mtmd.
+//! Native audio models: TinyASR / Qwen3-ASR and Qwen3-TTS / mili-tts, without llama.cpp / mtmd.
 //!
 //! The audio side runs as its own `asr` / `tts` subcommand server (one model per process, like the desk side's
 //! separate slots). The text halves reuse the normal CPU `Model` / GPU `GpuModel` forwards with embedding input.
@@ -11,6 +11,7 @@ pub mod mel;
 pub mod mili;
 mod mili_reader;
 pub mod qwen3a;
+pub mod tinyasr;
 pub mod tts;
 
 use crate::gguf::Gguf;

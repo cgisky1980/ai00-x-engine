@@ -40,7 +40,7 @@
 | **原生 RWKV-7** | 不只是"能跑" | 直接加载 RWKV-7 GGUF（F16 / Q8_0 / Q4_K / Q5_K / Q6_K 等），CPU 与 CUDA / Vulkan GPU 前向，多槽批量解码、`bench-rwkv` 基准、`features` / `hidden` 隐藏特征与情绪特征接口。 |
 | **多架构原生加载** | 20+ 架构 | 两条路径：主引擎统一前向（Qwen3 / Qwen3.5 / Qwen4 / Qwen3.8、Flint、SenseNova-Loop、MiniCPM5、Spark 等，支持多槽并发 / KV 量化 / 推测解码 / KVMem）与各家族的独立路径（Gemma 4、GLM-5.3、DeepSeek-V4.1、Hy4、Kolibri 1.1、GigaChat 4、Inkling 2、Raon-1、Muse Glimmer、NemoChonk、Kaze-T1）。 |
 | **MoE 专家调度** | 大模型也能本地跑 | 专家缓存、CPU / GPU 混合专家放置、固定专家预算、多卡按显存切分，`calibrate` 自动测出本机最优配置。 |
-| **多模态与语音** | 看得见，也听得见 | 视觉模型（`--mmproj`）支持多图对话、截图与视频理解；Qwen3-ASR 识别；Qwen3-TTS（952 音色）与 mili-tts（中英双语 FiLM 音色 + 独立中文音色）合成；`embed` 提供文本 / 多模态向量；`gui-parse` 提供进程内 GUI 检测与 PP-OCRv5 识别。 |
+| **多模态与语音** | 看得见，也听得见 | 视觉模型（`--mmproj`）支持多图对话、截图与视频理解；Qwen3-ASR 与 TinyASR（端侧多语言超轻量 CPU）识别；Qwen3-TTS（952 音色）与 mili-tts（中英双语 FiLM 音色 + 独立中文音色）合成；`embed` 提供文本 / 多模态向量；`gui-parse` 提供进程内 GUI 检测与 PP-OCRv5 识别。 |
 | **OpenAI 兼容** | 即插即用 | `/v1/chat/completions`（流式 / 非流式）、`/v1/models`、Anthropic 形状 `/v1/messages`、MCP 工具调用、前缀缓存、`--parallel` 并发槽位与 `--router` 多模型路由；`--kvmem` 提供超长上下文工作区虚拟化。 |
 | **单文件零依赖** | 开箱即用 | 一个 `ai00-engine` 可执行文件；CUDA 内核由 NVRTC 运行时编译并缓存（无需 CUDA 编译链），无 NVRTC 自动回退 Vulkan，另有 CPU 回退。 |
 | **可复用 Rust 库** | 嵌入你的应用 | 同一仓库产出 `ai00_engine` 库 crate，桌面客户端与其他 Rust 工程可直接引用。 |
@@ -84,7 +84,7 @@
 
 <p align="center">
   <img src="docs/media/console-models.png" width="920" alt="Model library in Web Console">
-  <br><sub>大模型库：RWKV-7 G1 全系列置顶，收录向量、MoE 与其他新款大模型（共 25 条），以及 Ai00-X 官方语音模型。</sub>
+  <br><sub>大模型库：RWKV-7 G1 全系列置顶，收录向量、MoE 与其他新款大模型（共 25 条），以及 Ai00-X 语音模型与 TinyASR 端侧轻量 ASR。</sub>
 </p>
 
 其余页面还包括：**语音识别 ASR**（上传 / 录音转写）、**语音合成 TTS**（952 个官方音色、语气指令、试听与导出 WAV）、**说明文档**（内嵌中英文 Markdown）、**系统与连接**（API Key、端点与运行信息）。
@@ -103,7 +103,7 @@
 | **Qwen 系列**（主引擎） | Qwen3 / Qwen3-MoE / Qwen3-VL、Qwen3-Next、Qwen3.5 / Qwen3.6 / Qwen3.8-27B、Qwen4 35B-A3B、Qwen3.8-Flash-Next、Recursive Flint 1.1、SenseNova-Loop-9B | 多槽并发、KV 量化、MTP / DFlash / EAGLE3 推测解码、KVMem（Qwen4 / Spark）、工具调用与推理强度 |
 | **MoE 与混合架构** | Qwen4 35B-A3B、DeepSeek-V4.1-Flash-1214、GLM-5.3-Flash、Gemma 4 26B-A4B IT、MiniCPM5 15B-A2.5B、Mistral 5 Nano（NemoChonk 95B-A7B）、Inkling 2 Mini、Raon-1 mini、Kolibri 1.1、GigaChat 4 37B-A4B、Hy4-flash | 专家缓存、CPU / GPU 混合专家放置、固定专家预算、多卡按显存切分；部分支持图像输入、DSpark / DFlash 草稿与推理强度档位 |
 | **端侧 / 轻量** | Spark-X2.6 1.7B / 4B、Kaze-T1 | 极低资源本地推理；Spark 支持 1M 上下文配置与 Spark 工具模板 |
-| **语音** | Qwen3-ASR 0.6B / 1.7B、Qwen3-TTS 1.7B（952 音色）、mili-tts（中英双语 + 独立中文音色） | `asr` / `tts` 子命令与 Console 语音演示页 |
+| **语音** | Qwen3-ASR 0.6B / 1.7B、TinyASR（端侧多语言 INT4，约 30–40 MiB/语言包，纯 CPU）、Qwen3-TTS 1.7B（952 音色）、mili-tts（中英双语 + 独立中文音色） | `asr` / `tts` 子命令与 Console 语音演示页 |
 | **向量 / 多模态** | EmbeddingGemma 2 + Gemma4V（`embed`）、`--mmproj` 视觉模型 | `/v1/embeddings`、图文对话 / 视频（Qwen3-VL）、多模态嵌入 |
 | **GUI 检测 / OCR** | UITag + ScreenParser + PP-OCRv5 Mobile（`gui-parse` / `gui-pack`） | 进程内 CUDA / Vulkan 推理，无 NCNN / Python 依赖（[GUI-Vulkan.md](docs/GUI-Vulkan.md)） |
 
@@ -159,7 +159,7 @@ ai00-engine serve --models-dir D:\models --router models.toml --gpu
 # 长上下文：开启 KVMem 工作区虚拟化（主引擎单槽；详见 docs/zh/KVMEM.md）
 ai00-engine serve --model path/to/qwen4.gguf --gpu --kvmem
 
-# 语音服务（Qwen3-ASR / Qwen3-TTS；<model-dir>/mili/ 有模型时 tts 自动切到 mili-tts）
+# 语音服务（Qwen3-ASR / TinyASR / Qwen3-TTS；asr 目录含 .tzf(.gz) 自动走 TinyASR，tts 的 <model-dir>/mili/ 有模型自动走 mili-tts）
 ai00-engine asr --model-dir D:\models\asr --gpu --addr 127.0.0.1:8091
 ai00-engine tts --model-dir D:\models\tts --quant q4_k_m --gpu --addr 127.0.0.1:8092
 

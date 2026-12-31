@@ -90,6 +90,7 @@ The main engine also carries two general capabilities:
 | Category | Command | Model | Notes |
 |---|---|---|---|
 | Speech recognition (ASR) | `asr` | **Qwen3-ASR 0.6B / 1.7B** (Q8_0 / BF16 + mmproj) | `POST /v1/asr`: 16 kHz mono f32le PCM → text; the text model must use `qwen3vl` or `qwen3`; CUDA / Vulkan (fused ASR) and CPU |
+| Speech recognition (TinyASR) | `asr` | **TinyASR** (`.tzf` / `.tzf.gz` language packs + `silero_vad.onnx` under `<model-dir>`, optional `tinylid` / `tinypar`) | On-device INT4 Zipformer / Zapformer multilingual ASR, ~30–40 MiB per language pack, **always CPU**; same `POST /v1/asr` protocol, `language` takes a code / English name / BCP-47 tag and tinylid detects it when omitted; `AI00_ASR_ENGINE=tinyasr\|qwen` forces the backend |
 | Text to speech (Qwen) | `tts` | **Qwen3-TTS 1.7B** (talker / predictor / assets + shared mtmd / tokenizer + 952 voices) | `POST /v1/tts`: JSON → 24 kHz mono f32le PCM, streamed with `stream=true`; `--gpu` enables GPU sampling and Code2Wav acceleration |
 | Text to speech (mili) | `tts` | **mili-tts** (trunk GGUF + `*.film.gguf` voices + optional `yomi` under `<model-dir>/mili/`, plus standalone Chinese voice GGUFs) | Bilingual zh-en FiLM voices (suqing / linxi / luchuan) and standalone Chinese voices (`zh-l1-1`); 24 kHz, **always CPU**; `GET /v1/voices` voice list, `GET /` built-in audition page; `AI00_TTS_ENGINE=mili\|qwen` forces the backend |
 | Embeddings / multimodal | `embed` | **EmbeddingGemma 2** (`gemma-embedding2`) + Gemma4V (mmproj) | `POST /v1/embeddings` (OpenAI shape; string or `{prompt_string, multimodal_data}`); text / image embeddings |
@@ -280,13 +281,16 @@ grouping pattern).
 
 Console **Models → Voice Models** manages Ai00-X's official voice library (Hugging Face repository `cgisky/ai00-x-gguf`, quant
 mark **Ai00-X**, defined in [`library/audio.json`](../../library/audio.json); top-level `kind: "voice"`, `sections: asr / tts`).
-It only lists our own verified speech models and curated voices, rendered in **Speech Recognition (ASR)** / **Text to Speech
-(TTS)** sections inside the tab; one-click install makes them available in the ASR / TTS demo pages:
+It lists our own verified speech models and curated voices plus the verified third-party on-device model **TinyASR** (taken
+directly from the upstream repo `TelegramMessenger/TinyASR`, entry `official:false`), rendered in **Speech Recognition
+(ASR)** / **Text to Speech (TTS)** sections inside the tab; one-click install makes them available in the ASR / TTS demo
+pages (with several installed entries of one kind the first in library order wins; with one it is picked automatically):
 
 | # | Model | Kind | Quant | Recommended VRAM / RAM | Installed files |
 |---:|---|---|---|---|---|
 | 1 | **Qwen3-ASR 0.6B** | ASR | `Q8_0` | 2 GB / 4 GB | `asr/Qwen3-ASR-0.6B/Qwen3-ASR-0.6B-Q8_0.gguf` + `mmproj-Qwen3-ASR-0.6B-Q8_0.gguf` (~0.99 GB) |
-| 2 | **Qwen3-TTS 1.7B** | TTS | `Q4_K_M` | 4 GB / 8 GB | `qwen3_tts_talker/predictor/assets.Q4_K_M.gguf` + `shared/mtmd` decoder + `shared/tokenizer/tokenizer.json` + `shared/preset_speakers.zip` (**952 curated voices**, ~15.2 MB compressed, extracted to `preset_speakers/<9 categories>/`; ~1.76 GB total) |
+| 2 | **TinyASR Multilingual** | ASR | `INT4` | 0 GB / 1 GB | `models/zh.tzf.gz` + `yue` + `en-es-it-pt` + `ja` + `ko` language packs (zh-Hans/Hant, Cantonese, English, Spanish, Italian, Portuguese, Japanese, Korean) + `silero_vad.onnx.gz` + `tinylid.bin.gz` + `tinypar.tpar.gz` (~192 MB, upstream `TelegramMessenger/TinyASR`) |
+| 3 | **Qwen3-TTS 1.7B** | TTS | `Q4_K_M` | 4 GB / 8 GB | `qwen3_tts_talker/predictor/assets.Q4_K_M.gguf` + `shared/mtmd` decoder + `shared/tokenizer/tokenizer.json` + `shared/preset_speakers.zip` (**952 curated voices**, ~15.2 MB compressed, extracted to `preset_speakers/<9 categories>/`; ~1.76 GB total) |
 
 **Official repository layout** (`cgisky/ai00-x-gguf`: one folder per model, quants side by side distinguished by file name,
 shared assets under the model's `shared/`):
@@ -296,7 +300,8 @@ shared assets under the model's `shared/`):
   `male_youth` 127 / `male_mid` 397 / `male_old` 28), default voice `female_youth/0024`; each JSON has
   `name / gender / age / dialect / description / ref_text / audio_codes / speaker_embedding(2048)`.
 
-- Install locations: `models/audio/asr/Qwen3-ASR-0.6B/` and `models/audio/tts/Qwen3-TTS-1.7B/`; TTS quants are flat
+- Install locations: `models/audio/asr/Qwen3-ASR-0.6B/`, `models/audio/asr/TinyASR/` (`.tzf.gz` packs and shared files are
+  stored as downloaded and decompressed by the engine at load time) and `models/audio/tts/Qwen3-TTS-1.7B/`; TTS quants are flat
   (`qwen3_tts_talker.Q4_K_M.gguf`, ...), and `shared/` files are mapped to `mtmd/`, `tokenizer/`, `preset_speakers/` under the
   model folder, matching `ai00-engine asr` / `ai00-engine tts --quant q4_k_m` directly; the voice zip is extracted and removed
   automatically; downloads resume from `.part` and can be cancelled.
@@ -309,6 +314,17 @@ shared assets under the model's `shared/`):
 - APIs: `GET /api/audio/library`, `POST /api/audio/install`, `POST /api/audio/delete`, `GET /api/audio/status`,
   `POST /api/audio/start`, `POST /api/audio/stop`, `GET /api/audio/voices`, `POST /api/audio/asr`, `POST /api/audio/tts` —
   see [API.md](API.md).
+
+### TinyASR backend (language-pack folder)
+
+`TinyASR` (upstream `TelegramMessenger/TinyASR`, [GitHub dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)) is a pure-Rust,
+zero-dependency on-device INT4 speech recognizer: when the `asr --model-dir` folder holds `.tzf` / `.tzf.gz` language packs,
+the TinyASR backend runs (**always CPU**, `--gpu` / `--ctx` ignored); `AI00_ASR_ENGINE=tinyasr|qwen` forces it. A folder may
+hold several packs (e.g. `zh.tzf.gz`, `en-es-it-pt.tzf.gz`): the engine probes their languages at startup, loads packs on
+demand and keeps the last used one resident. `silero_vad.onnx(.gz)` is required; `tinylid.bin(.gz)` (picks the language when
+`language` is omitted) and `tinypar.tpar(.gz)` (paragraphs / line breaks) are optional. `.gz` files are decompressed at load
+time. `language` accepts a code (`en`, `zh-Hans`, `yue`), a common English name (`English`, `Chinese`, `Cantonese`, ...) or
+a BCP-47 tag (`zh-CN`). Full protocol, language mapping and model files: [API.md](API.md).
 
 ### mili-tts backend (local folder model)
 
