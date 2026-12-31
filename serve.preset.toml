@@ -9,4 +9,6 @@ mtp = 1
 spec-type = "none"
 ctx = 262144
 kv = "q8"
+# 50% of Qwen4's experts resident on GPU (5248 of 10496 at this ctx/kv/mtp; tuned on a 22 GB card)
+vram-margin = 6165
 addr = "127.0.0.1:8080"
