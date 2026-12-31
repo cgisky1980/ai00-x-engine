@@ -49,6 +49,7 @@ pub mod mcp;
 pub mod sandbox;
 pub mod chats;
 pub mod audio;
+pub mod omni;
 pub mod embed;
 pub mod deepseek;
 pub mod gemma4;

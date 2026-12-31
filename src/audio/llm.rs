@@ -179,6 +179,39 @@ impl TextLlm {
         }
     }
 
+    /// Feed `embs` (one row per token) at explicit M-RoPE positions `pos` with placeholder token ids `ids`;
+    /// returns the logits after the last row and its hidden state after `output_norm`.
+    pub fn prefill_embeds_pos(&mut self, embs: &[Vec<f32>], ids: &[u32], pos: &[[i32; 4]]) -> Result<(Vec<f32>, Vec<f32>)> {
+        anyhow::ensure!(embs.len() == ids.len() && embs.len() == pos.len() && !embs.is_empty(), "prefill_embeds_pos: bad input");
+        match &mut self.mode {
+            Mode::Cpu(st) => {
+                let cfg_n = self.cfg.n_embd;
+                let (mut logits, mut hidden) = (Vec::new(), Vec::new());
+                for ((e, &id), &p) in embs.iter().zip(ids).zip(pos) {
+                    anyhow::ensure!(e.len() == cfg_n, "embedding width {} != {cfg_n}", e.len());
+                    let (l, h) = self.model.step_embed_h(st, e.clone(), p, id);
+                    logits = l;
+                    hidden = h;
+                }
+                Ok((logits, self.normed(&hidden)))
+            }
+            Mode::Gpu(g) => g.prefill_embeds_io(embs, pos, ids),
+        }
+    }
+
+    /// Feed one embedding at an explicit M-RoPE position; returns logits and the hidden state after `output_norm`.
+    pub fn step_embed_pos(&mut self, x: &[f32], id: u32, pos: [i32; 4]) -> Result<(Vec<f32>, Vec<f32>)> {
+        let cfg_n = self.cfg.n_embd;
+        anyhow::ensure!(x.len() == cfg_n, "embedding width {} != {cfg_n}", x.len());
+        match &mut self.mode {
+            Mode::Cpu(st) => {
+                let (logits, hidden) = self.model.step_embed_h(st, x.to_vec(), pos, id);
+                Ok((logits, self.normed(&hidden)))
+            }
+            Mode::Gpu(g) => g.step_embed_io(x, pos, id),
+        }
+    }
+
     /// Feed one embedding at the current position; returns logits and the hidden state after `output_norm`.
     pub fn step_embed(&mut self, x: &[f32], id: u32) -> Result<(Vec<f32>, Vec<f32>)> {
         let cfg_n = self.cfg.n_embd;

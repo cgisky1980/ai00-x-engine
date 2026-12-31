@@ -35,6 +35,9 @@ impl VisionProjector {
     /// Smart resize and normalize an RGB image for this projector.
     pub fn preprocess(&self, img: &Rgb) -> anyhow::Result<PreprocessedImage> {
         let c = &self.model.cfg;
+        if c.kind == ProjectorKind::MiniCpmO5 {
+            bail!("minicpmo5: images are preprocessed as overview + slices by the omni module");
+        }
         if c.kind == ProjectorKind::DeepSeek41V { return deepseek::preprocess(c, img); }
         if c.kind == ProjectorKind::MuseGlimmer {
             let patch_hw = c.patch_size * c.n_merge;
@@ -88,6 +91,9 @@ impl VisionProjector {
     pub fn count_tokens(&self, width: usize, height: usize) -> anyhow::Result<(usize, usize)> {
         let c = &self.model.cfg;
         let align = c.merge_align().max(1);
+        if c.kind == ProjectorKind::MiniCpmO5 {
+            bail!("minicpmo5: one image is a set of tiles (overview + slices); the omni module plans them");
+        }
         if c.kind == ProjectorKind::DeepSeek41V {
             let (w, h) = deepseek::size(c, width, height)?;
             // A flat sequence including the learned start, newline and end embeddings.
@@ -147,6 +153,7 @@ impl VisionProjector {
             ProjectorKind::Inkling2V => encode_inkling2v(self, img),
             ProjectorKind::DeepSeek41V => deepseek::encode(self, img),
             ProjectorKind::MuseGlimmer => encode_muse_glimmer(self, img),
+            ProjectorKind::MiniCpmO5 => encode_minicpmo5(self, img),
             ProjectorKind::Glm4V => bail!("GLM-4V projectors are not implemented yet"),
         }
     }
@@ -943,6 +950,194 @@ fn encode_muse_glimmer(p: &VisionProjector, img: &PreprocessedImage) -> anyhow::
     let mm2 = p.model.tensor("mm.2.weight")?;
     let mut out = vec![0f32; n_out * c.projection_dim];
     matmul(&mm2, &proj2, n_out, &mut out);
+    rows(out, n_out, c.projection_dim)
+}
+
+/// MiniCPM-o 5.5 vision tower (`minicpmo5`, shared with MiniCPM-V 4.6): a SigLIP-style ViT whose first
+/// `insert_layer + 1` layers run on the full patch grid; `v.vit_merger` then pools every 2x2 window with
+/// per-window self-attention and a 4-token concat MLP plus mean residual, the remaining layers run on the
+/// quarter grid, and a final 2x2 concat MLP (`mm.*`) projects into the LLM width. No RoPE, no QK norm and
+/// no layer scale; both 2x2 merges read `(2i,2j), (2i,2j+1), (2i+1,2j), (2i+1,2j+1)` for output row `(i,j)`.
+fn encode_minicpmo5(p: &VisionProjector, img: &PreprocessedImage) -> anyhow::Result<Vec<Vec<f32>>> {
+    let c = &p.model.cfg;
+    let ps = c.patch_size;
+    anyhow::ensure!(img.width.is_multiple_of(ps) && img.height.is_multiple_of(ps),
+        "minicpmo5: image {}x{} is not a multiple of the patch size {ps}", img.width, img.height);
+    let (pw, ph) = (img.width / ps, img.height / ps);
+    anyhow::ensure!(pw >= 4 && ph >= 4 && pw % 4 == 0 && ph % 4 == 0,
+        "minicpmo5: patch grid {pw}x{ph} must be a positive multiple of 4 on each axis");
+    let n = pw * ph;
+    let e = c.n_embd;
+    let (n_head, head) = (c.n_head, c.d_head);
+    anyhow::ensure!(n_head > 0 && n_head * head == e, "minicpmo5: bad head shape {e}/{n_head}");
+    let scale = 1.0 / (head as f32).sqrt();
+    let patch_area = ps * ps * 3;
+
+    // 1. patch convolution + 2-D learned position table (70x70, buckets over the patch grid).
+    let w = rows_f32(&p.model.tensor_as("v.patch_embd.weight", Some(patch_area))?);
+    let pb = p.model.to_f32("v.patch_embd.bias")?;
+    let pos = p.model.to_f32("v.position_embd.weight")?;
+    let pos_side = ((pos.len() / e) as f64).sqrt().round() as usize;
+    anyhow::ensure!(pos_side * pos_side * e == pos.len(), "minicpmo5: position_embd is not square");
+    let bh: Vec<usize> = (0..ph).map(|i| pos_side * i / ph).collect();
+    let bw: Vec<usize> = (0..pw).map(|j| pos_side * j / pw).collect();
+    let mut x = vec![0f32; n * e];
+    x.par_chunks_mut(e).enumerate().for_each(|(q, xs)| {
+        let (px, py) = (q % pw, q / pw);
+        let mut patch = vec![0f32; patch_area];
+        for ky in 0..ps {
+            for kx in 0..ps {
+                for ch in 0..3 {
+                    let idx = ((py * ps + ky) * img.width + px * ps + kx) * 3 + ch;
+                    patch[kx + ps * ky + ps * ps * ch] = img.rgb[idx];
+                }
+            }
+        }
+        let prow = &pos[(bh[py] * pos_side + bw[px]) * e..][..e];
+        for (o, r) in w.chunks_exact(patch_area).enumerate() {
+            xs[o] = crate::weights::dot(r, &patch) + pb[o] + prow[o];
+        }
+    });
+    if p.model.has("v.pre_ln.weight") {
+        let lw = p.model.to_f32("v.pre_ln.weight")?;
+        let lb = p.model.to_f32("v.pre_ln.bias")?;
+        x = layer_norm_all(&x, e, &lw, &lb, c.eps);
+    }
+
+    // One ViT layer: pre-LN, full self-attention with biases, pre-LN GELU FFN with biases.
+    let layer = |x: &mut Vec<f32>, il: usize, tokens: usize| -> anyhow::Result<()> {
+        let f = |name: &str| p.model.to_f32(&format!("v.blk.{il}.{name}"));
+        let h = layer_norm_all(x, e, &f("ln1.weight")?, &f("ln1.bias")?, c.eps);
+        let mut q = vec![0f32; tokens * e];
+        matmul(&p.model.tensor(&format!("v.blk.{il}.attn_q.weight"))?, &h, tokens, &mut q);
+        add_bias_rows(&mut q, &p.model.tensor(&format!("v.blk.{il}.attn_q.bias"))?, e);
+        let mut k = vec![0f32; tokens * e];
+        matmul(&p.model.tensor(&format!("v.blk.{il}.attn_k.weight"))?, &h, tokens, &mut k);
+        add_bias_rows(&mut k, &p.model.tensor(&format!("v.blk.{il}.attn_k.bias"))?, e);
+        let mut v = vec![0f32; tokens * e];
+        matmul(&p.model.tensor(&format!("v.blk.{il}.attn_v.weight"))?, &h, tokens, &mut v);
+        add_bias_rows(&mut v, &p.model.tensor(&format!("v.blk.{il}.attn_v.bias"))?, e);
+        let att = attention(&q, &k, &v, tokens, n_head, head, scale);
+        let mut ao = vec![0f32; tokens * e];
+        matmul(&p.model.tensor(&format!("v.blk.{il}.attn_out.weight"))?, &att, tokens, &mut ao);
+        add_bias_rows(&mut ao, &p.model.tensor(&format!("v.blk.{il}.attn_out.bias"))?, e);
+        for (a, b) in x.iter_mut().zip(&ao) { *a += *b; }
+
+        let h = layer_norm_all(x, e, &f("ln2.weight")?, &f("ln2.bias")?, c.eps);
+        // These files store the block FFN as ffn_down = up (ne0 = n_embd) and ffn_up = down; pick by shape,
+        // as the reference loader swaps them.
+        let swapped = p.model.tensor(&format!("v.blk.{il}.ffn_down.weight"))?.cols == e;
+        let (up, down) = if swapped { ("ffn_down", "ffn_up") } else { ("ffn_up", "ffn_down") };
+        let mut h_up = vec![0f32; tokens * c.n_ff];
+        matmul(&p.model.tensor(&format!("v.blk.{il}.{up}.weight"))?, &h, tokens, &mut h_up);
+        add_bias_rows(&mut h_up, &p.model.tensor(&format!("v.blk.{il}.{up}.bias"))?, c.n_ff);
+        h_up.par_iter_mut().for_each(|v| *v = activate(c.ffn, *v));
+        let mut dn = vec![0f32; tokens * e];
+        matmul(&p.model.tensor(&format!("v.blk.{il}.{down}.weight"))?, &h_up, tokens, &mut dn);
+        add_bias_rows(&mut dn, &p.model.tensor(&format!("v.blk.{il}.{down}.bias"))?, e);
+        for (a, b) in x.iter_mut().zip(&dn) { *a += *b; }
+        Ok(())
+    };
+    for il in 0..=c.insert_layer {
+        layer(&mut x, il, n)?;
+    }
+
+    // 2. vit_merger: per-window (2x2) self-attention in window-major order, then the 2x2 concat MLP.
+    let (half_w, half_h) = (pw / 2, ph / 2);
+    let n_ds = half_w * half_h;
+    let x = {
+        let mut win_perm = Vec::with_capacity(n);
+        for wi in 0..half_h {
+            for wj in 0..half_w {
+                win_perm.push((2 * wi) * pw + 2 * wj);
+                win_perm.push((2 * wi) * pw + 2 * wj + 1);
+                win_perm.push((2 * wi + 1) * pw + 2 * wj);
+                win_perm.push((2 * wi + 1) * pw + 2 * wj + 1);
+            }
+        }
+        let mut inv = vec![0usize; n];
+        for (i, &src) in win_perm.iter().enumerate() { inv[src] = i; }
+        let lw = p.model.to_f32("v.vit_merger.ln1.weight")?;
+        let lb = p.model.to_f32("v.vit_merger.ln1.bias")?;
+        let h = layer_norm_all(&x, e, &lw, &lb, c.eps);
+        let mut ro = vec![0f32; n * e];
+        ro.par_chunks_mut(e).enumerate().for_each(|(i, dst)| dst.copy_from_slice(&h[win_perm[i] * e..(win_perm[i] + 1) * e]));
+        let mt = |name: &str| p.model.tensor(&format!("v.vit_merger.{name}"));
+        let (mut q, mut k, mut v) = (vec![0f32; n * e], vec![0f32; n * e], vec![0f32; n * e]);
+        matmul(&mt("attn_q.weight")?, &ro, n, &mut q);
+        add_bias_rows(&mut q, &mt("attn_q.bias")?, e);
+        matmul(&mt("attn_k.weight")?, &ro, n, &mut k);
+        add_bias_rows(&mut k, &mt("attn_k.bias")?, e);
+        matmul(&mt("attn_v.weight")?, &ro, n, &mut v);
+        add_bias_rows(&mut v, &mt("attn_v.bias")?, e);
+        let mut att = vec![0f32; n * e];
+        att.par_chunks_mut(4 * e).enumerate().for_each(|(wi, dst)| {
+            let s = wi * 4 * e;
+            attention_cpu(&q[s..s + 4 * e], &k[s..s + 4 * e], &v[s..s + 4 * e], 4, n_head, head, scale, dst);
+        });
+        let mut ao = vec![0f32; n * e];
+        matmul(&mt("attn_out.weight")?, &att, n, &mut ao);
+        add_bias_rows(&mut ao, &mt("attn_out.bias")?, e);
+        x.par_chunks_mut(e).enumerate().for_each(|(j, row)| {
+            for (a, b) in row.iter_mut().zip(&ao[inv[j] * e..(inv[j] + 1) * e]) { *a += *b; }
+        });
+
+        // 2x2 downsample MLP: concat [p0,p1,p2,p3] -> ds_ln -> ds_ffn_up (GELU tanh) -> ds_ffn_down, + mean_res.
+        let feat = 4 * e;
+        let mut cat = vec![0f32; n_ds * feat];
+        let mut mean = vec![0f32; n_ds * e];
+        cat.par_chunks_mut(feat).zip(mean.par_chunks_mut(e)).enumerate().for_each(|(o, (dst, mrow))| {
+            let (j, i) = (o % half_w, o / half_w);
+            mrow.fill(0.0);
+            for t in 0..4 {
+                let (dx, dy) = (t % 2, t / 2);
+                let src = ((2 * i + dy) * pw + 2 * j + dx) * e;
+                dst[t * e..(t + 1) * e].copy_from_slice(&x[src..src + e]);
+                for (m, &pv) in mrow.iter_mut().zip(&x[src..src + e]) { *m += pv * 0.25; }
+            }
+        });
+        let h = layer_norm_all(&cat, feat, &p.model.to_f32("v.vit_merger.ds_ln.weight")?, &p.model.to_f32("v.vit_merger.ds_ln.bias")?, c.eps);
+        let ds_up = p.model.tensor("v.vit_merger.ds_ffn_up.weight")?;
+        let mut up = vec![0f32; n_ds * ds_up.rows];
+        matmul(&ds_up, &h, n_ds, &mut up);
+        add_bias_rows(&mut up, &p.model.tensor("v.vit_merger.ds_ffn_up.bias")?, ds_up.rows);
+        up.par_iter_mut().for_each(|v| *v = activate(c.ffn, *v));
+        let mut out = vec![0f32; n_ds * e];
+        matmul(&p.model.tensor("v.vit_merger.ds_ffn_down.weight")?, &up, n_ds, &mut out);
+        add_bias_rows(&mut out, &p.model.tensor("v.vit_merger.ds_ffn_down.bias")?, e);
+        for (a, b) in out.iter_mut().zip(&mean) { *a += *b; }
+        out
+    };
+
+    // 3. remaining ViT layers on the downsampled tokens, then post_ln.
+    let mut x = x;
+    for il in c.insert_layer + 1..c.n_layer {
+        layer(&mut x, il, n_ds)?;
+    }
+    let x = layer_norm_all(&x, e, &p.model.to_f32("v.post_ln.weight")?, &p.model.to_f32("v.post_ln.bias")?, c.eps);
+
+    // 4. final 2x2 downsample MLP (`mm.*`): concat 4 tokens -> input_norm -> up -> GELU (erf) -> down.
+    let (qh, qw) = (half_h / 2, half_w / 2);
+    let n_out = qh * qw;
+    let feat = 4 * e;
+    let mut cat = vec![0f32; n_out * feat];
+    cat.par_chunks_mut(feat).enumerate().for_each(|(o, dst)| {
+        let (j, i) = (o % qw, o / qw);
+        for t in 0..4 {
+            let (dx, dy) = (t % 2, t / 2);
+            let src = ((2 * i + dy) * half_w + 2 * j + dx) * e;
+            dst[t * e..(t + 1) * e].copy_from_slice(&x[src..src + e]);
+        }
+    });
+    let h = layer_norm_all(&cat, feat, &p.model.to_f32("mm.input_norm.weight")?, &p.model.to_f32("mm.input_norm.bias")?, c.eps);
+    let mm_up = p.model.tensor("mm.up.weight")?;
+    let mut up = vec![0f32; n_out * mm_up.rows];
+    matmul(&mm_up, &h, n_out, &mut up);
+    add_bias_rows(&mut up, &p.model.tensor("mm.up.bias")?, mm_up.rows);
+    up.par_iter_mut().for_each(|v| *v = activate(FfnKind::GeluErf, *v));
+    let mut out = vec![0f32; n_out * c.projection_dim];
+    matmul(&p.model.tensor("mm.down.weight")?, &up, n_out, &mut out);
+    add_bias_rows(&mut out, &p.model.tensor("mm.down.bias")?, c.projection_dim);
     rows(out, n_out, c.projection_dim)
 }
 
