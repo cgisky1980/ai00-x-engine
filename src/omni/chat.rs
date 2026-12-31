@@ -1,15 +1,17 @@
 //! MiniCPM-o 5.5 omni runtime: the `qwen35moe` text LLM (CPU or GPU, embedding input at explicit M-RoPE
-//! positions), the `minicpmo5` vision tower and prompt assembly.
+//! positions), the `minicpmo5` vision tower, the Whisper audio encoder and prompt assembly.
 //!
-//! One turn is: encode images into tiles (overview + slices) -> render the chat template with image
-//! placeholders -> expand placeholders into `<image>`/`<slice>` padding -> feed the prompt as embeddings at
-//! canvas M-RoPE positions -> sample the reply token by token.
+//! One turn is: encode images into tiles (overview + slices) and audio into ~10 tokens/s of embeddings ->
+//! render the chat template with media placeholders -> expand placeholders into `<image>`/`<slice>` and
+//! `<|audio_start|>` padding -> feed the prompt as embeddings at canvas M-RoPE positions -> sample the reply
+//! token by token.
 
 use crate::audio::llm::TextLlm;
 use crate::chat::Template;
 use crate::config::ModelConfig;
 use crate::gguf::Gguf;
-use crate::omni::prompt::{self, OmniPrompt, Specials};
+use crate::omni::audio::WhisperEncoder;
+use crate::omni::prompt::{self, OmniPrompt, SpanKind, Specials};
 use crate::omni::vision::{self, ImagePlan};
 use crate::ops::Sampler;
 use crate::tokenizer::Tokenizer;
@@ -41,14 +43,16 @@ pub struct Omni {
     pub specials: Specials,
     pub cfg: ModelConfig,
     pub projector: Option<VisionProjector>,
+    pub audio_encoder: Option<WhisperEncoder>,
     llm: TextLlm,
     pub use_image_id: bool,
     stop_ids: Vec<u32>,
 }
 
 impl Omni {
-    /// Open the main model (and optional `minicpmo5` vision projector). `chunk` is the GPU prefill chunk.
-    pub fn open(model: &Path, mmproj: Option<&Path>, gpu: bool, ctx: usize, chunk: usize) -> anyhow::Result<Omni> {
+    /// Open the main model with its optional `minicpmo5` vision projector (`mmproj`) and Whisper audio encoder
+    /// (`audio_mmproj`). `chunk` is the GPU prefill chunk.
+    pub fn open(model: &Path, mmproj: Option<&Path>, audio_mmproj: Option<&Path>, gpu: bool, ctx: usize, chunk: usize) -> anyhow::Result<Omni> {
         let g: &'static Gguf = Box::leak(Box::new(Gguf::open(model).with_context(|| format!("open model {}", model.display()))?));
         let arch = g.meta.get("general.architecture").and_then(|v| v.as_str()).unwrap_or_default().to_string();
         ensure!(matches!(arch.as_str(), "qwen35moe" | "qwen35"), "omni: unsupported architecture '{arch}' (MiniCPM-o 5.5 needs qwen35moe)");
@@ -61,11 +65,15 @@ impl Omni {
         if let Some(p) = &projector {
             crate::vision::validate_projection(p.cfg(), cfg.n_embd)?;
         }
+        let audio_encoder = audio_mmproj.map(WhisperEncoder::open).transpose()?;
+        if let Some(a) = &audio_encoder {
+            ensure!(a.output_dim() == cfg.n_embd, "omni: audio projector outputs {} dims, model expects {}", a.output_dim(), cfg.n_embd);
+        }
         let mut stop_ids = tok.eos_ids();
         for t in ["<|im_end|>", "<|tts_eos|>"] {
             if let Some(id) = tok.token_id(t) && !stop_ids.contains(&id) { stop_ids.push(id); }
         }
-        Ok(Omni { tok, template, specials, cfg, projector, llm, use_image_id: true, stop_ids })
+        Ok(Omni { tok, template, specials, cfg, projector, audio_encoder, llm, use_image_id: true, stop_ids })
     }
 
     pub fn gpu(&self) -> bool { self.llm.is_gpu() }
@@ -78,6 +86,14 @@ impl Omni {
         let img = crate::vision::load_image(src)?;
         let (plan, chunks) = vision::encode_image(projector, &img, max_slice_nums)?;
         Ok(EncodedImage { plan, chunks })
+    }
+
+    /// Decode a WAV file (any rate/channels, resampled to 16 kHz mono) and encode it with the Whisper encoder
+    /// into the ~10 tokens/s audio embeddings of the LLM width.
+    pub fn encode_audio(&self, path: &Path) -> anyhow::Result<Vec<Vec<f32>>> {
+        let enc = self.audio_encoder.as_ref().context("this model has no audio encoder (pass --audio-mmproj)")?;
+        let pcm = crate::omni::audio::load_wav_mono16k(path)?;
+        enc.encode_pcm(&pcm)
     }
 
     /// Build the token prompt and one input embedding per token (media rows from `images` / `audio_chunks`
@@ -93,9 +109,18 @@ impl Omni {
         let plans: Vec<ImagePlan> = images.iter().map(|i| i.plan.clone()).collect();
         let audios: Vec<usize> = audio_chunks.iter().map(|c| c.len()).collect();
         let p = prompt::build_prompt(&self.tok, &self.specials, self.template, system, user, &plans, &audios, thinking, self.use_image_id)?;
-        let mut chunks: Vec<&Vec<Vec<f32>>> = Vec::new();
-        for im in images { for c in &im.chunks { chunks.push(c); } }
-        for a in audio_chunks { chunks.push(a); }
+        // Placeholders are numbered in prompt order; pick each span's chunk from the media kind it belongs to.
+        let mut chunks: Vec<&Vec<Vec<f32>>> = Vec::with_capacity(p.spans.len());
+        let mut img_iter = images.iter().flat_map(|im| im.chunks.iter());
+        let mut aud_iter = audio_chunks.iter();
+        for span in &p.spans {
+            let chunk = match span.kind {
+                SpanKind::Audio => aud_iter.next(),
+                SpanKind::Overview | SpanKind::Slice => img_iter.next(),
+            }
+            .with_context(|| format!("media span at {} names missing chunk {}", span.start, span.chunk))?;
+            chunks.push(chunk);
+        }
         let mut embs: Vec<Vec<f32>> = Vec::with_capacity(p.ids.len());
         let mut spans = p.spans.iter().peekable();
         let mut i = 0usize;

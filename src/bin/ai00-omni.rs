@@ -1,4 +1,4 @@
-//! `ai00-omni`: MiniCPM-o 5.5 omni-modal CLI (single-turn text + image; audio/speech follow).
+//! `ai00-omni`: MiniCPM-o 5.5 omni-modal CLI (single-turn text + image + audio; speech output and full duplex follow).
 
 use ai00_engine::omni::Omni;
 use ai00_engine::ops::Sampler;
@@ -17,7 +17,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Single-turn chat with optional image attachments
+    /// Single-turn chat with optional image and audio attachments
     Chat(ChatArgs),
 }
 
@@ -29,9 +29,15 @@ struct ChatArgs {
     /// Vision projector GGUF (vision/MiniCPM-o-5_5-vision-F16.gguf)
     #[arg(long)]
     mmproj: Option<PathBuf>,
+    /// Audio encoder GGUF (audio/MiniCPM-o-5_5-audio-F16.gguf)
+    #[arg(long)]
+    audio_mmproj: Option<PathBuf>,
     /// Image path, data: URL or http(s) URL; repeat for several images
     #[arg(long)]
     image: Vec<String>,
+    /// WAV file (any rate/channels); repeat for several audio clips
+    #[arg(long)]
+    audio: Vec<String>,
     /// User prompt; when omitted, one prompt per stdin line is read until EOF
     #[arg(long)]
     prompt: Option<String>,
@@ -82,7 +88,7 @@ fn main() -> anyhow::Result<()> {
 
 fn chat(a: ChatArgs) -> anyhow::Result<()> {
     let t0 = Instant::now();
-    let mut omni = Omni::open(&a.model, a.mmproj.as_deref(), a.gpu, a.ctx, a.chunk)?;
+    let mut omni = Omni::open(&a.model, a.mmproj.as_deref(), a.audio_mmproj.as_deref(), a.gpu, a.ctx, a.chunk)?;
     if a.gpu && !omni.gpu() {
         bail!("the GPU load failed (see the message above); drop --gpu to use the CPU path");
     }
@@ -105,6 +111,21 @@ fn chat(a: ChatArgs) -> anyhow::Result<()> {
         }
         images.push(enc);
     }
+    let mut audio_clips: Vec<Vec<Vec<f32>>> = Vec::new();
+    for src in &a.audio {
+        let te = Instant::now();
+        let clip = omni.encode_audio(std::path::Path::new(src))?;
+        if a.verbose {
+            eprintln!(
+                "audio: {} -> {} tokens x {} dims in {:.2} s",
+                src,
+                clip.len(),
+                clip.first().map_or(0, Vec::len),
+                te.elapsed().as_secs_f64()
+            );
+        }
+        audio_clips.push(clip);
+    }
     let mut smp = Sampler::greedy();
     smp.temp = a.temp;
     smp.top_p = a.top_p;
@@ -115,7 +136,7 @@ fn chat(a: ChatArgs) -> anyhow::Result<()> {
     let mut run = |omni: &mut Omni, prompt: &str| -> anyhow::Result<()> {
         omni.reset()?;
         let mut out = std::io::stdout();
-        let res = omni.generate(a.system.as_deref(), prompt, &images, &[], a.thinking, &mut smp, a.n, &mut |piece| {
+        let res = omni.generate(a.system.as_deref(), prompt, &images, &audio_clips, a.thinking, &mut smp, a.n, &mut |piece| {
             out.write_all(piece.as_bytes())?;
             out.flush()?;
             Ok(())
