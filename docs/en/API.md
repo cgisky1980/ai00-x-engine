@@ -104,6 +104,29 @@ Request JSON:
 - Response: **raw little-endian f32, 24 kHz mono PCM** (`Content-Type: application/octet-stream`, header `X-Sample-Rate: 24000`).
 - With `stream=true` the response uses `Transfer-Encoding: chunked` and returns audio progressively for low-latency playback.
 
+<a id="mili-tts-backend"></a>
+
+#### mili-tts backend (bilingual zh-en + standalone Chinese voices, CPU)
+
+When `<model-dir>/mili/` holds a trunk GGUF or a standalone voice GGUF, `tts` automatically switches to [mili-tts](https://github.com/kevinzhow/mili-tts) (v0.3.1, 24 kHz); `AI00_TTS_ENGINE=mili|qwen` forces the backend. Folder contents (all Apache-2.0):
+
+| File | Size | SHA-256 (kevinzhow/mili-tts @ v0.3.1) |
+|---|---|---|
+| `mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf` (bilingual frozen trunk) | 5,067,648 | `7d906c8c849f80d1bec8a5b61e368c3bcbd0ac3d2d1cdcf8dfcf5fe550d3b5a6` |
+| `mili-tts-zh-en-v0.3.0-suqing-pn1p0-q8_0.film.gguf` (FiLM voice) | 128,992 | `0bda8bbb64a0ef5a8d24eca13f08332145273f5da3faa57625a42e9263547c08` |
+| `mili-tts-zh-en-v0.3.0-linxi-pn1p0-q8_0.film.gguf` (FiLM voice) | 128,992 | `7165b0314f631c36df56e6b89367e212087c939e13638d444d749d0fd1bae85b` |
+| `mili-tts-zh-en-v0.3.0-luchuan-pn1p0-q8_0.film.gguf` (FiLM voice) | 128,992 | `6e58988e787758a763e47332b47d80ca2c78d8492eabbaed4d6e4835bc118df6` |
+| `mili-yomi-zh-q8_0.gguf` (optional polyphone / pause model) | 3,003,648 | `3b0047ca00e52fbb7b19c74f8d8ccabff23720aa92dfbd1479df695614a54003` |
+
+- Two kinds of voices:
+  - **Bilingual FiLM voices** (`*.film.gguf`): attach to the bilingual trunk and speak Mandarin, English and code-switched text (`zh-en-l1-1`, 111 symbols, 9 pitch/stress levels); the id comes from `film.voice_name` (`suqing` 苏晴 / `linxi` 林溪 / `luchuan` 陆川).
+  - **Standalone Chinese voices** (`zh-l1-1` single-voice GGUFs, e.g. `mili-tts-zh-suqing-q8_0.gguf`, or the output of `mili-tts-zh add-voice` / `train` + `export-gguf`): work without a trunk; every voice in the file's `voices` table is registered as a standalone voice (Mandarin only), and on a name clash with a FiLM voice the id gets a `-zh` suffix (e.g. `suqing-zh`, name 「苏晴（独立）」).
+- Request fields: `text`; `speaker` as voice id or name; an unknown voice (including old preset voice ids such as `female_youth/0024`) falls back to the default voice (`suqing` first). Optional `speed` (multiplies the language default rate, `zh=0.98 / en=0.92 / cs=0.95`), `pitch` (semitones), `seed` (default 0), `stream`. `instruct` and Qwen sampler fields are ignored.
+- Response is the same raw little-endian f32 24 kHz mono PCM; with `stream=true` each sentence is one chunk.
+- `GET /health` returns `{"status":"ok","engine":"mili","model":"mili-tts","sample_rate":24000,"voices":[...]}`; `GET /v1/voices` returns `{"voices":[{"id","name","license","default","film","standalone"}]}`.
+- `GET /` (or `/ui`): built-in audition page (single file, same-origin calls to `/health`, `/v1/voices` and `/v1/tts`; search / categories, preset audition texts, playback and error display).
+- Adding a voice: drop a `.film.gguf` or a standalone `zh-l1-1` voice GGUF into `<model-dir>/mili/` and restart `tts`; it appears in `/v1/voices` without code changes.
+
 ### POST `/v1/embeddings` (`ai00-engine embed`, default `127.0.0.1:8093`)
 
 OpenAI-shaped embeddings. `input` is either a string (`{"input": "text"}`) or a multimodal object:
@@ -136,7 +159,7 @@ The media marker is configurable with `--marker` or `LLAMA_MEDIA_MARKER` (defaul
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/api/library` | `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,quants?,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`; built-in entries are grouped by `section` (`rwkv` / `official` / `moe` / `llm`) with the full RWKV-7 G1 series first; `quants` lists every quant available in the repository (the recommended one is `quant`), custom entries come after with `"custom": true` |
+| GET | `/api/library` | `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,quants?,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`; built-in entries are grouped by `section` (`rwkv` / `embedding` / `moe` / `llm`) with the full RWKV-7 G1 series first; `quants` lists every quant available in the repository (the recommended one is `quant`), custom entries come after with `"custom": true` |
 | POST | `/api/library` | Favorite a Hugging Face repo: `{"repo": "owner/name", "name"?: "...", "provider"?: "...", "family"?: "...", "params"?: "...", "quant"?: "Q4_K_M", "tags"?: [...], "description"?: "..."}`; saved to `ai00-library.json` in the models folder (updated if it exists) |
 | POST | `/api/library/remove` | Remove a custom repo: `{"repo": "owner/name"}` → `{"ok": true, "removed": 1, "entries": [...]}` |
 

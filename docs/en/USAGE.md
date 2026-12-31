@@ -15,11 +15,18 @@ Every command, flag and environment variable of `ai00-engine`. Install and quick
 | `chat --model M` | Chat in the terminal. `-n` limits a reply (default 2048 tokens). |
 | `generate --model M --prompt TEXT` | Generates `-n` tokens (default 32). `--prompt -` reads stdin. |
 | `serve` | Chat page and API server. See [Server API](#server-api). |
+| `asr` / `tts` | Speech servers (Qwen3-ASR / Qwen3-TTS or mili-tts). See [Speech, embedding and GUI servers](#speech-embedding-and-gui-servers). |
+| `embed` | EmbeddingGemma 2 + Gemma4V embedding server (`POST /v1/embeddings`). See [Speech, embedding and GUI servers](#speech-embedding-and-gui-servers). |
+| `bench-rwkv` | RWKV-7 batched decode throughput benchmark with single-stream consistency checks (`--batch`, `--steps`, `--reps`, `--check`). |
+| `features` / `hidden` | RWKV-7 mean-hidden feature extraction (JSONL) / HTTP hidden-state server (JEV). |
+| `gui-parse` / `gui-pack` | GUI detection + OCR inference / pack converted models into one GUI GGUF. See [GUI-Vulkan.md](../GUI-Vulkan.md). |
+| `vision-probe` | Offline hidden-state export for GUI-grounding head training. |
 | `bench --model M` | Speed test. One untimed prefill at the first prompt length warms up the model. Each measured run starts with a reset. Defaults: `--pp 512,4096`, `--tg 128`, `--reps 3`. |
 | `calibrate --model M` | Measures the best settings for this machine. See [Calibration](#calibration). |
 | `stats` | Prints what `serve` answered over all runs, by model and by API key name. |
 | `update` | Replaces the binary with the newest release. `update --check` only checks. |
 | `info`, `check`, `perplexity`, `score` | Developer tools. Run them with `--help`. |
+| `rpc-worker` | Serves layers of a model over the network for `serve --rpc HOST:PORT`. |
 
 A failed command prints one `error: ...` line and exits with status 1. Colours go only to a terminal. `NO_COLOR=1`
 turns them off.
@@ -142,6 +149,50 @@ The routes are `GET /api/sandbox`, `POST /api/sandbox/setup`, `POST /api/sandbox
 with keys set they need the admin key, without keys they answer only this computer. Behind a reverse proxy or a tunnel
 always set `--api-key`: a proxy that adds no such header looks like a local browser.
 
+## Speech, embedding and GUI servers
+
+### `asr`
+
+`ai00-engine asr --model-dir DIR [--model FILE] [--mmproj FILE] [--addr 127.0.0.1:8091] [--gpu] [--ctx 4096]`
+
+- Qwen3-ASR server: `POST /v1/asr` takes raw little-endian f32 16 kHz mono PCM and returns `{"text": ...}`; `GET /health` answers `{"status":"ok","model":"..."}`.
+- `--backend vulkan|cuda|hip` selects the GPU backend (together with `--gpu`); Vulkan runs a fused ASR path and reports `device_embeds` / `gpu_mel` at startup.
+- The text model must use architecture `qwen3vl` or `qwen3`; `--ctx` defaults to 4096.
+
+### `tts` (Qwen3-TTS and mili-tts)
+
+`ai00-engine tts --model-dir DIR [--quant q4_k_m] [--addr 127.0.0.1:8092] [--gpu] [--ctx 8192]`
+
+- Backend selection: when `<model-dir>/mili/` holds a trunk GGUF (file name contains `trunk`) or a standalone Chinese voice
+  GGUF, `tts` automatically uses the mili-tts backend (24 kHz, CPU, `--gpu` / `--quant` ignored); otherwise it serves
+  Qwen3-TTS from `--model-dir` (`--quant` picks the quant, default `q4_k_m`). `AI00_TTS_ENGINE=mili|qwen` forces the backend.
+- Qwen3-TTS: `POST /v1/tts` takes a JSON request (`text`, optional `instruct`, `voice`, sampler fields, `stream`) and returns
+  raw f32le 24 kHz mono PCM; `--gpu` enables GPU sampling and Code2Wav acceleration.
+- mili-tts layout (`<model-dir>/mili/`): one bilingual trunk GGUF (name contains `trunk`, e.g.
+  `mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf`), optional `*.film.gguf` voice adapters (`suqing`, `linxi`, `luchuan`, or
+  trained FiLM adapters), standalone Chinese `zh-l1-1` voice GGUFs (e.g. `mili-tts-zh-suqing-q8_0.gguf`), and an optional
+  `mili-yomi-zh` pronunciation GGUF (name contains `yomi`). Request fields: `text`, `speaker`, `speed`, `pitch` (semitones),
+  `seed`, `stream`; `instruct` and Qwen sampler fields are ignored. `GET /v1/voices` lists the voices; `GET /` serves a
+  built-in audition page. The full file list, checksums and API detail are in [API.md](API.md#mili-tts-backend).
+
+### `embed`
+
+`ai00-engine embed --model FILE [--mmproj FILE] [--addr 127.0.0.1:8093] [--gpu] [--marker STR]`
+
+- EmbeddingGemma 2 + Gemma4V embedding server: `POST /v1/embeddings` (OpenAI shape); `input` is a string or
+  `{prompt_string, multimodal_data}` with one media marker per media item (default `<__media__>`, `--marker` or
+  `LLAMA_MEDIA_MARKER`).
+
+### `gui-parse` / `gui-pack` / `vision-probe`
+
+- `gui-parse --model FILE --image IMG [--task all|uitag|screen|ocr] [--backend auto|cuda|vulkan] [--device 0]` prints a JSON
+  detection / OCR report; `--stream` keeps the networks resident and reads one JSON request per stdin line (incremental
+  frame comparison when `"incremental": true`).
+- `gui-pack --model-dir DIR --output FILE` packs converted UITag, ScreenParser and PP-OCRv5 files into one `engine-v3-f16`
+  GUI GGUF. Conversion and kernel notes: [GUI-Vulkan.md](../GUI-Vulkan.md).
+- `vision-probe` exports offline hidden states plus greedy-comparison metadata for GUI-grounding head training
+  (`--manifest`, `--layers`, `--out`); run `--help` for the full flag list.
+
 ## Flags
 
 Flags apply to `chat`, `generate`, `bench` and `serve` unless noted. A load prints the values it uses and where each
@@ -168,8 +219,8 @@ settings: ctx 32768, kv q8, chunk 2048 (calibration), mtp 1 (preset), short 32 (
 
 - `--fast-cpu`: on an i5-8365U with UHD 620, Qwen3.5 2B IQ4_XS decodes 7.6 tok/s against 2.5 tok/s on Vulkan. Greedy
   text can differ from the CPU reference at a near tie.
-- DeepSeek, GLM, Hy4, Inkling 2, Kolibri and Gemma 4 ignore `--fast-cpu`. Models with multiple PLE layers and
-  SenseNova-Loop (`sensenova_loop`) prefill token by token.
+- DeepSeek, GLM, Hy4, Inkling 2, Kolibri, Gemma 4, GigaChat 4, Raon-1, NemoChonk, Muse Glimmer and Kaze-T1 ignore
+  `--fast-cpu`. Models with multiple PLE layers and SenseNova-Loop (`sensenova_loop`) prefill token by token.
 - Q1_0, PQ2_0, Q8_1 and Q8_K files run only on the CPU, MXFP4 files on the CPU, Vulkan and HIP. PTQ1_0 weights (Ternary Bonsai from PrismML) are copied
   at load: 34/28 of the file's size in RAM, 6.3 GB for the 27B.
 - `--ple`: a model file with no table (`per_layer_token_embd.weight`, a `-noPLE` file) takes the one `.gguf` next to
@@ -188,8 +239,9 @@ settings: ctx 32768, kv q8, chunk 2048 (calibration), mtp 1 (preset), short 32 (
 | `--arena` | off | Reads the model into RAM at load instead of mapping it, if it fits with 6 GB to spare. |
 | `--tail-skip R` | 0 (off) | Skips low-ranked experts outside VRAM. Faster decode, other answers. |
 
-- `--ctx`: for Inkling 2, Hy4, GLM, DeepSeek, Kolibri and Gemma 4 it limits prompt plus reply. Their default is the
-  context the model was trained on.
+- `--ctx`: for Inkling 2, Hy4, GLM, DeepSeek, Kolibri, Gemma 4, GigaChat 4, Raon-1, NemoChonk, Muse Glimmer and
+  Kaze-T1 it limits prompt plus reply. Their default is the context the model was trained on (Hy4 and Raon default to
+  32768 when the file does not say; Kaze-T1 caps at 2048).
 - `--vram-margin`: without the flag the expert slots leave 512 MB free and nothing else changes. With it, the margin is
   also a floor for every later allocation on the device (CUDA, HIP and Vulkan, every model, the vision encoder): an
   allocation of 1 MiB or more that would leave less free fails as out of memory, and the caller's fallback (a CPU path,
@@ -290,7 +342,8 @@ overrides both. Decoding is greedy when the GGUF sets no `general.sampling.temp`
 `STRATA_VERBOSE=1` a line says so), and with `--temp 0`. A bare `serve` on a model whose GGUF sets `temp` (Qwen4's sets
 1.0, `top_k` 20 and `top_p` 0.95) samples at that temperature instead of greedily, and so skips the GPU's greedy decode
 step. The models with their own decoder (`gemma4`, `glm5-next`, `deepseek41`, `hy_v4_flash`, `kolibri1`,
-`gigachat4`, `raon1`) stay greedy and ignore these settings; Inkling 2 and NemoChonk Nano use them. The
+`gigachat4`, `raon1`, `muse-glimmer`) stay greedy and ignore these settings; Inkling 2, NemoChonk Nano, RWKV-7,
+Kaze-T1 and the main-engine models use them. The
 penalties and DRY also need a temperature above 0. They count only the tokens of the reply, and not inside a tool
 call.
 
@@ -319,7 +372,9 @@ call.
 
 `--reasoning-effort` takes `none`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or a number from 0 to
 0.99 (Inkling 2). Any other value stops the start. `none` turns thinking off. The levels act only on models whose
-template reads one. Qwen4 takes `xhigh`, `high` and `low`.
+template reads one: Qwen4 takes `xhigh`, `high` and `low`; Kolibri `none` / `low` / `medium` / `high`; Muse Glimmer
+`low`–`xhigh`; Inkling 2 `none`–`xhigh`; NemoChonk `low` / `high` / `max`; Raon-1 reads its GGUF levels (default
+`none` / `high`). Per-model lists are in [MODELS.md](MODELS.md).
 
 ### Chat template
 
@@ -413,6 +468,7 @@ flags work with the Qwen-family models only.
   limit. `/health` reports the same limit in `max_context` and answers `200` with `"unloaded": true`.
 - `--cors-origin http://127.0.0.1:9999` answers a preflight `OPTIONS` with `204` before the key check. Set `--api-key`
   with it: without a key any page the browser opens may use the server.
+- KVMem flags (`--kvmem`, `--kvmem-always`, `--kvmem-budget`, ...): see [KVMEM.md](KVMEM.md).
 
 ### Presets
 
@@ -600,13 +656,13 @@ The server answers one request at a time. `serve --parallel N` (GPU) decodes up 
 
 ### Models outside the main engine
 
-Inkling 2, Hy4, GLM, DeepSeek, Kolibri and Gemma 4 run on their own code path, with these limits. Per-model detail is
-in [MODELS.md](MODELS.md).
+Gemma 4, GLM-5.3, DeepSeek-V4.1, Hy4, Kolibri 1.1, GigaChat 4, Inkling 2, Raon-1, NemoChonk (Mistral 5 Nano) and
+Muse Glimmer run on their own code path, with these limits. Per-model detail is in [MODELS.md](MODELS.md).
 
 - One request at a time. A streamed chat that waits gets its response head after 10 s in the queue, then
   `: keep-alive` every 15 s. A refusal after that head is one `data: {"error": ...}` line.
-- Greedy. `logit_bias` and `grammar` work. Inkling 2 also samples (`temperature`, `top_k`, `top_p`, `min_p`, `seed`).
-  A seed repeats its text only with `STRATA_FIXED_EXPERTS=1`.
+- Greedy. `logit_bias` and `grammar` work. Inkling 2 and NemoChonk also sample (`temperature`, `top_k`, `top_p`,
+  `min_p`, `seed`). A seed repeats its text only with `STRATA_FIXED_EXPERTS=1`.
 - `/v1/chat/completions` only, no `/v1/messages`. Tool calls are sent at the end.
 - The slot endpoints and `/v1/vram` answer 501. `calibrate` measures their prefill chunk only.
 

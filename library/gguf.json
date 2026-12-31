@@ -1,9 +1,9 @@
 {
-  "updated": "2026-12-24",
+  "updated": "2027-01-01",
   "title": "Ai00-X GGUF 模型库",
   "title_en": "Ai00-X GGUF Model Library",
-  "description": "Ai00-X 维护的推荐 GGUF 目录，按类别分组：RWKV-7 G1 全系列（0.1B / 0.4B 为 G1d，由 Ai00-X 官方仓库 cgisky/ai00-x-gguf · rwkv-g1-gguf/ 自维护；1.5B–13.3B 为 G1n，取自官方 GGUF 合集 shoumenchougou/rwkv7-gxx-gguf；各含 Q4_K_M / Q8_0，7.2B / 13.3B 另含 Q6_K）优先，其后为向量模型、MoE 专家模型与其他新款大模型；Qwen3.8-Flash-Next 之前的旧款不再列出。每个模型附带推荐显存 / 内存配置。",
-  "description_en": "The curated GGUF catalog maintained by Ai00-X, grouped by category: the full RWKV-7 G1 lineup (0.1B / 0.4B as G1d, self-maintained in cgisky/ai00-x-gguf · rwkv-g1-gguf/; 1.5B–13.3B as G1n from the official shoumenchougou/rwkv7-gxx-gguf collection; each in Q4_K_M / Q8_0, 7.2B / 13.3B also in Q6_K) first, followed by embedding models, MoE models primarily supported by the engine and other recent LLMs. Models older than Qwen3.8-Flash-Next are omitted. Each entry lists recommended VRAM / RAM.",
+  "description": "Ai00-X 维护的推荐 GGUF 目录，按类别分组：RWKV-7 G1 全系列（0.1B / 0.4B 为 G1d，由 Ai00-X 官方仓库 cgisky/ai00-x-gguf · rwkv-g1-gguf/ 自维护；1.5B–13.3B 为 G1n，取自官方 GGUF 合集 shoumenchougou/rwkv7-gxx-gguf；各含 Q4_K_M / Q8_0，7.2B / 13.3B 另含 Q6_K）优先，其后为向量模型、MoE 专家模型（Qwen4、DeepSeek-V4.1、GLM-5.3、Gemma 4、MiniCPM5、Mistral 5 Nano、Flint、Inkling 2、Raon-1、Kolibri 1.1、GigaChat 4、Hy4-flash）与其他新款大模型（Qwen3.8-Flash-Next / Qwen3.8-27B、Muse Glimmer 1.5、SenseNova-Loop、Spark-X2.6）；Qwen3.8-Flash-Next 之前的旧款不再列出。每个模型附带推荐显存 / 内存配置。",
+  "description_en": "The curated GGUF catalog maintained by Ai00-X, grouped by category: the full RWKV-7 G1 lineup (0.1B / 0.4B as G1d, self-maintained in cgisky/ai00-x-gguf · rwkv-g1-gguf/; 1.5B–13.3B as G1n from the official shoumenchougou/rwkv7-gxx-gguf collection; each in Q4_K_M / Q8_0, 7.2B / 13.3B also in Q6_K) first, followed by embedding models, MoE models primarily supported by the engine (Qwen4, DeepSeek-V4.1, GLM-5.3, Gemma 4, MiniCPM5, Mistral 5 Nano, Flint, Inkling 2, Raon-1, Kolibri 1.1, GigaChat 4, Hy4-flash) and other recent LLMs (Qwen3.8-Flash-Next / Qwen3.8-27B, Muse Glimmer 1.5, SenseNova-Loop, Spark-X2.6). Models older than Qwen3.8-Flash-Next are omitted. Each entry lists recommended VRAM / RAM.",
   "entries": [
     {
       "id": "rwkv7-g1d-0.1b",
@@ -452,6 +452,228 @@
       "official": false
     },
     {
+      "id": "unsloth-flint-v1-1",
+      "name": "Recursive Flint 1.1 (40B-A2.5B)",
+      "repo": "unsloth/flint-v1.1-GGUF",
+      "provider": "Unsloth",
+      "family": "Flint",
+      "params": "40B-A2.5B",
+      "quant": "UD-Q4_K_XL",
+      "quants": [
+        "UD-IQ2_XXS",
+        "UD-Q3_K_XL",
+        "UD-Q4_K_XL",
+        "UD-Q5_K_XL",
+        "UD-Q6_K_XL",
+        "Q8_0"
+      ],
+      "moe": true,
+      "vram_gb": 24,
+      "ram_gb": 64,
+      "hardware_note": "UD-Q4_K_XL 约 23.4 GB：推荐 24 GB 显存 + 64 GB 内存（全量 GPU 建议 32 GB 显存）；UD-IQ2_XXS 约 11.1 GB。",
+      "hardware_note_en": "UD-Q4_K_XL is ~23.4 GB: 24 GB VRAM + 64 GB RAM recommended (32 GB VRAM for a fully GPU-resident setup); UD-IQ2_XXS is ~11.1 GB.",
+      "tags": [
+        "MoE",
+        "编码 Agent",
+        "长上下文"
+      ],
+      "tags_en": [
+        "MoE",
+        "Coding Agent",
+        "Long Context"
+      ],
+      "description": "Recursive Flint 1.1 编码 Agent 模型（39.8B 总参数 / 约 2.5B 激活，2 层稠密 + 47 层 MoE，256 专家选 6 + 1 共享，262144 上下文，Apache-2.0）；本引擎原生支持其滑窗注意力、attention sinks、逐头 QK-norm、sigmoid 路由与 Flint 工具模板。",
+      "description_en": "Recursive Flint 1.1 coding-agent model (39.8B total / ~2.5B active, 2 dense + 47 MoE layers, 256 experts with 6 selected + 1 shared, 262144 context, Apache-2.0); the engine natively supports its sliding-window attention, attention sinks, per-head QK-norm, sigmoid routing and Flint tool template.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "unsloth-inkling-2-mini",
+      "name": "Inkling 2 Mini (26.4B-A3.4B)",
+      "repo": "unsloth/Inkling-2-Mini-GGUF",
+      "provider": "Unsloth",
+      "family": "Inkling 2",
+      "params": "26.4B-A3.4B",
+      "quant": "UD-Q4_K_XL",
+      "quants": [
+        "UD-IQ2_XXS",
+        "UD-Q3_K_XL",
+        "UD-Q4_K_M",
+        "UD-Q4_K_XL",
+        "UD-Q8_K_XL"
+      ],
+      "moe": true,
+      "vram_gb": 24,
+      "ram_gb": 32,
+      "hardware_note": "UD-Q4_K_XL 约 16.4 GB：推荐 24 GB 显存 + 32 GB 内存；UD-IQ2_XXS 约 7.9 GB。图像输入另配 mmproj-F16.gguf（约 0.60 GB）；DSpark 草稿 dspark-Inkling-2-Mini-Q8_0.gguf（约 0.47 GB）可用 --draft-model 开启推测解码。",
+      "hardware_note_en": "UD-Q4_K_XL is ~16.4 GB: 24 GB VRAM + 32 GB RAM recommended; UD-IQ2_XXS is ~7.9 GB. Image input needs mmproj-F16.gguf (~0.60 GB); the DSpark draft dspark-Inkling-2-Mini-Q8_0.gguf (~0.47 GB) enables speculative decoding via --draft-model.",
+      "tags": [
+        "MoE",
+        "多模态",
+        "循环层",
+        "1M 上下文"
+      ],
+      "tags_en": [
+        "MoE",
+        "Multimodal",
+        "Looped",
+        "1M Context"
+      ],
+      "description": "Thinking Machines Inkling 2 Mini（26.4B 总参数 / 3.4B 激活，24 层中 12 层循环执行 3 次，128 专家选 8，1M 上下文，Apache-2.0）；本引擎原生支持其循环层共享权重、图像输入（--mmproj）、none–xhigh 推理强度、DSpark 草稿与 n-gram 推测解码。",
+      "description_en": "Thinking Machines Inkling 2 Mini (26.4B total / 3.4B active; 24 layers with the middle 12 looped three times; 8 of 128 experts; 1M context; Apache-2.0); the engine natively supports its shared looped layers, image input (--mmproj), none–xhigh reasoning effort, the DSpark draft and n-gram speculation.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "krafton-raon-1-mini",
+      "name": "Raon-1 mini (28.8B-A4.3B)",
+      "repo": "KRAFTON/Raon-1-mini-gguf",
+      "provider": "KRAFTON",
+      "family": "Raon",
+      "params": "28.8B-A4.3B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "IQ4_XS",
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "moe": true,
+      "vram_gb": 24,
+      "ram_gb": 32,
+      "hardware_note": "Q4_K_M 约 18.3 GB：推荐 24 GB 显存 + 32 GB 内存；IQ4_XS 约 15.1 GB，Q8_0 约 28.6 GB。配套 DFlash 草稿 dflash-raon-1-mini-Q8_0.gguf（约 0.68 GB）可用 --draft-model 开启推测解码。",
+      "hardware_note_en": "Q4_K_M is ~18.3 GB: 24 GB VRAM + 32 GB RAM recommended; IQ4_XS is ~15.1 GB, Q8_0 ~28.6 GB. The matching DFlash draft dflash-raon-1-mini-Q8_0.gguf (~0.68 GB) enables speculative decoding via --draft-model.",
+      "tags": [
+        "MoE",
+        "韩语",
+        "长上下文",
+        "官方"
+      ],
+      "tags_en": [
+        "MoE",
+        "Korean",
+        "Long Context",
+        "Official"
+      ],
+      "description": "KRAFTON Raon-1 mini（28.8B 总参数 / 4.3B 激活，1 层稠密 + 24 层 MoE，128 专家选 6 + 1 共享，18 层 RDA 线性注意力 + 7 层门控 NoPE MLA，4 流 Raon-mHC，262144 上下文，Apache-2.0）；本引擎原生支持其 RDA/MLA 混合、逐层推理强度档位与 DFlash 草稿。",
+      "description_en": "KRAFTON Raon-1 mini (28.8B total / 4.3B active; 1 dense + 24 MoE layers, 6 of 128 experts + 1 shared; 18 RDA linear-attention layers + 7 gated NoPE MLA layers; 4-stream Raon-mHC; 262144 context; Apache-2.0); the engine natively supports its RDA/MLA mix, per-layer reasoning-effort levels and the DFlash draft.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "aleph-alpha-kolibri-1-1",
+      "name": "Kolibri 1.1 (75B-A3.4B)",
+      "repo": "Aleph-Alpha/Kolibri-1.1-GGUF",
+      "provider": "Aleph Alpha",
+      "family": "Kolibri",
+      "params": "75B-A3.4B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "IQ1_M",
+        "IQ2_XXS",
+        "IQ2_XS",
+        "Q3_K_M",
+        "IQ4_XS",
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "moe": true,
+      "vram_gb": 48,
+      "ram_gb": 64,
+      "hardware_note": "Q4_K_M 约 42.4 GB：推荐 48 GB 显存 + 64 GB 内存（24–32 GB 显存可配合专家卸载）；IQ2_XXS 约 17.6 GB、IQ1_M 约 15.4 GB。仓库内文件名为 Bienenelfe-1.1-*.gguf。",
+      "hardware_note_en": "Q4_K_M is ~42.4 GB: 48 GB VRAM + 64 GB RAM recommended (24–32 GB VRAM with expert offload); IQ2_XXS is ~17.6 GB, IQ1_M ~15.4 GB. The files in the repo are named Bienenelfe-1.1-*.gguf.",
+      "tags": [
+        "MoE",
+        "德语",
+        "稀疏注意力",
+        "长上下文"
+      ],
+      "tags_en": [
+        "MoE",
+        "German",
+        "Sparse Attention",
+        "Long Context"
+      ],
+      "description": "Aleph Alpha Kolibri 1.1（75.1B 总参数 / 3.44B 激活，2 层稠密 + 48 层 MoE，384 专家选 6 + 1 共享，4:1 滑窗 / 稀疏索引注意力，262144 原生上下文，Apache-2.0，德语 / 英语）；官方 GGUF 仓库文件以 Bienenelfe-1.1 命名。",
+      "description_en": "Aleph Alpha Kolibri 1.1 (75.1B total / 3.44B active; 2 dense + 48 MoE layers, 6 of 384 experts + 1 shared; 4:1 sliding-window / sparse indexed attention; 262144 native context; Apache-2.0; German / English); the official GGUF files are named Bienenelfe-1.1-*.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "ai-sage-gigachat4-37b-a4b",
+      "name": "GigaChat 4 37B-A4B",
+      "repo": "ai-sage/GigaChat4-37B-A4B-GGUF",
+      "provider": "SberDevices (ai-sage)",
+      "family": "GigaChat 4",
+      "params": "37B-A4B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "moe": true,
+      "vram_gb": 24,
+      "ram_gb": 32,
+      "hardware_note": "Q4_K_M 约 21.7 GB：推荐 24 GB 显存 + 32 GB 内存；Q6_K 约 29.3 GB，Q8_0 约 37.9 GB。注意 37B 权重为非商用许可（NonCommercial-1.0）。",
+      "hardware_note_en": "Q4_K_M is ~21.7 GB: 24 GB VRAM + 32 GB RAM recommended; Q6_K is ~29.3 GB, Q8_0 ~37.9 GB. Note the 37B weights use a non-commercial license (NonCommercial-1.0).",
+      "tags": [
+        "MoE",
+        "俄语",
+        "1M 上下文",
+        "非商用许可"
+      ],
+      "tags_en": [
+        "MoE",
+        "Russian",
+        "1M Context",
+        "Non-commercial"
+      ],
+      "description": "SberDevices GigaChat 4 37B-A4B（37B 总参数 / 4B 激活，192 专家选 8 + 1 共享，Gated DeltaNet + DeepSeek 稀疏注意力，1M 上下文，内置 MTP 草稿层）；本引擎支持其 GDN/MLA 混合、单 token MTP 推测（--mtp）与贪婪解码。37B 版本为非商用许可，使用前请阅读仓库 LICENSE。",
+      "description_en": "SberDevices GigaChat 4 37B-A4B (37B total / 4B active; 8 of 192 experts + 1 shared; Gated DeltaNet + DeepSeek sparse attention; 1M context; built-in MTP draft block); the engine supports its GDN/MLA mix, one-token MTP speculation (--mtp) and greedy decoding. The 37B weights are non-commercial: read the repository LICENSE first.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "angelslim-hy4-flash",
+      "name": "Hy4-flash (220B-A12B)",
+      "repo": "AngelSlim/Hy4-flash-GGUF",
+      "provider": "Tencent",
+      "family": "Hy4",
+      "params": "220B-A12B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "IQ2_AH",
+        "Q3_K",
+        "SPARK-4Bit",
+        "Q4_K_M"
+      ],
+      "moe": true,
+      "vram_gb": 160,
+      "ram_gb": 256,
+      "hardware_note": "Q4_K_M 约 156.8 GiB（两分片）：需 160 GB 级显存（多卡）与 256 GB 内存；Q3_K 约 144.7 GiB，IQ2_AH 约 125.7 GiB。",
+      "hardware_note_en": "Q4_K_M is ~156.8 GiB across two shards: needs 160 GB-class VRAM (multi-GPU) and 256 GB RAM; Q3_K is ~144.7 GiB, IQ2_AH ~125.7 GiB.",
+      "tags": [
+        "MoE",
+        "1M 上下文",
+        "超大规模",
+        "服务器级"
+      ],
+      "tags_en": [
+        "MoE",
+        "1M Context",
+        "Very Large",
+        "Server-Class"
+      ],
+      "description": "Tencent Hy4-flash（220B 总参数含 64B Engram / 12B 激活，42 层：1 稠密 + 41 层 LatentMoE（512 专家选 16 + 1 共享），iHC 超连接、门控 MLA 注意力与 attention sinks、1M 上下文、内置 DFly2 草稿）；GGUF 由 Tencent AngelSlim 提供。模型本身原生支持图像输入，本引擎图像输入暂未接入；权重为 Tencent Hy License。",
+      "description_en": "Tencent Hy4-flash (220B total incl. 64B Engram params / 12B active; 42 layers: 1 dense + 41 LatentMoE layers with 16 of 512 experts + 1 shared; iHC hyper-connections, gated MLA attention with sinks, 1M context, built-in DFly2 drafter); the GGUFs come from Tencent AngelSlim. The model itself accepts images but image input is not wired up in this engine yet; weights use the Tencent Hy License.",
+      "section": "moe",
+      "official": false
+    },
+    {
       "id": "unsloth-qwen3.8-flash-next",
       "name": "Qwen3.8-Flash-Next",
       "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -475,6 +697,176 @@
       ],
       "description": "Qwen3.8-Flash-Next 的 Unsloth GGUF 库；UD-Q4_K_XL 为多分片文件，下载会自动拉取全部分片。",
       "description_en": "Unsloth GGUF library for Qwen3.8-Flash-Next; UD-Q4_K_XL is multi-shard and downloads as a group.",
+      "section": "llm",
+      "official": false
+    },
+    {
+      "id": "ai00-x-qwen3-8-27b",
+      "name": "Qwen3.8-27B",
+      "repo": "cgisky/ai00-x-gguf",
+      "provider": "Ai00-X",
+      "family": "Qwen3.8",
+      "params": "27B",
+      "quant": "UD-Q4_K_M",
+      "quants": [
+        "UD-Q4_K_M"
+      ],
+      "vram_gb": 24,
+      "ram_gb": 32,
+      "hardware_note": "UD-Q4_K_M 约 15.33 GB：推荐 24 GB 显存 + 32 GB 内存；16 GB 显存可配合 CPU 专家卸载。",
+      "hardware_note_en": "UD-Q4_K_M is ~15.33 GB: 24 GB VRAM + 32 GB RAM recommended; 16 GB VRAM works with CPU expert offload.",
+      "tags": [
+        "官方",
+        "Qwen3.8",
+        "Agent",
+        "长上下文"
+      ],
+      "tags_en": [
+        "Official",
+        "Qwen3.8",
+        "Agent",
+        "Long Context"
+      ],
+      "description": "Qwen3.8-27B 的 Ai00-X 官方 GGUF（cgisky/ai00-x-gguf · llm/Qwen3.8-27B/），UD-Q4_K_M 约 15.33 GB，适合本地 Agent、长上下文对话与工具调用。",
+      "description_en": "Ai00-X official GGUF of Qwen3.8-27B (cgisky/ai00-x-gguf · llm/Qwen3.8-27B/); UD-Q4_K_M is ~15.33 GB, suited to local agents, long-context chat and tool calling.",
+      "official": true,
+      "section": "llm",
+      "path_prefix": "llm/Qwen3.8-27B/"
+    },
+    {
+      "id": "unsloth-muse-glimmer-1-5-30b",
+      "name": "Muse Glimmer 1.5 30B",
+      "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+      "provider": "Unsloth",
+      "family": "Muse Glimmer",
+      "params": "30B",
+      "quant": "UD-Q4_K_XL",
+      "quants": [
+        "UD-IQ2_XXS",
+        "UD-Q3_K_XL",
+        "UD-Q4_K_XL",
+        "UD-Q5_K_XL",
+        "UD-Q6_K_XL",
+        "Q8_0"
+      ],
+      "vram_gb": 24,
+      "ram_gb": 32,
+      "hardware_note": "UD-Q4_K_XL 约 14.6 GB：推荐 24 GB 显存 + 32 GB 内存；图像输入另配 mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf（约 1.9 GB）或 Q4_K_M（约 1.55 GB）；DFlash2 草稿 dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf（约 1.75 GB）可用 --draft-model 开启推测解码。",
+      "hardware_note_en": "UD-Q4_K_XL is ~14.6 GB: 24 GB VRAM + 32 GB RAM recommended; image input needs mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf (~1.9 GB) or Q4_K_M (~1.55 GB); the DFlash2 draft dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf (~1.75 GB) enables speculative decoding via --draft-model.",
+      "tags": [
+        "稠密",
+        "多模态",
+        "DFlash2",
+        "推理强度"
+      ],
+      "tags_en": [
+        "Dense",
+        "Multimodal",
+        "DFlash2",
+        "Reasoning Effort"
+      ],
+      "description": "Meta Muse Glimmer 1.5 30B（稠密 30B，SWA [L,L,L,G] 注意力、门控注意力、QK-norm、NORM RoPE、logit softcap，Apache-2.0）；本引擎支持文本与图像输入（ViT-G/14 投影器）、low–xhigh 推理强度与 DFlash2 草稿解码。",
+      "description_en": "Meta Muse Glimmer 1.5 30B (dense 30B transformer, SWA [L,L,L,G] attention, gated attention, QK-norm, NORM RoPE, logit softcap, Apache-2.0); the engine supports text and image input (ViT-G/14 projector), low–xhigh reasoning effort and DFlash2 draft decoding.",
+      "section": "llm",
+      "official": false
+    },
+    {
+      "id": "sensenova-loop-9b",
+      "name": "SenseNova-Loop 9B",
+      "repo": "sensenova/SenseNova-Loop-9B-GGUF",
+      "provider": "SenseTime",
+      "family": "SenseNova-Loop",
+      "params": "9B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q8_0"
+      ],
+      "vram_gb": 8,
+      "ram_gb": 16,
+      "hardware_note": "Q4_K_M 约 5.42 GB：推荐 8 GB 显存 + 16 GB 内存；Q5_K_M 约 6.21 GB，Q8_0 约 9.13 GB；图像输入另配 mmproj-SenseNova-Loop-9B-F16.gguf（约 0.86 GB）。",
+      "hardware_note_en": "Q4_K_M is ~5.42 GB: 8 GB VRAM + 16 GB RAM recommended; Q5_K_M is ~6.21 GB, Q8_0 ~9.13 GB; image input needs mmproj-SenseNova-Loop-9B-F16.gguf (~0.86 GB).",
+      "tags": [
+        "多模态",
+        "循环层",
+        "长上下文",
+        "官方"
+      ],
+      "tags_en": [
+        "Multimodal",
+        "Looped",
+        "Long Context",
+        "Official"
+      ],
+      "description": "商汤 SenseNova-Loop-9B 官方 GGUF（约 9B，32 层物理权重循环执行为 56 层执行，mHC 双流超连接，512K 训练上下文，Apache-2.0）；本引擎支持其循环层共享、mHC 与图文输入。",
+      "description_en": "SenseTime SenseNova-Loop-9B official GGUF (~9B; 32 physical layers looped into 56 layer executions; two-stream mHC; 512K training context; Apache-2.0); the engine supports its shared looped layers, mHC and image input.",
+      "section": "llm",
+      "official": false
+    },
+    {
+      "id": "xhtoken-spark-x2-6-4b",
+      "name": "Spark-X2.6 4B",
+      "repo": "XHToken/Spark-X2.6-4B-GGUF",
+      "provider": "XHToken",
+      "family": "Spark",
+      "params": "4B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q8_0"
+      ],
+      "vram_gb": 4,
+      "ram_gb": 8,
+      "hardware_note": "Q4_K_M 约 3.30 GB：推荐 4 GB 显存 + 8 GB 内存，CPU 也可运行；Q8_0 约 4.07 GB。",
+      "hardware_note_en": "Q4_K_M is ~3.30 GB: 4 GB VRAM + 8 GB RAM recommended and it also runs on CPU; Q8_0 is ~4.07 GB.",
+      "tags": [
+        "Spark",
+        "端侧",
+        "Agent",
+        "长上下文"
+      ],
+      "tags_en": [
+        "Spark",
+        "On-Device",
+        "Agent",
+        "Long Context"
+      ],
+      "description": "Spark-X2.6 4B 端侧 Agent 模型（spark2_5 架构，Apache-2.0），支持低 / 高两档推理强度与最长 1M 上下文配置；本引擎原生支持其合并 QKV、逐头门控、混合滑窗与 Spark 工具模板。",
+      "description_en": "Spark-X2.6 4B on-device agent model (spark2_5 architecture, Apache-2.0) with low / high reasoning effort and a 1M-token context configuration; the engine natively supports its fused QKV, per-head gates, mixed sliding windows and Spark tool template.",
+      "section": "llm",
+      "official": false
+    },
+    {
+      "id": "xhtoken-spark-x2-6-1-7b",
+      "name": "Spark-X2.6 1.7B",
+      "repo": "XHToken/Spark-X2.6-1.7B-GGUF",
+      "provider": "XHToken",
+      "family": "Spark",
+      "params": "1.7B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M",
+        "Q8_0"
+      ],
+      "vram_gb": 2,
+      "ram_gb": 4,
+      "hardware_note": "Q4_K_M 约 1.65 GB：推荐 2 GB 显存 + 4 GB 内存，CPU 也可运行；Q8_0 约 1.70 GB。",
+      "hardware_note_en": "Q4_K_M is ~1.65 GB: 2 GB VRAM + 4 GB RAM recommended and it also runs on CPU; Q8_0 is ~1.70 GB.",
+      "tags": [
+        "Spark",
+        "端侧",
+        "Agent",
+        "轻量"
+      ],
+      "tags_en": [
+        "Spark",
+        "On-Device",
+        "Agent",
+        "Lightweight"
+      ],
+      "description": "Spark-X2.6 1.7B 端侧 Agent 模型（spark2_5 架构，Apache-2.0），支持低 / 高两档推理强度与最长 1M 上下文配置；本引擎原生支持其合并 QKV、逐头门控、混合滑窗与 Spark 工具模板。",
+      "description_en": "Spark-X2.6 1.7B on-device agent model (spark2_5 architecture, Apache-2.0) with low / high reasoning effort and a 1M-token context configuration; the engine natively supports its fused QKV, per-head gates, mixed sliding windows and Spark tool template.",
       "section": "llm",
       "official": false
     }

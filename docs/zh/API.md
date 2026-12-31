@@ -104,6 +104,8 @@ curl --data-binary @speech_16k_mono_f32.pcm \
 - 响应：**原始 little-endian f32、24 kHz 单声道 PCM**（`Content-Type: application/octet-stream`，响应头 `X-Sample-Rate: 24000`）。
 - `stream=true` 时使用 `Transfer-Encoding: chunked` 按句/块边生成边返回，适合低延迟播放。
 
+<a id="mili-tts-后端"></a>
+
 #### mili-tts 后端（中英双语 + 独立中文音色，CPU）
 
 `<model-dir>/mili/` 存在 trunk GGUF 或独立音色 GGUF 时 `tts` 自动切到 [mili-tts](https://github.com/kevinzhow/mili-tts)（v0.3.1，24 kHz）；`AI00_TTS_ENGINE=mili|qwen` 可强制后端。目录内容（均为 Apache-2.0）：
@@ -156,7 +158,7 @@ OpenAI 形状的向量接口。`input` 可以是：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/library` | 返回 `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,quants?,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`；内置条目按 `section`（`rwkv` / `official` / `moe` / `llm`）分组并保持 RWKV-7 G1 全系列优先顺序，`quants` 列出一个仓库可用的全部量化（推荐量化在 `quant`），自定义条目在后并带 `"custom": true` |
+| GET | `/api/library` | 返回 `{"kind":"llm","kind_name","kind_name_en","sections":[{id,name,name_en,description,description_en}],"updated","title","description","entries":[{id,name,repo,provider,family,params,quant,quants?,moe?,official?,section,tags,description,custom?}],"custom_count","dir","hf_endpoint"}`；内置条目按 `section`（`rwkv` / `embedding` / `moe` / `llm`）分组并保持 RWKV-7 G1 全系列优先顺序，`quants` 列出一个仓库可用的全部量化（推荐量化在 `quant`），自定义条目在后并带 `"custom": true` |
 | POST | `/api/library` | 收藏 Hugging Face 仓库：`{"repo": "owner/name", "name"?: "...", "provider"?: "...", "family"?: "...", "params"?: "...", "quant"?: "Q4_K_M", "tags"?: [...], "description"?: "..."}`；保存到模型目录 `ai00-library.json`（已存在则更新） |
 | POST | `/api/library/remove` | 移除自定义仓库：`{"repo": "owner/name"}` → `{"ok": true, "removed": 1, "entries": [...]}` |
 

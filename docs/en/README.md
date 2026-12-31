@@ -1,14 +1,15 @@
 [简体中文](../zh/README.md) · [English](README.md) · [Documentation Index](../../README.md)
 
-[Usage](USAGE.md) · [Models & Library](MODELS.md) · [HTTP API](API.md) · [Thanks](THANKS.md)
+[Usage](USAGE.md) · [Models & Library](MODELS.md) · [HTTP API](API.md) · [KVMem](KVMEM.md) · [Thanks](THANKS.md)
 
 # Ai00-X Engine
 
-**Ai00-X Engine** (repository `ai00-x-engine`) is Ai00-X's self-developed, pure-Rust GGUF inference engine. It natively supports **RWKV-7**, **MoE expert models**, and **ASR / TTS speech**, with **inference speed** as its core selling point. It ships a modern Web management/test console and an OpenAI-compatible HTTP server, and is also reusable as a Rust library for the desktop client and other projects.
+**Ai00-X Engine** (repository `ai00-x-engine`) is Ai00-X's self-developed, pure-Rust GGUF inference engine. It natively supports **RWKV-7**, the **Qwen family** and 20+ mainstream architectures (MoE expert models, hybrid linear-attention models, looped models, ...), with **vision**, **ASR / TTS speech** and **GUI detection / OCR**. Inference speed is its core strength; it ships a modern Web management / test console and an OpenAI-compatible HTTP server, and is reusable as a Rust library by the desktop client and other projects.
 
 - Repository: <https://github.com/cgisky1980/ai00-x-engine>
 - License: Apache-2.0 OR MIT (see [LICENSE-APACHE](../../LICENSE-APACHE), [LICENSE-MIT](../../LICENSE-MIT))
-- Distribution: a single executable `ai00-engine` (`cargo build --release`), no C++ build step; the Web console and fonts are embedded.
+- Distribution: a single executable `ai00-engine` (`cargo build --release`), no C++ build step; the Web console and fonts are embedded
+- Docs: [Usage](USAGE.md) · [Models & Library](MODELS.md) · [HTTP API](API.md) · [KVMem](KVMEM.md) · [GUI detection / OCR](../GUI-Vulkan.md)
 
 ---
 
@@ -36,31 +37,36 @@ The whole stack is optimized for single-stream latency and multi-slot throughput
 
 (`bench-rwkv --batch 1,8,32,64,128,256 --steps 12 --reps 2 --check 4`, aggregate tok/s; after K-IMMA optimization Q4_K_M / Q6_K reach 97% / 96% of Q8_0 at B=256 on the same machine. Single-stream chat is ~134 tok/s for 3B Q4_K_M and ~850 tok/s for the 0.1B router.)
 
-### 2. Native RWKV-7 support
+### 2. Supported model families (20+ architectures)
 
-- Loads **RWKV-7 GGUF** directly (F16 / Q8_0 / Q4_K / Q5_K / Q6_K / Q4_K_M / Q5_K_M, etc.) with CPU and CUDA/Vulkan GPU forward passes and batched concurrent decode.
-- Hidden/emotion feature interfaces: `features` extracts features from JSONL in batch, and `hidden` starts a mean-hidden-state HTTP server (used by JEV intent routing / emotion heads).
-- `bench-rwkv`: batched decode benchmark with consistency checks against single-stream logits; the Web Console's "RWKV Lab" includes an official RWKV-Gradio-4-style **parallel HTML grid** (one prompt → N live pages with aggregate throughput stats) and generates/copies the exact CLI commands.
-- Calibration and isolation: `calibrate` finds the best settings for this machine; `--router` switches models per request based on the `model` field.
+The engine loads GGUF natively by `general.architecture`, on two paths: the **main engine path** (multi-slot decode, KV
+quantization, MTP / DFlash / EAGLE3 / n-gram speculative decoding, `--mmproj` vision, `/v1/messages`, tool calling, KVMem) and
+the **own path** (each module's own forward / server: one request at a time, mostly greedy decode). The full matrix
+(architecture names, representative models, modality, reasoning effort and limits) is in
+[Models & Library · 1.1 Architecture matrix](MODELS.md#11-architecture-matrix); by category:
 
-### 3. MoE expert models
+- **RWKV-7**: G1d 0.1B / 0.4B, G1n 1.5B / 2.9B / 7.2B / 13.3B, G1M 3B; batched concurrent decode, `bench-rwkv`, `features` / `hidden`, Console "RWKV Lab".
+- **Qwen family (main engine)**: Qwen3 / Qwen3-MoE / Qwen3-VL, Qwen3-Next, Qwen3.5 / Qwen3.6 / Qwen3.8-27B, Qwen4 35B-A3B, Qwen3.8-Flash-Next, Recursive Flint 1.1, SenseNova-Loop-9B, MiniCPM5 15B-A2.5B, Spark-X2.6 1.7B / 4B.
+- **Own-path MoE and hybrid architectures**: Gemma 4, GLM-5.3-Flash, DeepSeek-V4.1-Flash-1214, Hy4-flash, Kolibri 1.1, GigaChat 4 37B-A4B, Inkling 2 Mini, Raon-1 mini, Mistral 5 Nano (NemoChonk 95B-A7B), Muse Glimmer 1.5 30B, Kaze-T1.
 
-Dedicated VRAM and scheduling optimizations for Mixture-of-Experts models (expert cache, CPU/GPU hybrid expert placement, fixed expert budget, multi-GPU expert cache split). Curated and prioritized MoE models in the built-in library:
+The built-in library [library/gguf.json](../../library/gguf.json) currently holds **25 entries** (RWKV-7 G1 series first →
+embedding models → MoE models → other LLMs), each with recommended quant, all available quants, recommended VRAM / RAM and a
+hardware note; one-click view / download in the Console.
 
-- **Qwen4 35B-A3B** (`unsloth/Qwen4-35B-A3B-GGUF`, MoE flagship, 35B total / 3B active)
-- **DeepSeek-V4.1-Flash-1214** (`unsloth/DeepSeek-V4.1-Flash-1214-GGUF`)
-- **GLM-5.3-Flash** (`unsloth/GLM-5.3-Flash-GGUF`)
-- **Gemma 4 26B-A4B IT** (`unsloth/gemma-4-26B-A4B-it-GGUF`)
-- **MiniCPM5 15B-A2.5B** (`openbmb/MiniCPM5-15B-A2.5B-GGUF`)
-- **Mistral 5 Nano (NemoChonk 95B-A7B)** (`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`, 95.2B total / 6.7B active, 1M context, low / high / max reasoning effort)
+### 3. Vision, speech and GUI detection / OCR
 
-It also supports newer models from Qwen3.8-Flash-Next onward (e.g. Qwen3.8-Flash-Next, Qwen3.8-27B) and the RWKV-7 family (full G1 lineup 0.1B–13.3B). The built-in library only lists repositories the engine primarily supports and that have been verified.
+- **Vision**: the main engine and Gemma 4 / DeepSeek-V4.1 / Inkling 2 / Muse Glimmer / SenseNova-Loop etc. take a `--mmproj` projector (multi-image chat, screenshot understanding; Qwen3-VL also takes video via `--video`).
+- **ASR**: `ai00-engine asr --model-dir <dir> [--gpu]`; `POST /v1/asr` takes 16 kHz mono f32le PCM and returns `{"text": ...}`; supports Qwen3-ASR-0.6B / 1.7B (Q8_0 / BF16) with their mmproj.
+- **TTS**: `ai00-engine tts --model-dir <dir> [--quant q4_k_m] [--gpu]` returns 24 kHz mono f32le PCM, streamed with `stream=true`; supports Qwen3-TTS 1.7B (952 official voices) and **mili-tts** (auto-enabled when `<model-dir>/mili/` holds a trunk GGUF; bilingual zh-en FiLM voices + standalone Chinese voices, CPU backend, `GET /v1/voices` voice list and `GET /` audition page).
+- **Embeddings / multimodal**: `embed` serves EmbeddingGemma 2 + Gemma4V (OpenAI `/v1/embeddings` shape, supporting `{prompt_string, multimodal_data}`).
+- **GUI detection / OCR**: `gui-parse` / `gui-pack` run UITag, ScreenParser and PP-OCRv5 Mobile on the engine's own CUDA / Vulkan kernels with no NCNN or Python; see [GUI-Vulkan.md](../GUI-Vulkan.md).
 
-### 4. ASR / TTS speech support
+### 4. Long context: KVMem workspace virtualization
 
-- **ASR**: built-in Qwen3-ASR server (`ai00-engine asr --model-dir <dir> [--gpu]`); `POST /v1/asr` accepts 16 kHz mono f32le PCM and returns JSON `{"text": ...}`. Supports Qwen3-ASR-0.6B / 1.7B (Q8_0 / BF16) with their mmproj.
-- **TTS**: built-in Qwen3-TTS server (`ai00-engine tts --model-dir <dir> [--quant q4_k_m] [--gpu]`); `POST /v1/tts` accepts a JSON request and returns 24 kHz mono f32le PCM, streamed chunk-by-chunk when `stream=true` for low-latency playback.
-- **Multimodal / embeddings**: `embed` serves EmbeddingGemma 2 + Gemma4V embeddings (OpenAI `/v1/embeddings` shape, supporting `{prompt_string, multimodal_data}`); `serve` supports vision models and `--mmproj` projectors.
+`serve --kvmem` keeps history beyond `--ctx` in a KV block store in host RAM (spilling to a `STRATKM` file on disk); each
+step picks a compact view (sink + recent + selected blocks) via Mean-K, re-applies RoPE, writes it into the slot KV cache and
+decodes — decode speed depends only on the view size. Currently main engine single slot, text only, with Qwen4 (`qwen4exp`)
+and Spark (`spark2_5`) adapted; flags, limits and observability are in [KVMEM.md](KVMEM.md).
 
 ### 5. OpenAI / Anthropic-compatible server and Web Console
 
@@ -68,7 +74,7 @@ It also supports newer models from Qwen3.8-Flash-Next onward (e.g. Qwen3.8-Flash
 - **Web Console** (`/`): modern dark/light console with **Chinese / English i18n switching** — Overview (model/resources/recent throughput), Models (**Library**, **Voice Models**, **Downloaded**, load by path, recommended VRAM / RAM on every model), **ASR demo page** (upload or record audio → transcript), **TTS demo page** (official preset voices, style instruction, playback and WAV export), Playground (real `/v1/chat/completions` calls), RWKV Lab, **Docs page** (bundled zh/en README / USAGE / MODELS / API), and System & Connection.
 - **Ai00-X official voice library (ASR / TTS)**: one-click install and management of our own speech models under Models → Voice Models ([`library/audio.json`](../../library/audio.json), hosted at the official repository `cgisky/ai00-x-gguf`): Qwen3-ASR 0.6B Q8_0 (~0.99 GB) and Qwen3-TTS 1.7B Q4_K_M (~1.76 GB with talker / predictor / assets, shared mtmd decoder, tokenizer and **952 curated preset voices** packed as `preset_speakers.zip`). The demo pages start/stop local voice services, transcribe/synthesize, play audio and export WAV.
 - **GGUF library and downloads**:
-  - Built-in [library/gguf.json](../../library/gguf.json) catalog, grouped by category: **RWKV-7 G1 series first** (0.1B / 0.4B as G1d, 1.5B / 2.9B / 7.2B / 13.3B as G1n, each in `Q4_K_M` / `Q8_0`, plus `Q6_K` for 7.2B / 13.3B) → **Embedding Models** (EmbeddingGemma 2) → **MoE models** → other LLMs; supports search, All / Official / MoE / provider filters, and recommended-quant ordering (`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`).
+  - Built-in [library/gguf.json](../../library/gguf.json) catalog (25 entries), grouped by `sections`: **RWKV-7 G1 series first** (0.1B / 0.4B as G1d, 1.5B / 2.9B / 7.2B / 13.3B as G1n, each in `Q4_K_M` / `Q8_0`, plus `Q6_K` for 7.2B / 13.3B) → **Embedding Models** (EmbeddingGemma 2) → **MoE Models** (Qwen4, DeepSeek-V4.1, GLM-5.3, Gemma 4, MiniCPM5, Mistral 5 Nano, Flint, Inkling 2, Raon-1, Kolibri 1.1, GigaChat 4, Hy4-flash) → **Other LLMs** (Qwen3.8-Flash-Next / Qwen3.8-27B, Muse Glimmer 1.5, SenseNova-Loop, Spark-X2.6); supports search, All / Official / MoE / provider filters, and recommended-quant ordering (`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`).
   - Enter a Hugging Face `owner/name` or URL to list `.gguf` files and download with progress / size / speed, cancellation, and automatic whole-group download for sharded models; supports `HF_ENDPOINT` mirrors (e.g. `https://hf-mirror.com`).
   - **Downloaded management**: search, total size, load/unload, and one-click deletion of GGUF files inside the models folder (`POST /api/models/delete`; unload a running model first; empty repo subfolders are cleaned up automatically).
   - "Add to library" saves custom repos in `ai00-library.json` under the models folder (preserved across upgrades).
@@ -91,7 +97,7 @@ use ai00_engine::backend::check_devices;
 fn main() {
     check_devices(None, &[0]).unwrap();
     // Public modules: gguf / tokenizer / model / rwkv7 / gpu_model / quant / sampling /
-    // chat / serve / chats / vision / audio / embed, etc. See src/lib.rs.
+    // chat / serve / chats / vision / audio / embed / kvmem / gui, etc. See src/lib.rs.
 }
 ```
 
@@ -120,16 +126,22 @@ ai00-engine serve --model path/to/model.gguf --gpu --open
 # Custom models folder and multi-model router config
 ai00-engine serve --models-dir D:\models --router models.toml --gpu
 
-# Speech services
+# Long context: KVMem workspace virtualization (main engine, single slot)
+ai00-engine serve --model path/to/qwen4.gguf --gpu --kvmem
+
+# Speech services (mili-tts auto-enables when <model-dir>/mili/ holds a model)
 ai00-engine asr --model-dir D:\models\asr --gpu --addr 127.0.0.1:8091
 ai00-engine tts --model-dir D:\models\tts --quant q4_k_m --gpu --addr 127.0.0.1:8092
+
+# GUI detection / OCR (in-process CUDA / Vulkan)
+ai00-engine gui-parse --model D:\models\ai00-gui-v3-f16.gguf --image shot.png --task all --backend auto
 
 # RWKV-7 batched decode benchmark / feature extraction / hidden-state server
 ai00-engine bench-rwkv --model path/to/rwkv7.gguf --batch 1,8,32,64,128,256 --steps 12 --reps 2 --check 4
 ai00-engine features --model path/to/rwkv7.gguf --data prompts.jsonl --out features.jsonl
 ai00-engine hidden --model path/to/rwkv7.gguf --addr 127.0.0.1:8094
 
-# Others: chat / info / bench / calibrate / perplexity / score / embed / tokenize ...
+# Others: chat / generate / info / bench / calibrate / perplexity / score / embed / gui-pack / vision-probe / stats ...
 ai00-engine --help
 ```
 
@@ -138,23 +150,27 @@ ai00-engine --help
 | Command | Purpose |
 |---|---|
 | `serve` | OpenAI / Anthropic-compatible server + Web Console (default `127.0.0.1:8080`) |
-| `chat` | Terminal chat |
+| `chat` / `generate` | Terminal chat / single generation |
 | `asr` | Qwen3-ASR speech recognition server (`POST /v1/asr`) |
-| `tts` | Qwen3-TTS speech synthesis server (`POST /v1/tts`) |
+| `tts` | Speech synthesis server (`POST /v1/tts`): Qwen3-TTS or mili-tts |
 | `embed` | EmbeddingGemma 2 + Gemma4V embedding / multimodal server |
 | `bench-rwkv` | RWKV-7 batched decode throughput benchmark and consistency check |
 | `features` / `hidden` | RWKV-7 mean-hidden feature extraction / HTTP feature server (JEV) |
+| `gui-parse` / `gui-pack` | GUI detection + OCR inference / pack a GUI GGUF model |
+| `vision-probe` | Offline hidden-state export (GUI-grounding head training) |
 | `bench` / `calibrate` | General benchmarks / per-machine calibration |
 | `info` / `check` / `perplexity` / `score` | Model info and quality tools |
+| `stats` | Request and token totals that `serve` accumulated |
 | `interface` | Interactive wizard that builds and runs commands |
+| `rpc-worker` | Remote GPU layer worker (with `serve --rpc HOST:PORT`) |
 
-See [USAGE.md](USAGE.md) for full options, [MODELS.md](MODELS.md) for supported models and quantization, and [API.md](API.md) for the complete HTTP API; `ai00-engine <command> --help` shows each command's flags.
+See [USAGE.md](USAGE.md) for common commands and key flags, [MODELS.md](MODELS.md) for supported models and quantization, and [API.md](API.md) for the HTTP API; the complete per-flag reference is in [English USAGE](USAGE.md); `ai00-engine <command> --help` shows each command's flags.
 
 ### GGUF library and downloads
 
 - The Console's Models page groups models by type into three tabs: **LLM Library**, **Voice Models** and **Downloaded** (ready to extend with image / video types later); the whole UI switches between Chinese and English (i18n).
-- **LLM Library** ([`library/gguf.json`](../../library/gguf.json)): grouped sections, **RWKV-7 G1 series first** (0.1B / 0.4B as G1d, 1.5B / 2.9B / 7.2B / 13.3B as G1n, each with `Q4_K_M` / `Q8_0` and `Q6_K` for 7.2B / 13.3B, 0.1B / 0.4B self-maintained in `cgisky/ai00-x-gguf` · `rwkv-g1-gguf/`, 1.5B–13.3B from the official `shoumenchougou/rwkv7-gxx-gguf` collection (G1n)), then **Embedding Models** (EmbeddingGemma 2), **MoE Models** (Qwen4, DeepSeek-V4.1-Flash, GLM-5.3-Flash, Gemma 4, MiniCPM5) and **Other LLMs** (Qwen3.8-Flash-Next); supports search, All / Official / MoE / provider filters, and recommended-quant ordering; every card shows **Official / MoE badges**, all available quants, **recommended VRAM / RAM** and a hardware note.
-- **Voice Models** ([`library/audio.json`](../../library/audio.json)): official-maintained speech library, rendered in **Speech Recognition (ASR)** / **Text to Speech (TTS)** sections inside the tab; Ai00-X's official voice library (`cgisky/ai00-x-gguf`) manages Qwen3-ASR / Qwen3-TTS and 952 curated voices (packed as a zip), with progress / cancel / reinstall / delete, and installed models are ready for the ASR / TTS demo pages.
+- **LLM Library** ([`library/gguf.json`](../../library/gguf.json), 25 entries): grouped by `sections` (**RWKV-7 G1d / G1n Series / Embedding Models / MoE Models / Other LLMs**); every card shows **Official / MoE badges**, the recommended quant, all available quants, **recommended VRAM / RAM**, hardware note and tags.
+- **Voice Models** ([`library/audio.json`](../../library/audio.json)): official-maintained speech library, rendered in **Speech Recognition (ASR)** / **Text to Speech (TTS)** sections inside the tab; Qwen3-ASR / Qwen3-TTS and 952 curated voices (packed as a zip), with progress / cancel / reinstall / delete, and installed models are ready for the ASR / TTS demo pages.
 - **Download**: enter a Hugging Face `owner/name` or URL to query and download; sharded models are downloaded as a group; set `HF_ENDPOINT=https://hf-mirror.com` for mirrors.
 - **Downloaded**: shows the models folder, count and total size; supports search, load/unload, load by path, and deletion (`POST /api/models/delete`).
 - **Maintain your own library**: the built-in catalog lives in `library/gguf.json` (`id / name / repo / provider / family / params / quant / quants / moe / tags / description`); repos added via "Add to library" are saved to `ai00-library.json` in the models folder.
@@ -171,6 +187,8 @@ See [USAGE.md](USAGE.md) for full options, [MODELS.md](MODELS.md) for supported 
 | GET | `/v1/models` | Model list |
 | POST | `/v1/asr` | Speech recognition (f32le 16 kHz mono PCM → text) |
 | POST | `/v1/tts` | Speech synthesis (JSON → f32le 24 kHz mono PCM, optional streaming) |
+| GET | `/v1/voices` | mili-tts voice list (`tts` service) |
+| POST | `/v1/embeddings` | OpenAI-shaped embedding / multimodal embeddings (`embed` service) |
 | GET | `/api/engine` | Engine status, models folder, backends and endpoints |
 | GET/POST | `/api/library` | Library list / add custom repo |
 | POST | `/api/library/remove` | Remove custom repo |
@@ -193,10 +211,15 @@ src/
   lib.rs               Rust library entry (all public modules)
   main.rs              Standalone CLI (ai00-engine)
   model.rs             GGUF forward passes and KV/state management
+  config.rs            Main-engine architecture table (Qwen / Flint / SenseNova-Loop / MiniCPM5 / Spark etc.)
   rwkv7/               RWKV-7 loading, CPU/GPU forward, batched decode, hidden/emotion features
-  deepseek/ glm/ gemma4/ ...   MoE and model-family implementations, expert cache
-  audio/               Audio modules (Qwen3-ASR / Qwen3-TTS / code2wav)
-  vision/ embed.rs     Vision projector and embeddings
+  deepseek/ glm/ gemma4/ hy4/ kolibri/ gigachat4/ inkling2/ raon/ nemochonk/ muse_glimmer/ kazet/
+                       Own-path model family implementations
+  expert_cache.rs      MoE expert cache and CPU/GPU hybrid placement
+  audio/               Audio modules (Qwen3-ASR / Qwen3-TTS / code2wav / mili-tts)
+  vision/ embed.rs     Vision projector (CLIP/mmproj) and embeddings
+  kvmem/               KVMem workspace virtualization (block store, Mean-K, STRATKM spill)
+  gui.rs gui_plans/    GUI detection / OCR (UITag, ScreenParser, PP-OCRv5)
   cuda/ vulkan/ hip/   Backends (CUDA kernels embedded in kernels.cu, NVRTC at runtime)
   quant/               GGUF quantization types and dequantization
   serve.rs chat.rs     OpenAI-compatible server and chat templates
@@ -204,10 +227,11 @@ src/
   web/console.html     Embedded Web Console (single page, no framework, dark/light)
   web/index.html       Classic chat workspace (embedded)
   web/fonts/           Self-hosted Geist / Geist Mono fonts (SIL OFL 1.1)
-library/gguf.json      Built-in GGUF model library catalog (with recommended VRAM / RAM)
+library/gguf.json      Built-in GGUF model library catalog (25 entries with recommended VRAM / RAM and hardware notes)
 library/audio.json     Built-in Ai00-X official voice library (ASR / TTS + preset voices)
-docs/zh/               Chinese documentation (README / USAGE / MODELS / API / THANKS)
-docs/en/               English documentation (README / USAGE / MODELS / API / THANKS)
+docs/zh/               Chinese documentation (README / USAGE / MODELS / API / KVMEM / THANKS)
+docs/en/               English documentation (README / USAGE / MODELS / API / KVMEM / THANKS)
+docs/GUI-Vulkan.md     GUI detection / OCR (CUDA / Vulkan) notes
 ```
 
 ---
@@ -232,4 +256,4 @@ Licensed under **Apache License 2.0** OR **MIT**, at your option:
 
 ## Acknowledgements
 
-Thanks to [RustingStrata](https://github.com/RustingStudio/RustingStrata) and its author Vasyl Trefilov: some early implementation ideas and approaches were informed by that project. Ai00-X Engine continues to evolve independently around RWKV-7, MoE, ASR/TTS and inference performance.
+Thanks to [RustingStrata](https://github.com/RustingStudio/RustingStrata) and its author Vasyl Trefilov: some early implementation ideas and approaches were informed by that project. Ai00-X Engine continues to evolve independently around RWKV-7, multi-architecture models, MoE, speech, GUI detection and inference performance.
