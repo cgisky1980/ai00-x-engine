@@ -6,7 +6,7 @@
 # 命令行显式参数优先，例如 `--mtp 0` 可临时关闭 MTP，`--model <path>` 可指定启动模型。
 gpu = true
 mtp = 1
-spec-type = "ngram-simple,ngram-mod,ngram-cache"
+spec-type = "none"
 ctx = 262144
 kv = "q8"
 addr = "127.0.0.1:8080"
