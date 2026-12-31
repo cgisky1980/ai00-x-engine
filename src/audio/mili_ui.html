@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mili-tts 音色试听</title>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --text: #1b1f24;
+    --muted: #667085;
+    --border: #e2e6ec;
+    --accent: #0f766e;
+    --accent-soft: #e6f4f1;
+    --play: #1d4ed8;
+    --play-soft: #e8eefc;
+    --danger: #b42318;
+    --row-hover: #f2f5f9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1216;
+      --panel: #161b22;
+      --text: #e6e9ee;
+      --muted: #8b95a5;
+      --border: #262d37;
+      --accent: #2dd4bf;
+      --accent-soft: #12302c;
+      --play: #60a5fa;
+      --play-soft: #17243b;
+      --danger: #f97066;
+      --row-hover: #1b2230;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 18px 24px 6px;
+    max-width: 1040px;
+    margin: 0 auto;
+  }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  .meta { color: var(--muted); font-size: 12px; }
+  main {
+    max-width: 1040px;
+    margin: 0 auto;
+    padding: 10px 24px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  textarea {
+    width: 100%;
+    resize: vertical;
+    min-height: 56px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .chips button, .tabs button, .play, .stop {
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .chips button:hover, .tabs button:hover { background: var(--row-hover); }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .toolbar input[type="search"] {
+    flex: 1 1 220px;
+    padding: 7px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  .tabs { display: flex; gap: 6px; }
+  .tabs button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .stop { margin-left: auto; }
+  .stop:disabled { opacity: .45; cursor: default; }
+  .list { display: flex; flex-direction: column; max-height: 60vh; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    min-height: 44px;
+  }
+  .row:last-child { border-bottom: 0; }
+  .row:hover { background: var(--row-hover); }
+  .row.playing { background: var(--accent-soft); }
+  .who { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; flex: 1; }
+  .id { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 13px; }
+  .name { color: var(--muted); font-size: 12px; }
+  .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .badge.film { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  .badge.default { border-color: var(--play); color: var(--play); background: var(--play-soft); }
+  .state { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .play { border-radius: 8px; padding: 5px 14px; border-color: var(--play); color: var(--play); background: var(--play-soft); }
+  .play:hover { filter: brightness(1.05); }
+  .play:disabled { opacity: .5; cursor: default; }
+  .error { color: var(--danger); font-size: 12px; padding: 8px 12px; border: 1px solid var(--danger); border-radius: 8px; margin-bottom: 10px; }
+  .empty { padding: 24px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>mili-tts 音色试听</h1>
+  <div class="meta" id="meta">加载中…</div>
+</header>
+<main>
+  <section class="panel">
+    <label for="text">试听文本</label>
+    <textarea id="text" rows="2">你好，欢迎使用中文语音合成。今天天气怎么样？</textarea>
+    <div class="chips" id="presets">
+      <button data-text="你好，欢迎使用中文语音合成。今天天气怎么样？">中文短句</button>
+      <button data-text="一行人去中国银行，行长出来迎接。吉他弹得真好，掌声响了很久。">多音字</button>
+      <button data-text="红凤凰，粉凤凰，红粉凤凰，花凤凰。">绕口令</button>
+      <button data-text="Hello, this is a bilingual text to speech test.">英文（需 FiLM 音色）</button>
+      <button data-text="打开 Chrome 浏览器，看看 OpenAI 今天发布的新闻。">中英混排（需 FiLM 音色）</button>
+    </div>
+    <div class="hint">独立 AISHELL 音色只读中文；FiLM 音色（苏晴 / 林溪 / 陆川）支持中英混读。点击任意音色的「试听」播放当前文本。</div>
+  </section>
+  <section class="panel">
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="搜索音色 id 或名称…" autocomplete="off">
+      <div class="tabs" id="tabs">
+        <button data-filter="all" class="active">全部</button>
+        <button data-filter="film">双语 FiLM</button>
+        <button data-filter="standalone">AISHELL 基础</button>
+      </div>
+      <button id="stop" class="stop" disabled>停止播放</button>
+    </div>
+    <div id="error" class="error" hidden></div>
+    <div id="list" class="list"><div class="empty">加载音色列表…</div></div>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const listEl = $('list'), metaEl = $('meta'), textEl = $('text'), searchEl = $('search');
+  const errorEl = $('error'), stopEl = $('stop');
+  let voices = [];
+  let sampleRate = 24000;
+  let filter = 'all';
+  let activeId = null;
+  let token = 0;
+  let audioCtx = null;
+  let sourceNode = null;
+  let abortCtrl = null;
+
+  function showError(message) {
+    errorEl.textContent = message;
+    errorEl.hidden = !message;
+  }
+
+  async function load() {
+    try {
+      const [healthRes, voicesRes] = await Promise.all([fetch('/health'), fetch('/v1/voices')]);
+      if (!healthRes.ok || !voicesRes.ok) throw new Error('引擎接口不可用');
+      const health = await healthRes.json();
+      const data = await voicesRes.json();
+      sampleRate = health.sample_rate || 24000;
+      voices = data.voices || [];
+      const film = voices.filter((v) => v.film).length;
+      const standalone = voices.filter((v) => v.standalone).length;
+      metaEl.textContent = `${voices.length} 个音色 · ${film} 个双语 FiLM · ${standalone} 个 AISHELL 基础 · ${sampleRate} Hz`;
+      render();
+    } catch (e) {
+      metaEl.textContent = '加载失败';
+      listEl.innerHTML = '<div class="empty">加载音色列表失败</div>';
+      showError(String(e && e.message ? e.message : e));
+    }
+  }
+
+  function render() {
+    const q = searchEl.value.trim().toLowerCase();
+    const items = voices.filter((v) => {
+      if (filter === 'film' && !v.film) return false;
+      if (filter === 'standalone' && !v.standalone) return false;
+      if (!q) return true;
+      return (v.id || '').toLowerCase().includes(q) || (v.name || '').toLowerCase().includes(q);
+    });
+    listEl.textContent = '';
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = '没有匹配的音色';
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const v of items) {
+      const row = document.createElement('div');
+      row.className = 'row' + (v.id === activeId ? ' playing' : '');
+      row.dataset.id = v.id;
+      row.title = `license: ${v.license || 'unknown'}`;
+
+      const who = document.createElement('div');
+      who.className = 'who';
+      const id = document.createElement('span');
+      id.className = 'id';
+      id.textContent = v.id;
+      who.appendChild(id);
+      if (v.name && v.name !== v.id) {
+        const name = document.createElement('span');
+        name.className = 'name';
+        name.textContent = v.name;
+        who.appendChild(name);
+      }
+      const badge = document.createElement('span');
+      badge.className = 'badge' + (v.film ? ' film' : '');
+      badge.textContent = v.film ? '双语 FiLM' : 'AISHELL 基础';
+      who.appendChild(badge);
+      if (v.default) {
+        const def = document.createElement('span');
+        def.className = 'badge default';
+        def.textContent = '默认';
+        who.appendChild(def);
+      }
+
+      const state = document.createElement('div');
+      state.className = 'state';
+
+      const btn = document.createElement('button');
+      btn.className = 'play';
+      btn.textContent = '试听';
+      btn.addEventListener('click', () => play(v.id));
+
+      row.appendChild(who);
+      row.appendChild(state);
+      row.appendChild(btn);
+      listEl.appendChild(row);
+    }
+  }
+
+  function rowOf(id) {
+    return listEl.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
+  }
+
+  function setRowState(id, text, playing) {
+    const row = rowOf(id);
+    if (!row) return;
+    row.querySelector('.state').textContent = text;
+    row.classList.toggle('playing', Boolean(playing));
+  }
+
+  function clearActive() {
+    if (activeId) setRowState(activeId, '', false);
+    activeId = null;
+    stopEl.disabled = true;
+  }
+
+  function stop() {
+    token++;
+    if (abortCtrl) { abortCtrl.abort(); abortCtrl = null; }
+    if (sourceNode) {
+      try { sourceNode.onended = null; sourceNode.stop(); } catch (_) {}
+      sourceNode = null;
+    }
+    clearActive();
+  }
+
+  async function play(voiceId) {
+    const text = textEl.value.trim();
+    showError('');
+    if (!text) { showError('请先输入试听文本'); return; }
+    stop();
+    const my = ++token;
+    activeId = voiceId;
+    stopEl.disabled = false;
+    setRowState(voiceId, '合成中…', true);
+
+    const ctrl = new AbortController();
+    abortCtrl = ctrl;
+    const t0 = performance.now();
+    try {
+      const res = await fetch('/v1/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, speaker: voiceId, stream: false }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        let msg = `${res.status} ${res.statusText}`;
+        try { const j = await res.json(); if (j && j.error) msg = j.error; } catch (_) {}
+        throw new Error(msg);
+      }
+      const buf = await res.arrayBuffer();
+      if (my !== token) return;
+      if (buf.byteLength < 4) throw new Error('没有生成音频');
+      const samples = new Float32Array(buf);
+      const ms = Math.round(performance.now() - t0);
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      const audioBuf = audioCtx.createBuffer(1, samples.length, sampleRate);
+      audioBuf.getChannelData(0).set(samples);
+      const src = audioCtx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(audioCtx.destination);
+      sourceNode = src;
+      const seconds = samples.length / sampleRate;
+      src.onended = () => {
+        if (my !== token) return;
+        sourceNode = null;
+        stopEl.disabled = true;
+        if (activeId === voiceId) {
+          const row = rowOf(voiceId);
+          if (row) {
+            row.querySelector('.state').textContent = `${seconds.toFixed(2)}s · 合成 ${ms}ms`;
+            row.classList.remove('playing');
+          }
+          activeId = null;
+        }
+      };
+      src.start();
+      setRowState(voiceId, `播放中 · ${seconds.toFixed(2)}s · 合成 ${ms}ms`, true);
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      if (my !== token) return;
+      clearActive();
+      const msg = String(e && e.message ? e.message : e);
+      setRowState(voiceId, '失败', false);
+      showError(msg);
+    }
+  }
+
+  $('presets').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-text]');
+    if (!btn) return;
+    textEl.value = btn.dataset.text;
+  });
+  $('tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-filter]');
+    if (!btn) return;
+    filter = btn.dataset.filter;
+    for (const b of $('tabs').querySelectorAll('button')) b.classList.toggle('active', b === btn);
+    render();
+  });
+  searchEl.addEventListener('input', render);
+  stopEl.addEventListener('click', stop);
+
+  load();
+})();
+</script>
+</body>
+</html>

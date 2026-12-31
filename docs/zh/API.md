@@ -122,6 +122,7 @@ curl --data-binary @speech_16k_mono_f32.pcm \
 - 请求字段：`text`；`speaker` 为音色 id 或名称；未知音色（含旧 `female_youth/0024` 等 preset 音色 id）回退默认音色（优先 `suqing`）。可选 `speed`（在语言默认语速上乘 `zh=0.98/en=0.92/cs=0.95`）、`pitch`（半音）、`seed`（默认 0）、`stream`。`instruct` 与 Qwen 采样字段忽略。
 - 响应同样为原始 little-endian f32 24 kHz 单声道 PCM；`stream=true` 每句一个 chunk。
 - `GET /health` 返回 `{"status":"ok","engine":"mili","model":"mili-tts","sample_rate":24000,"voices":[...]}`；`GET /v1/voices` 返回 `{"voices":[{"id","name","license","default","film","standalone"}]}`。
+- `GET /`（或 `/ui`）：内置音色试听页（单文件、同源调用 `/health` `/v1/voices` `/v1/tts`，支持搜索/分类、预置试听文本、播放与错误提示）。
 - 新增音色：把 `.film.gguf` 或独立 `zh-l1-1` 单音色 GGUF 放进 `<model-dir>/mili/`，重启 `tts` 即出现在 `/v1/voices`，无需改代码。
 
 ### POST `/v1/embeddings`（`ai00-engine embed`，默认 `127.0.0.1:8093`）

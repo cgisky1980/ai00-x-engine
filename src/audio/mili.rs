@@ -27,6 +27,9 @@ use std::path::{Path, PathBuf};
 const PEAK_LIMIT: f32 = 0.99;
 const DEFAULT_VOICE: &str = "suqing";
 
+/// Self-contained audition page served at `GET /` (calls same-origin `/health`, `/v1/voices`, `/v1/tts`).
+const UI_HTML: &str = include_str!("mili_ui.html");
+
 /// The mili-tts files found under a model dir.
 pub struct MiliLayout {
     dir: PathBuf,
@@ -595,6 +598,14 @@ fn write_chunk(stream: &mut TcpStream, samples: &[f32]) -> Result<()> {
 fn handle(server: &MiliServer, stream: &mut TcpStream) -> Result<()> {
     let req = read_request(stream)?;
     let path = req.path.trim_end_matches('/');
+    if req.method == "GET" && matches!(path, "" | "/index.html" | "/ui") {
+        return respond(
+            stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            UI_HTML.as_bytes(),
+        );
+    }
     if req.method == "GET" && path == "/health" {
         let mut health = server.voices_json();
         health["status"] = serde_json::json!("ok");

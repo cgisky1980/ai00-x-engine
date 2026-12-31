@@ -43,6 +43,7 @@ ai00-engine asr --model-dir D:\models\asr --gpu --addr 127.0.0.1:8091
 ai00-engine tts --model-dir D:\models\tts --quant q4_k_m --gpu --addr 127.0.0.1:8092
 # TTS 自动识别：D:\models\tts\mili\ 下放 trunk GGUF + *.film.gguf 音色（+ 可选 yomi）时走 mili-tts（CPU，忽略 --gpu/--quant）
 ai00-engine tts --model-dir D:\models\tts --addr 127.0.0.1:8092
+# 启动后浏览器打开 http://127.0.0.1:8092/ 即内置音色试听页（列出 /v1/voices 全部音色，点击试听）
 
 # RWKV-7 基准 / 特征
 ai00-engine bench-rwkv --model D:\models\rwkv7-2.9b.gguf --batch 1,8,32,64,128,256 --steps 12 --reps 2 --check 4
