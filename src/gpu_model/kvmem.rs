@@ -690,6 +690,9 @@ impl GpuModel<'_> {
         st.requests += 1;
         st.pending = Some(PendingTail { ws, tokens: tokens[q0..].to_vec(), row0: plan.view_tokens });
         st.last = Some(report);
+        // n-gram drafting reads the accepted token history: prime it with the full prompt like the normal path does
+        // (the draft/verify steps then append their accepted tokens themselves).
+        if let Some(ng) = self.ngram.as_mut() { ng.begin(tokens); }
         Ok((logits, plan.view_tokens))
     }
 }
@@ -792,6 +795,39 @@ mod tests {
 
     #[test]
     fn overflow_prefill_runs_on_a_tiny_model() { run_overflow_test(Some("cuda")); }
+
+    /// The KVMem overflow path primes the n-gram drafter with the whole prompt (`ng.begin(tokens)`), so n-gram
+    /// speculation drafts against the real history instead of an empty one.
+    #[test]
+    fn overflow_prefill_primes_ngram_history() {
+        let dir = std::env::temp_dir().join(format!("strata_kvmem_ngram_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.gguf");
+        crate::testutil::make_qwen3(&path, 0);
+        let gg = Gguf::open(&path).unwrap();
+        let m = Model::load(&gg).unwrap();
+        let Ok(bk) = crate::backend::open(Some("cuda"), 0) else {
+            eprintln!("SKIP: no CUDA backend");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        };
+        let mut gm = GpuModel::load(&m, bk, 96, 32, 0, 0).unwrap();
+        gm.enable_kvmem(tiny_cfg()).unwrap();
+        let cfg = crate::ngram::NgramConfig {
+            types: vec![crate::ngram::SpecType::NgramSimple, crate::ngram::SpecType::NgramMod],
+            draft_max: 4,
+            ..Default::default()
+        };
+        gm.ngram = Some(crate::ngram::NgramDrafter::new(cfg, None).unwrap());
+        let ids: Vec<u32> = (0..48).map(|i| (i % 7 + 1) as u32).collect();
+        let (logits, reused) = gm.prefill_cached(&ids, 0, ids.len() - 1).unwrap();
+        assert_eq!(logits.len(), m.cfg.n_vocab);
+        assert_eq!(reused, 23);
+        assert!(!gm.kvmem_report().unwrap().fallback);
+        assert_eq!(gm.ngram.as_ref().unwrap().history, ids, "the drafter must see the whole prompt");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn overflow_prefill_runs_on_vulkan_tiny_model() { run_overflow_test(Some("vulkan")); }

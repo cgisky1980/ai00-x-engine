@@ -13,6 +13,9 @@ KVMem 把长对话历史保存在主机内存（可溢出到磁盘 `STRATKM` 文
 - 模型不能有 MTP draft（`--mtp 0`）、attention sinks、滑动窗口注意力层，或 spark / minicpm5
   特殊注意力路径。不满足时启动会打印 `kvmem: disabled: ...` 并保持关闭，原有行为不变。
 - 混合模型（如 Qwen3.5 DeltaNet）：注意力层使用块视图，DeltaNet 等循环层保留完整历史末状态（近似）。
+- ngram 投机解码（`--spec-type ngram-simple,ngram-mod,ngram-cache` 等）可与 KVMem 同用：溢出路径会用完整
+  prompt 历史初始化 `NgramDrafter`，草稿校验走视图上的多 token dense 前向，拒绝时按 Delta 快照/位置回滚；
+  开启投机时每层 Delta 快照会多占约 1 GB 显存（Qwen4 30 层、SNAPSHOT=16），显存紧张时会有专家被挤到 CPU。
 - Qwen4（`qwen4exp`，带 QSA indexer、PLE 与 hyper-connections）已支持（仍需 `--mtp 0`）：历史预填充阶段
   注意力层仍走原生 QSA 稀疏注意力；安装紧凑视图后，查询重放与 decode 阶段注意力层对视图做 **dense 注意力**
   （视图块已按紧凑位置重排并重新施加 RoPE，原位置的 QSA pooled key 不再对应，因此不再做 QSA 二次选块）。
