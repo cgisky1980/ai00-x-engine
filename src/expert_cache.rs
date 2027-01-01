@@ -257,6 +257,23 @@ pub(crate) fn map_wanted(m: &Model) -> bool {
     true
 }
 
+/// Total bytes of all routed-expert slots for the layers in `range` (the denominator `new_in` budgets against).
+pub fn total_expert_bytes(m: &Model, range: std::ops::Range<usize>) -> anyhow::Result<usize> {
+    let c = &m.cfg;
+    let n = c.n_expert;
+    let mut total = 0usize;
+    for il in 0..range.end {
+        if !c.is_moe_layer(il) || !range.contains(&il) { continue; }
+        let mut off = 0;
+        for name in MATS {
+            let t = m.w.layer(il, name)?.expert(0, n);
+            off = (off + t.data.len()).next_multiple_of(16);
+        }
+        total += off * n;
+    }
+    Ok(total)
+}
+
 impl ExpertCache {
     /// Allocate slots worth at most `budget` bytes for the layers in `range` (up to n_layer, or n_layer + 1 with the
     /// MTP layer) and fill them from the saved routing profile, or in layer order. `margin` is the `--vram-margin` of

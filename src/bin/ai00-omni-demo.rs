@@ -51,6 +51,10 @@ struct Args {
     /// Run the LLM on the GPU
     #[arg(long)]
     gpu: bool,
+    /// Fraction of routed MoE experts kept in VRAM (0..=1); the rest run on the CPU. Default 0.7;
+    /// overridden by the STRATA_EXPERT_FRAC / STRATA_EXPERT_MB environment variables.
+    #[arg(long)]
+    expert_gpu_frac: Option<f64>,
     /// Context length in tokens
     #[arg(long, default_value_t = 8192)]
     ctx: usize,
@@ -77,6 +81,23 @@ struct Demo {
 
 fn main() -> Result<()> {
     let a = Args::parse();
+    let frac = match a.expert_gpu_frac {
+        Some(f) => f,
+        None => std::env::var("STRATA_EXPERT_FRAC")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.7),
+    };
+    ensure!(
+        (0.0..=1.0).contains(&frac),
+        "--expert-gpu-frac must be between 0 and 1"
+    );
+    if std::env::var_os("STRATA_EXPERT_MB").is_none() {
+        // SAFETY: called at the top of main before any worker threads are started.
+        unsafe {
+            std::env::set_var("STRATA_EXPERT_FRAC", frac.to_string());
+        }
+    }
     let t0 = Instant::now();
     let omni = Omni::open(
         &a.model,
