@@ -4,6 +4,7 @@
 
 pub mod audio;
 pub mod chat;
+mod dense;
 pub mod duplex;
 pub mod hift;
 pub mod mrope;

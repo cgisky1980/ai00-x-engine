@@ -4,7 +4,7 @@
 //! sharing one loaded model instance (LLM + vision/audio encoders + Talker + Token2Wav).
 
 use ai00_engine::omni::{
-    DuplexConfig, DuplexOmni, Omni, Talker, Token2Wav, TtsSampling, wav_mono16_bytes,
+    DuplexConfig, DuplexOmni, DuplexUnit, Omni, Talker, Token2Wav, TtsSampling, wav_mono16_bytes,
 };
 use ai00_engine::ops::Sampler;
 use anyhow::{Context, Result, bail, ensure};
@@ -71,6 +71,8 @@ struct Demo {
     has_vision: bool,
     model_name: String,
     seed: u64,
+    /// Unconsumed 16 kHz input PCM of the live full-duplex session.
+    rt_pcm: Vec<f32>,
 }
 
 fn main() -> Result<()> {
@@ -127,6 +129,7 @@ fn main() -> Result<()> {
         has_vision,
         model_name,
         seed: a.seed,
+        rt_pcm: Vec::new(),
     };
     for stream in listener.incoming() {
         match stream {
@@ -237,6 +240,65 @@ fn handle(mut stream: TcpStream, demo: &mut Demo) -> Result<()> {
                     v.to_string().as_bytes(),
                 )
             }
+        },
+        ("POST", "/api/realtime/start") => match realtime_start(demo) {
+            Ok(v) => respond(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                v.to_string().as_bytes(),
+            ),
+            Err(e) => respond(
+                &mut stream,
+                400,
+                "application/json; charset=utf-8",
+                json!({"error": format!("{e:#}")}).to_string().as_bytes(),
+            ),
+        },
+        ("POST", "/api/realtime/audio") => match realtime_audio(demo, &body) {
+            Ok(v) => respond(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                v.to_string().as_bytes(),
+            ),
+            Err(e) => respond(
+                &mut stream,
+                400,
+                "application/json; charset=utf-8",
+                json!({"error": format!("{e:#}")}).to_string().as_bytes(),
+            ),
+        },
+        ("POST", "/api/realtime/flush") => match realtime_flush(demo, &body) {
+            Ok(v) => respond(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                v.to_string().as_bytes(),
+            ),
+            Err(e) => respond(
+                &mut stream,
+                400,
+                "application/json; charset=utf-8",
+                json!({"error": format!("{e:#}")}).to_string().as_bytes(),
+            ),
+        },
+        ("POST", "/api/realtime/break") => match demo.d.break_turn() {
+            Ok(()) => {
+                eprintln!("demo: /api/realtime/break (turn interrupted)");
+                respond(
+                    &mut stream,
+                    200,
+                    "application/json; charset=utf-8",
+                    b"{\"ok\":true}",
+                )
+            }
+            Err(e) => respond(
+                &mut stream,
+                400,
+                "application/json; charset=utf-8",
+                json!({"error": format!("{e:#}")}).to_string().as_bytes(),
+            ),
         },
         _ => respond(&mut stream, 404, "text/plain; charset=utf-8", b"not found"),
     }
@@ -426,33 +488,44 @@ fn duplex(demo: &mut Demo, body: &[u8]) -> Result<Value> {
     let unit_samples = 16_000usize;
     let mut units = Vec::new();
     let mut wav: Vec<f32> = Vec::new();
-    let run_unit =
-        |demo: &mut Demo, chunk: &[f32], logs: &mut Vec<Value>, wav: &mut Vec<f32>| -> Result<()> {
-            let t = Instant::now();
-            let u = demo.d.process_unit(chunk)?;
-            let secs = t.elapsed().as_secs_f64();
-            logs.push(json!({
-                "index": u.index,
-                "is_listen": u.is_listen,
-                "text": u.text,
-                "end_of_turn": u.end_of_turn,
-                "tts_tokens": u.n_audio_tokens,
-                "audio_secs": u.audio.len() as f64 / OUTPUT_SAMPLE_RATE as f64,
-                "secs": secs,
-            }));
-            wav.extend_from_slice(&u.audio);
-            Ok(())
-        };
+    let run_unit = |demo: &mut Demo,
+                    chunk: &[f32],
+                    lookahead: &[f32],
+                    logs: &mut Vec<Value>,
+                    wav: &mut Vec<f32>|
+     -> Result<()> {
+        let t = Instant::now();
+        let u = demo.d.process_unit_with_lookahead(chunk, lookahead)?;
+        let secs = t.elapsed().as_secs_f64();
+        logs.push(json!({
+            "index": u.index,
+            "is_listen": u.is_listen,
+            "text": u.text,
+            "end_of_turn": u.end_of_turn,
+            "tts_tokens": u.n_audio_tokens,
+            "audio_secs": u.audio.len() as f64 / OUTPUT_SAMPLE_RATE as f64,
+            "secs": secs,
+        }));
+        wav.extend_from_slice(&u.audio);
+        Ok(())
+    };
     let mut offset = 0usize;
     while offset < pcm.len() {
         let end = (offset + unit_samples).min(pcm.len());
-        run_unit(demo, &pcm[offset..end], &mut units, &mut wav)?;
+        let la_end = (end + 200).min(pcm.len());
+        run_unit(
+            demo,
+            &pcm[offset..end],
+            &pcm[end..la_end],
+            &mut units,
+            &mut wav,
+        )?;
         offset = end;
     }
     let zeros = vec![0f32; unit_samples];
     let mut extra = 0usize;
     while extra < trailing || (demo.d.is_turn_open() && extra < 16) {
-        run_unit(demo, &zeros, &mut units, &mut wav)?;
+        run_unit(demo, &zeros, &zeros[..200], &mut units, &mut wav)?;
         extra += 1;
     }
     let text_ids: Vec<u32> = demo
@@ -476,4 +549,135 @@ fn duplex(demo: &mut Demo, body: &[u8]) -> Result<Value> {
         "audio_wav_b64": b64_encode(&wav_mono16_bytes(&wav, OUTPUT_SAMPLE_RATE as u32)),
         "total_secs": total,
     }))
+}
+
+fn pcm16_b64(samples: &[f32]) -> String {
+    let mut bytes = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    b64_encode(&bytes)
+}
+
+fn realtime_unit_json(u: &DuplexUnit, secs: f64) -> Value {
+    let audio_secs = u.audio.len() as f64 / OUTPUT_SAMPLE_RATE as f64;
+    let mut v = json!({
+        "index": u.index,
+        "is_listen": u.is_listen,
+        "text": u.text,
+        "end_of_turn": u.end_of_turn,
+        "tts_tokens": u.n_audio_tokens,
+        "audio_secs": audio_secs,
+        "secs": secs,
+    });
+    if !u.is_listen && !u.audio.is_empty() {
+        v["audio_pcm_b64"] = json!(pcm16_b64(&u.audio));
+    }
+    v
+}
+
+fn realtime_start(demo: &mut Demo) -> Result<Value> {
+    demo.d.prepare()?;
+    demo.rt_pcm.clear();
+    eprintln!("demo: /api/realtime/start");
+    Ok(json!({
+        "ok": true,
+        "input_rate": INPUT_SAMPLE_RATE,
+        "output_rate": OUTPUT_SAMPLE_RATE,
+        "unit_samples": 16_000,
+        "lookahead_samples": 200,
+        "trailing_silence": 2,
+    }))
+}
+
+fn realtime_audio(demo: &mut Demo, body: &[u8]) -> Result<Value> {
+    ensure!(body.len() % 2 == 0, "PCM16 body length must be even");
+    let mut samples = Vec::with_capacity(body.len() / 2);
+    for c in body.chunks_exact(2) {
+        samples.push(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0);
+    }
+    demo.rt_pcm.extend_from_slice(&samples);
+    // Cap the input backlog at ~4 s (rounded to whole units so the 1 s grid stays aligned): speech
+    // synthesis is slower than real time on CPU, so an unbounded live stream would drift forever.
+    let cap = 4 * 16_000 + 200;
+    if demo.rt_pcm.len() > cap + 16_000 {
+        let drop = ((demo.rt_pcm.len() - cap) / 16_000) * 16_000;
+        demo.rt_pcm.drain(..drop);
+    }
+    let mut units = Vec::new();
+    let mut processed = 0usize;
+    while demo.rt_pcm.len() >= 16_200 && processed < 2 {
+        let unit: Vec<f32> = demo.rt_pcm[..16_000].to_vec();
+        let lookahead: Vec<f32> = demo.rt_pcm[16_000..16_200].to_vec();
+        let t = Instant::now();
+        let u = demo.d.process_unit_with_lookahead(&unit, &lookahead)?;
+        let secs = t.elapsed().as_secs_f64();
+        eprintln!(
+            "demo: realtime unit {} {} in {:.2}s (audio {:.2}s, buffered {} samples)",
+            u.index,
+            if u.is_listen { "listen" } else { "speak" },
+            secs,
+            u.audio.len() as f64 / OUTPUT_SAMPLE_RATE as f64,
+            demo.rt_pcm.len() - 16_000
+        );
+        units.push(realtime_unit_json(&u, secs));
+        demo.rt_pcm.drain(..16_000);
+        processed += 1;
+    }
+    Ok(json!({"units": units, "buffered_samples": demo.rt_pcm.len()}))
+}
+
+fn realtime_flush(demo: &mut Demo, body: &[u8]) -> Result<Value> {
+    let trailing = if body.is_empty() {
+        2
+    } else {
+        serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|v| v["trailing_silence"].as_u64())
+            .unwrap_or(2) as usize
+    }
+    .min(16);
+    let mut units = Vec::new();
+    while demo.rt_pcm.len() >= 16_000 {
+        let unit: Vec<f32> = demo.rt_pcm[..16_000].to_vec();
+        let la_end = 16_200usize.min(demo.rt_pcm.len());
+        let lookahead: Vec<f32> = demo.rt_pcm[16_000..la_end].to_vec();
+        let t = Instant::now();
+        let u = demo.d.process_unit_with_lookahead(&unit, &lookahead)?;
+        let secs = t.elapsed().as_secs_f64();
+        units.push(realtime_unit_json(&u, secs));
+        demo.rt_pcm.drain(..16_000);
+    }
+    if !demo.rt_pcm.is_empty() {
+        let mut unit = vec![0f32; 16_000];
+        let n = demo.rt_pcm.len();
+        unit[..n].copy_from_slice(&demo.rt_pcm);
+        let lookahead = vec![0f32; 200];
+        let t = Instant::now();
+        let u = demo.d.process_unit_with_lookahead(&unit, &lookahead)?;
+        let secs = t.elapsed().as_secs_f64();
+        units.push(realtime_unit_json(&u, secs));
+        demo.rt_pcm.clear();
+    }
+    let zeros = vec![0f32; 16_000];
+    let lookahead = vec![0f32; 200];
+    let mut extra = 0usize;
+    while extra < trailing || (demo.d.is_turn_open() && extra < 16) {
+        let t = Instant::now();
+        let u = demo.d.process_unit_with_lookahead(&zeros, &lookahead)?;
+        let secs = t.elapsed().as_secs_f64();
+        units.push(realtime_unit_json(&u, secs));
+        extra += 1;
+    }
+    let text_ids: Vec<u32> = demo
+        .d
+        .res_ids
+        .iter()
+        .copied()
+        .filter(|&t| t < 248_044)
+        .collect();
+    let text = demo.d.omni.tok.decode(&text_ids)?;
+    eprintln!("demo: /api/realtime/flush: {} units", units.len());
+    Ok(json!({"units": units, "text": text}))
 }

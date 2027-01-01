@@ -3,8 +3,9 @@
 //! (0..=6560 speech, 6561 EOS), sampled with the reference non-streaming parameters (temperature 0.8,
 //! repetition penalty 1.05 over 16 tokens, top-p 0.85 / top-k 25 keeping 3).
 
-use crate::audio::{f32_vec, linear_batch, tensor};
+use crate::audio::{f32_vec, tensor};
 use crate::gguf::Gguf;
+use crate::omni::dense::Dense;
 use crate::weights::Tensor;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
@@ -27,13 +28,12 @@ const MAX_CTX: usize = 4096;
 struct Layer {
     attn_norm: Vec<f32>,
     ffn_norm: Vec<f32>,
-    q: Tensor<'static>,
-    k: Tensor<'static>,
-    v: Tensor<'static>,
-    o: Tensor<'static>,
-    gate: Tensor<'static>,
-    up: Tensor<'static>,
-    down: Tensor<'static>,
+    /// Concatenated `[q; k; v]` rows (`3 * N_EMBD` × `N_EMBD`).
+    qkv: Dense,
+    o: Dense,
+    /// Concatenated `[gate; up]` rows (`2 * ffn` × `N_EMBD`).
+    gate_up: Dense,
+    down: Dense,
 }
 
 /// Sampling parameters of the reference `TTSSamplingParams`.
@@ -63,11 +63,9 @@ pub struct Talker {
     output_norm: Vec<f32>,
     emb_text: Tensor<'static>,
     emb_code: Tensor<'static>,
-    head_code: Tensor<'static>,
-    proj1: Tensor<'static>,
-    proj1_b: Vec<f32>,
-    proj2: Tensor<'static>,
-    proj2_b: Vec<f32>,
+    head_code: Dense,
+    proj1: Dense,
+    proj2: Dense,
     /// Per-layer KV caches (`[slots][768]`), grown on demand by `forward`.
     k_cache: Vec<Vec<f32>>,
     v_cache: Vec<Vec<f32>>,
@@ -89,12 +87,6 @@ fn rms_norm_rows(x: &[f32], rows: usize, w: &[f32], eps: f32) -> Vec<f32> {
         }
     }
     out
-}
-
-fn silu_mul_in_place(gate: &mut [f32], up: &[f32]) {
-    for (g, &u) in gate.iter_mut().zip(up) {
-        *g = (*g / (1.0 + (-*g).exp())) * u;
-    }
 }
 
 fn l2_normalize_row(row: &mut [f32]) {
@@ -133,25 +125,48 @@ impl Talker {
         let mut layers = Vec::with_capacity(N_LAYER);
         for i in 0..N_LAYER {
             let p = |s: &str| format!("blk.{i}.{s}");
-            let ld = |name: &str| -> Result<Tensor<'static>> {
-                tensor(g, &p(name)).with_context(|| format!("talker: {}", p(name)))
+            let ld = |name: &str| -> Result<Dense> {
+                let t = tensor(g, &p(name)).with_context(|| format!("talker: {}", p(name)))?;
+                Ok(Dense::from_tensor(&t, Vec::new()))
             };
+            let concat = |parts: [Dense; 3]| -> Dense {
+                let rows = parts.iter().map(|d| d.rows).sum();
+                let cols = parts[0].cols;
+                let mut w = Vec::with_capacity(rows * cols);
+                for d in parts {
+                    w.extend_from_slice(&d.w);
+                }
+                Dense {
+                    rows,
+                    cols,
+                    w,
+                    b: Vec::new(),
+                }
+            };
+            let q = ld("attn_q.weight")?;
+            let k = ld("attn_k.weight")?;
+            let v = ld("attn_v.weight")?;
+            let qkv = concat([q, k, v]);
+            let mut gate_up = ld("ffn_gate.weight")?;
+            let up = ld("ffn_up.weight")?;
+            let mut w = Vec::with_capacity(gate_up.w.len() + up.w.len());
+            w.extend_from_slice(&gate_up.w);
+            w.extend_from_slice(&up.w);
+            gate_up.w = w;
+            gate_up.rows += up.rows;
             layers.push(Layer {
                 attn_norm: f32_vec(g, &p("attn_norm.weight"))?,
                 ffn_norm: f32_vec(g, &p("ffn_norm.weight"))?,
-                q: ld("attn_q.weight")?,
-                k: ld("attn_k.weight")?,
-                v: ld("attn_v.weight")?,
+                qkv,
                 o: ld("attn_output.weight")?,
-                gate: ld("ffn_gate.weight")?,
-                up: ld("ffn_up.weight")?,
+                gate_up,
                 down: ld("ffn_down.weight")?,
             });
         }
         let output_norm = f32_vec(g, "output_norm.weight")?;
         let emb_text = tensor(g, "emb_text.weight").context("talker: emb_text.weight")?;
         let emb_code = tensor(g, "emb_code.0.weight").context("talker: emb_code.0.weight")?;
-        let head_code = tensor(g, "head_code.0.weight").context("talker: head_code.0.weight")?;
+        let head_code_t = tensor(g, "head_code.0.weight").context("talker: head_code.0.weight")?;
         ensure!(
             emb_text.cols == N_EMBD && emb_text.rows > TEXT_EOS_ID,
             "talker: emb_text shape {}x{}",
@@ -165,42 +180,53 @@ impl Talker {
             emb_code.cols
         );
         ensure!(
-            head_code.cols == N_EMBD && head_code.rows == VOCAB,
+            head_code_t.cols == N_EMBD && head_code_t.rows == VOCAB,
             "talker: head_code shape {}x{}",
-            head_code.rows,
-            head_code.cols
+            head_code_t.rows,
+            head_code_t.cols
         );
+        let head_code = Dense::from_tensor(&head_code_t, Vec::new());
 
-        let (proj1, proj1_b, proj2, proj2_b) = match projector_path {
+        let (proj1, proj2) = match projector_path {
             Some(path) => {
                 let pg: &'static Gguf = Box::leak(Box::new(
                     Gguf::open(path).with_context(|| format!("opening {}", path.display()))?,
                 ));
                 (
-                    tensor(pg, "linear1.weight").context("talker: projector linear1.weight")?,
-                    f32_vec(pg, "linear1.bias")?,
-                    tensor(pg, "linear2.weight").context("talker: projector linear2.weight")?,
-                    f32_vec(pg, "linear2.bias")?,
+                    Dense::from_tensor(
+                        &tensor(pg, "linear1.weight")
+                            .context("talker: projector linear1.weight")?,
+                        f32_vec(pg, "linear1.bias")?,
+                    ),
+                    Dense::from_tensor(
+                        &tensor(pg, "linear2.weight")
+                            .context("talker: projector linear2.weight")?,
+                        f32_vec(pg, "linear2.bias")?,
+                    ),
                 )
             }
             None => (
-                tensor(g, "projector_semantic.linear1.weight")
-                    .context("talker: projector_semantic.linear1.weight")?,
-                f32_vec(g, "projector_semantic.linear1.bias")?,
-                tensor(g, "projector_semantic.linear2.weight")
-                    .context("talker: projector_semantic.linear2.weight")?,
-                f32_vec(g, "projector_semantic.linear2.bias")?,
+                Dense::from_tensor(
+                    &tensor(g, "projector_semantic.linear1.weight")
+                        .context("talker: projector_semantic.linear1.weight")?,
+                    f32_vec(g, "projector_semantic.linear1.bias")?,
+                ),
+                Dense::from_tensor(
+                    &tensor(g, "projector_semantic.linear2.weight")
+                        .context("talker: projector_semantic.linear2.weight")?,
+                    f32_vec(g, "projector_semantic.linear2.bias")?,
+                ),
             ),
         };
         let llm_dim = proj1.cols;
         ensure!(
-            proj1.rows == N_EMBD && proj1_b.len() == N_EMBD,
+            proj1.rows == N_EMBD && proj1.b.len() == N_EMBD,
             "talker: projector linear1 shape {}x{}",
             proj1.rows,
             proj1.cols
         );
         ensure!(
-            proj2.cols == N_EMBD && proj2.rows == N_EMBD && proj2_b.len() == N_EMBD,
+            proj2.cols == N_EMBD && proj2.rows == N_EMBD && proj2.b.len() == N_EMBD,
             "talker: projector linear2 shape {}x{}",
             proj2.rows,
             proj2.cols
@@ -221,9 +247,7 @@ impl Talker {
             emb_code,
             head_code,
             proj1,
-            proj1_b,
             proj2,
-            proj2_b,
             k_cache: Vec::new(),
             v_cache: Vec::new(),
             inv_freq,
@@ -273,13 +297,13 @@ impl Talker {
             );
             hflat.extend_from_slice(h);
         }
-        let mut p = linear_batch(&self.proj1, &self.proj1_b, &hflat, n);
+        let mut p = self.proj1.mul(&hflat, n);
         for v in p.iter_mut() {
             if *v < 0.0 {
                 *v = 0.0;
             }
         }
-        let mut p = linear_batch(&self.proj2, &self.proj2_b, &p, n);
+        let mut p = self.proj2.mul(&p, n);
         let mut cond = Vec::with_capacity(n);
         for i in 0..n {
             let id = token_ids[i] as usize;
@@ -372,9 +396,16 @@ impl Talker {
         let mut attn_out = vec![0f32; rows * N_EMBD];
         for l in 0..N_LAYER {
             let normed = rms_norm_rows(&x, rows, &self.layers[l].attn_norm, RMS_EPS);
-            let mut q = linear_batch(&self.layers[l].q, &[], &normed, rows);
-            let mut k = linear_batch(&self.layers[l].k, &[], &normed, rows);
-            let v = linear_batch(&self.layers[l].v, &[], &normed, rows);
+            let qkv = self.layers[l].qkv.mul(&normed, rows);
+            let mut q = vec![0f32; rows * N_EMBD];
+            let mut k = vec![0f32; rows * N_EMBD];
+            let mut v = vec![0f32; rows * N_EMBD];
+            for r in 0..rows {
+                let src = &qkv[r * 3 * N_EMBD..(r + 1) * 3 * N_EMBD];
+                q[r * N_EMBD..(r + 1) * N_EMBD].copy_from_slice(&src[..N_EMBD]);
+                k[r * N_EMBD..(r + 1) * N_EMBD].copy_from_slice(&src[N_EMBD..2 * N_EMBD]);
+                v[r * N_EMBD..(r + 1) * N_EMBD].copy_from_slice(&src[2 * N_EMBD..]);
+            }
             Self::apply_rope(&mut q, rows, start_pos, &self.inv_freq);
             Self::apply_rope(&mut k, rows, start_pos, &self.inv_freq);
             // Append to the layer KV cache (growing it on demand).
@@ -391,56 +422,67 @@ impl Talker {
             }
             let kc = &self.k_cache[l];
             let vc = &self.v_cache[l];
-            attn_out
-                .par_chunks_mut(N_EMBD)
-                .enumerate()
-                .for_each(|(r, out_row)| {
-                    let p = start_pos + r;
-                    let keys = p + 1;
-                    for h in 0..N_HEAD {
-                        let qh = &q[r * N_EMBD + h * HEAD_DIM..r * N_EMBD + (h + 1) * HEAD_DIM];
-                        let mut scores = vec![0f32; keys];
-                        for (j, sc) in scores.iter_mut().enumerate() {
-                            let kj =
-                                &kc[j * N_EMBD + h * HEAD_DIM..j * N_EMBD + (h + 1) * HEAD_DIM];
-                            let mut s = 0f32;
-                            for d in 0..HEAD_DIM {
-                                s += qh[d] * kj[d];
-                            }
-                            *sc = s * 0.125;
-                        }
-                        let mx = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                        let mut sum = 0f32;
-                        for sc in scores.iter_mut() {
-                            *sc = (*sc - mx).exp();
-                            sum += *sc;
-                        }
+            let attend = |r: usize, out_row: &mut [f32]| {
+                let p = start_pos + r;
+                let keys = p + 1;
+                for h in 0..N_HEAD {
+                    let qh = &q[r * N_EMBD + h * HEAD_DIM..r * N_EMBD + (h + 1) * HEAD_DIM];
+                    let mut scores = vec![0f32; keys];
+                    for (j, sc) in scores.iter_mut().enumerate() {
+                        let kj = &kc[j * N_EMBD + h * HEAD_DIM..j * N_EMBD + (h + 1) * HEAD_DIM];
+                        let mut s = 0f32;
                         for d in 0..HEAD_DIM {
-                            let mut acc = 0f32;
-                            for (j, &sc) in scores.iter().enumerate() {
-                                acc += sc * vc[j * N_EMBD + h * HEAD_DIM + d];
-                            }
-                            out_row[h * HEAD_DIM + d] = acc / sum;
+                            s += qh[d] * kj[d];
                         }
+                        *sc = s * 0.125;
                     }
-                });
-            let proj = linear_batch(&self.layers[l].o, &[], &attn_out, rows);
+                    let mx = scores.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                    let mut sum = 0f32;
+                    for sc in scores.iter_mut() {
+                        *sc = (*sc - mx).exp();
+                        sum += *sc;
+                    }
+                    for d in 0..HEAD_DIM {
+                        let mut acc = 0f32;
+                        for (j, &sc) in scores.iter().enumerate() {
+                            acc += sc * vc[j * N_EMBD + h * HEAD_DIM + d];
+                        }
+                        out_row[h * HEAD_DIM + d] = acc / sum;
+                    }
+                }
+            };
+            if rows == 1 {
+                attend(0, &mut attn_out);
+            } else {
+                attn_out
+                    .par_chunks_mut(N_EMBD)
+                    .enumerate()
+                    .for_each(|(r, out_row)| attend(r, out_row));
+            }
+            let proj = self.layers[l].o.mul(&attn_out, rows);
             for i in 0..x.len() {
                 x[i] += proj[i];
             }
             let normed = rms_norm_rows(&x, rows, &self.layers[l].ffn_norm, RMS_EPS);
-            let mut gate = linear_batch(&self.layers[l].gate, &[], &normed, rows);
-            let up = linear_batch(&self.layers[l].up, &[], &normed, rows);
-            silu_mul_in_place(&mut gate, &up);
-            let down = linear_batch(&self.layers[l].down, &[], &gate, rows);
+            let gate_up = self.layers[l].gate_up.mul(&normed, rows);
+            let ffn = self.layers[l].down.cols;
+            let mut act = vec![0f32; rows * ffn];
+            for r in 0..rows {
+                let row = &gate_up[r * 2 * ffn..(r + 1) * 2 * ffn];
+                let dst = &mut act[r * ffn..(r + 1) * ffn];
+                for i in 0..ffn {
+                    let g = row[i];
+                    dst[i] = (g / (1.0 + (-g).exp())) * row[ffn + i];
+                }
+            }
+            let down = self.layers[l].down.mul(&act, rows);
             for i in 0..x.len() {
                 x[i] += down[i];
             }
         }
         let last = &x[(rows - 1) * N_EMBD..rows * N_EMBD];
         let hidden = rms_norm_rows(last, 1, &self.output_norm, RMS_EPS);
-        let mut logits = vec![0f32; VOCAB];
-        self.head_code.matvec(&hidden, &mut logits);
+        let logits = self.head_code.mul(&hidden, 1);
         (hidden, logits)
     }
 

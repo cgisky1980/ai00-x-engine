@@ -190,9 +190,8 @@ pub struct DuplexOmni {
     current_turn_ended: bool,
     turn_interrupted: bool,
     generate_count: usize,
-    /// Cumulative 16 kHz input audio for the offline streaming encoder.
-    pcm_so_far: Vec<f32>,
-    audio_tokens_so_far: usize,
+    /// Incremental 1 s chunk-causal Whisper encoder state across units.
+    audio_stream: Option<crate::omni::audio::WhisperEncoderStream>,
     /// Token2Wav streaming state across units of a turn.
     t2w_buffer: Vec<u16>,
     pending_first_flush: bool,
@@ -324,8 +323,7 @@ impl DuplexOmni {
             current_turn_ended: true,
             turn_interrupted: false,
             generate_count: 0,
-            pcm_so_far: Vec::new(),
-            audio_tokens_so_far: 0,
+            audio_stream: None,
             t2w_buffer: Vec::new(),
             pending_first_flush: false,
             turn_flushed: false,
@@ -343,6 +341,18 @@ impl DuplexOmni {
         &mut self.t2w
     }
 
+    /// Externally interrupt the current spoken turn at a unit boundary (barge-in): the client stopped
+    /// playing this turn's audio. Resets the talker/token2wav streaming state and marks the turn ended
+    /// and interrupted so the next unit's `<|listen|>` decision is honored instead of forcing speech.
+    pub fn break_turn(&mut self) -> Result<()> {
+        self.current_turn_ended = true;
+        self.turn_interrupted = true;
+        self.talker.stream_new_turn();
+        self.reset_t2w_turn()?;
+        self.pending_first_flush = false;
+        Ok(())
+    }
+
     /// Reset the session: prefill the system prompt and reset all streaming state.
     pub fn prepare(&mut self) -> Result<()> {
         self.omni.reset()?;
@@ -352,8 +362,11 @@ impl DuplexOmni {
         self.current_turn_ended = true;
         self.turn_interrupted = false;
         self.generate_count = 0;
-        self.pcm_so_far.clear();
-        self.audio_tokens_so_far = 0;
+        self.audio_stream = self
+            .omni
+            .audio_encoder
+            .as_ref()
+            .map(crate::omni::audio::WhisperEncoderStream::new);
         self.turn_count = 0;
         self.rng = SplitMix(self.cfg.seed.max(1));
         self.talker.stream_reset(self.cfg.seed);
@@ -545,27 +558,39 @@ impl DuplexOmni {
 
     /// Feed one 16 kHz audio unit (padded/truncated to `unit_samples`) and run one TDM step.
     pub fn process_unit(&mut self, pcm: &[f32]) -> Result<DuplexUnit> {
+        self.process_unit_with_lookahead(pcm, &[])
+    }
+
+    /// As [`process_unit`](Self::process_unit), with up to 200 samples of the next unit's audio for the
+    /// boundary mel frame of the incremental audio encoder.
+    pub fn process_unit_with_lookahead(
+        &mut self,
+        pcm: &[f32],
+        lookahead: &[f32],
+    ) -> Result<DuplexUnit> {
         let unit_len = self.cfg.unit_samples;
         let mut unit = vec![0f32; unit_len];
         let n = pcm.len().min(unit_len);
         unit[..n].copy_from_slice(&pcm[..n]);
-        self.pcm_so_far.extend_from_slice(&unit);
 
-        // Streaming audio encoder: encode the accumulated clip with 1 s chunk-causal attention and take
-        // this unit's new embeddings (10 tokens per second).
-        let encoder = self
-            .omni
-            .audio_encoder
-            .as_ref()
-            .context("duplex: audio encoder missing (pass --audio-mmproj)")?;
-        let all = encoder.encode_pcm(&self.pcm_so_far)?;
+        // Streaming audio encoder: encode this 1 s unit against the cached K/V of earlier units in the
+        // current ≤30 s window (10 new embeddings per unit).
+        let audio_embs = {
+            let encoder = self
+                .omni
+                .audio_encoder
+                .as_ref()
+                .context("duplex: audio encoder missing (pass --audio-mmproj)")?;
+            let stream = self
+                .audio_stream
+                .as_mut()
+                .context("duplex: audio stream not prepared (call prepare() first)")?;
+            stream.push_unit(encoder, &unit, lookahead)?
+        };
         ensure!(
-            all.len() > self.audio_tokens_so_far,
-            "duplex: audio encoder produced no new tokens for this unit (total {})",
-            all.len()
+            !audio_embs.is_empty(),
+            "duplex: audio encoder produced no tokens for this unit"
         );
-        let audio_embs = all[self.audio_tokens_so_far..].to_vec();
-        self.audio_tokens_so_far = all.len();
 
         // Unit prefill: <unit> <user_audio_slot> {audio embeds} </user_audio_slot> <ai_spoken_slot>
         let mut ids = vec![self.tokens.unit_start, self.tokens.user_audio_slot_start];
@@ -700,13 +725,15 @@ impl DuplexOmni {
         let mut offset = 0usize;
         while offset < pcm.len() {
             let end = (offset + unit_len).min(pcm.len());
-            let u = self.process_unit(&pcm[offset..end])?;
+            let la_end = (end + 200).min(pcm.len());
+            let lookahead = &pcm[end..la_end];
+            let u = self.process_unit_with_lookahead(&pcm[offset..end], lookahead)?;
             units.push(u);
             offset = end;
         }
         let zeros = vec![0f32; unit_len];
         for _ in 0..trailing_silence_units {
-            units.push(self.process_unit(&zeros)?);
+            units.push(self.process_unit_with_lookahead(&zeros, &zeros[..200])?);
         }
         Ok(units)
     }

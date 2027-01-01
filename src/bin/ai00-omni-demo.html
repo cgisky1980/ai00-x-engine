@@ -106,6 +106,8 @@
   .tag.speak { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .unit .txt { color: var(--text); }
   .unit .meta { color: var(--muted); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+  .meter { width: 180px; height: 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; }
+  .meter-fill { height: 100%; width: 0%; background: var(--accent); transition: width 60ms linear; }
   .hidden { display: none; }
   footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 28px; }
 </style>
@@ -123,7 +125,7 @@
 <main>
   <div class="tabs">
     <button class="tab active" data-tab="chat">多模态对话</button>
-    <button class="tab" data-tab="duplex">全双工 TDM</button>
+    <button class="tab" data-tab="duplex">实时全双工</button>
   </div>
 
   <!-- ===================== Chat ===================== -->
@@ -160,27 +162,36 @@
     </div>
   </section>
 
-  <!-- ===================== Duplex ===================== -->
+  <!-- ===================== Real-time Duplex ===================== -->
   <section id="tab-duplex" class="hidden">
     <div class="card">
-      <h2>全双工 TDM 会话</h2>
-      <p class="hint">录一段话（或上传 WAV）。引擎按 1 秒单元输入模型，每个单元做一次 listen / speak 决策并生成文本，Talker + Token2Wav 跨单元流式合成回复语音。因为含多次模型前向，整段处理可能需要 20–60 秒。</p>
+      <h2>实时全双工会话（TDM）</h2>
+      <p class="hint">
+        点击「开始实时对话」后浏览器持续采集麦克风（16 kHz 单声道，每 100 ms 发送一小段 PCM）；
+        引擎按 1 秒音频单元实时做 <b>listen / speak</b> 决策，流式返回文本与语音并立即播放。
+        你说话时 AI 同时在听——AI 说话期间可以直接开口打断（或点「打断 AI」）。
+        建议佩戴耳机：扬声器外放可能被麦克风拾入，造成回声或 AI 自问自答。
+      </p>
       <div class="row">
-        <button class="btn rec" id="d-rec-btn">● 录音</button>
-        <span class="file btn">🎵 上传音频<input type="file" id="d-aud-file" accept="audio/*"></span>
-        <span id="d-aud-pill" class="pill hidden"><audio id="d-aud-prev" controls></audio><button id="d-aud-clear" title="移除">✕</button></span>
-        <label class="label">尾部静音单元
-          <input type="number" id="d-trailing" value="2" min="0" max="8" style="width: 68px; padding: 6px 8px; margin-left: 6px;">
+        <button class="btn primary" id="rt-toggle">🎙 开始实时对话</button>
+        <button class="btn rec" id="rt-break" disabled>✋ 打断 AI</button>
+        <label class="label" title="AI 说话前先攒够这么多音频再开始播放，避免 CPU 合成略慢于实时造成句中停顿">
+          播放预缓冲
+          <input type="number" id="rt-cushion" value="2000" min="0" max="6000" step="100" style="width: 78px; padding: 6px 8px; margin-left: 6px;"> ms
         </label>
-        <button class="btn primary" id="d-start" style="margin-left: auto;">开始全双工</button>
+        <span class="badge" id="rt-state" style="margin-left: auto;">未开始</span>
       </div>
-      <div class="status" id="d-status"></div>
+      <div class="row" style="align-items: center; gap: 12px;">
+        <span class="label">麦克风</span>
+        <div class="meter"><div class="meter-fill" id="rt-meter"></div></div>
+        <span class="stats" id="rt-level">0.000</span>
+        <span class="stats" id="rt-stats" style="margin-left: auto;"></span>
+      </div>
+      <div class="status" id="d-status">点击「开始实时对话」授权麦克风（仅支持 localhost / https）。</div>
     </div>
-    <div class="card hidden" id="d-result">
-      <h2>回复</h2>
-      <div class="reply-text" id="d-text"></div>
-      <div class="stats" id="d-stats"></div>
-      <audio id="d-audio" controls></audio>
+    <div class="card">
+      <h2>实时对话</h2>
+      <div class="reply-text" id="d-text"><span class="stats">等待开始…</span></div>
       <div class="timeline" id="d-units"></div>
     </div>
   </section>
@@ -403,72 +414,359 @@
     }
   });
 
-  // ---------- duplex ----------
-  async function setDuplexAudio(blob) {
-    const { dataUrl, duration } = await blobTo16kWavDataURL(blob);
-    state.duplexAudio = dataUrl;
-    $('d-aud-prev').src = dataUrl;
-    $('d-aud-pill').classList.remove('hidden');
-    $('d-aud-pill').title = '时长 ' + duration.toFixed(2) + ' s';
-    setStatus($('d-status'), `音频已就绪：${duration.toFixed(2)} s（${Math.max(1, Math.ceil(duration))} 个单元）`);
+  // ---------- real-time full-duplex ----------
+  const rt = {
+    active: false, starting: false, ctx: null, stream: null, node: null, sink: null,
+    sendQueue: [], sending: false, epoch: 0, nextPlayAt: 0, sources: new Set(),
+    pendingAudio: [], pendingSecs: 0,
+    units: 0, text: '', speechHits: 0, lastBreakAt: 0,
+  };
+  const rtState = (t) => { $('rt-state').textContent = t; };
+  const rtStatus = (t, err = false) => setStatus($('d-status'), t, err);
+  const rtPlaying = () =>
+    rt.sources.size > 0 ||
+    rt.pendingAudio.length > 0 ||
+    (rt.ctx && rt.nextPlayAt > rt.ctx.currentTime + 0.03);
+
+  function rtStopPlayback() {
+    for (const s of rt.sources) { try { s.stop(); } catch (e) {} }
+    rt.sources.clear();
+    rt.pendingAudio = [];
+    rt.pendingSecs = 0;
+    rt.nextPlayAt = 0;
   }
-  $('d-aud-file').addEventListener('change', async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    setStatus($('d-status'), '正在解码音频…');
-    try { await setDuplexAudio(f); } catch (err) { setStatus($('d-status'), err.message, true); }
-    e.target.value = '';
-  });
-  $('d-aud-clear').addEventListener('click', () => {
-    state.duplexAudio = null; $('d-aud-pill').classList.add('hidden'); $('d-aud-prev').removeAttribute('src');
-  });
-  makeRecorder($('d-rec-btn'), async (blob) => {
-    setStatus($('d-status'), '正在处理录音…');
-    try { await setDuplexAudio(blob); } catch (err) { setStatus($('d-status'), err.message, true); }
-  });
-  $('d-start').addEventListener('click', async () => {
-    if (!state.duplexAudio) { setStatus($('d-status'), '请先录音或上传音频', true); return; }
-    const btn = $('d-start');
-    btn.disabled = true;
-    busy($('d-status'), '全双工逐单元推理中（1 s 单元 + TTS，可能 20–60 秒）…');
+
+  const micWorkletCode = `
+class MicCapture extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ratio = sampleRate / 16000;
+    this.inBase = 0;
+    this.nextPos = 0;
+    this.last = 0;
+    this.out = new Int16Array(1600);
+    this.fill = 0;
+  }
+  pushSample(v) {
+    const s = Math.max(-1, Math.min(1, v));
+    this.out[this.fill++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    if (this.fill === this.out.length) {
+      const pkt = this.out;
+      this.port.postMessage(pkt.buffer, [pkt.buffer]);
+      this.out = new Int16Array(1600);
+      this.fill = 0;
+    }
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    const base = this.inBase;
+    const end = base + ch.length;
+    if (this.ratio === 1) {
+      for (let i = 0; i < ch.length; i++) this.pushSample(ch[i]);
+    } else {
+      let pos = this.nextPos;
+      while (true) {
+        const i = Math.floor(pos);
+        if (i + 1 > end - 1) break;
+        const s0 = i >= base ? ch[i - base] : this.last;
+        const s1 = ch[i + 1 - base];
+        this.pushSample(s0 + (s1 - s0) * (pos - i));
+        pos += this.ratio;
+      }
+      this.nextPos = pos;
+    }
+    this.last = ch[ch.length - 1];
+    this.inBase = end;
+    return true;
+  }
+}
+registerProcessor('mic-capture', MicCapture);
+`;
+
+  function rtDecodePcm16(b64) {
+    const raw = atob(b64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const n = bytes.length >> 1;
+    const view = new DataView(bytes.buffer);
+    const f32 = new Float32Array(n);
+    for (let i = 0; i < n; i++) f32[i] = view.getInt16(i * 2, true) / 32768;
+    return f32;
+  }
+
+  function rtScheduleAudio(b64) {
+    if (!rt.ctx) return;
+    const samples = rtDecodePcm16(b64);
+    if (!samples.length) return;
+    rt.pendingAudio.push(samples);
+    rt.pendingSecs += samples.length / 24000;
+    rtPumpAudio(false);
+  }
+
+  // Schedule queued PCM chunks gaplessly. When nothing is scheduled yet, wait until the prebuffer
+  // target is reached (or `force`, e.g. at turn end) so CPU-side speech synthesis that runs a bit
+  // slower than realtime does not insert gaps mid-sentence.
+  function rtPumpAudio(force) {
+    if (!rt.ctx || !rt.pendingAudio.length) return;
+    const now = rt.ctx.currentTime;
+    const target = Math.max(0, parseFloat($('rt-cushion').value) || 0) / 1000;
+    const idle = rt.nextPlayAt < now + 0.02;
+    if (idle) {
+      if (!force && rt.pendingSecs < target) return;
+      rt.nextPlayAt = now + 0.08;
+    }
+    while (rt.pendingAudio.length) {
+      const samples = rt.pendingAudio.shift();
+      rt.pendingSecs = Math.max(0, rt.pendingSecs - samples.length / 24000);
+      const ab = rt.ctx.createBuffer(1, samples.length, 24000);
+      ab.copyToChannel(samples, 0);
+      const src = rt.ctx.createBufferSource();
+      src.buffer = ab;
+      src.connect(rt.ctx.destination);
+      const when = Math.max(rt.nextPlayAt, now + 0.02);
+      rt.nextPlayAt = when + ab.duration;
+      rt.sources.add(src);
+      src.onended = () => {
+        rt.sources.delete(src);
+        if (rt.active && rt.sources.size === 0 && rt.nextPlayAt <= rt.ctx.currentTime + 0.05) rtState('监听中');
+      };
+      src.start(when);
+    }
+  }
+
+  function rtAppendText(text, endOfTurn) {
+    if (!text) return;
+    rt.text += text;
+    $('d-text').textContent = rt.text;
+    if (endOfTurn) rt.text += '\n';
+  }
+
+  function rtAddTimeline(u, live) {
+    const tl = $('d-units');
+    const div = document.createElement('div');
+    div.className = 'unit';
+    const idx = document.createElement('span'); idx.className = 'idx';
+    idx.textContent = 'unit ' + String(u.index).padStart(2, '0');
+    const tag = document.createElement('span');
+    tag.className = 'tag ' + (u.is_listen ? 'listen' : 'speak');
+    tag.textContent = u.is_listen ? 'listen' : (live ? 'speak' : '已打断');
+    const txt = document.createElement('span'); txt.className = 'txt';
+    txt.textContent = u.is_listen ? '（倾听）' : (u.text || (u.end_of_turn ? '（回合结束）' : '…'));
+    const meta = document.createElement('span'); meta.className = 'meta';
+    meta.textContent = u.is_listen
+      ? `${u.secs.toFixed(2)}s`
+      : `tts ${u.tts_tokens} · ${u.audio_secs.toFixed(2)}s音频 · ${u.secs.toFixed(2)}s`;
+    div.append(idx, tag, txt, meta);
+    tl.append(div);
+  }
+
+  function rtHandleUnits(units, epoch) {
+    for (const u of units) {
+      rt.units++;
+      const live = epoch === rt.epoch;
+      if (live) {
+        if (!u.is_listen) {
+          rtAppendText(u.text || '', !!u.end_of_turn);
+          if (u.audio_pcm_b64) rtScheduleAudio(u.audio_pcm_b64);
+          if (u.end_of_turn) rtPumpAudio(true);
+          rtState(rtPlaying() ? '说话中' : '监听中');
+        } else if (!rtPlaying()) {
+          rtState('监听中');
+        }
+        rtAddTimeline(u, true);
+      } else {
+        const stale = Object.assign({}, u);
+        if (!u.is_listen) stale.text = ((u.text || '') + '（已打断）').trim();
+        rtAddTimeline(stale, false);
+      }
+      $('rt-stats').textContent =
+        `已处理 ${rt.units} 个单元（最近 ${u.secs.toFixed(2)}s / 音频 ${u.audio_secs.toFixed(2)}s）`;
+    }
+  }
+
+  function rtMakeBatch() {
+    let total = 0;
+    for (const p of rt.sendQueue) total += p.length;
+    const out = new Int16Array(total);
+    let off = 0;
+    for (const p of rt.sendQueue) { out.set(p, off); off += p.length; }
+    return out;
+  }
+
+  async function rtSendLoop() {
+    if (rt.sending) return;
+    rt.sending = true;
     try {
-      const resp = await fetch('/api/duplex', {
+      while (rt.active) {
+        if (rt.sendQueue.length === 0) {
+          await new Promise((r) => setTimeout(r, 15));
+          continue;
+        }
+        const batch = rtMakeBatch();
+        rt.sendQueue.length = 0;
+        const epoch = rt.epoch;
+        const resp = await fetch('/api/realtime/audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: batch,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+        rtHandleUnits(data.units || [], epoch);
+      }
+    } catch (err) {
+      if (rt.active) rtStatus('实时链路错误：' + err.message, true);
+    } finally {
+      rt.sending = false;
+    }
+  }
+
+  function rtOnPacket(pcm) {
+    if (!rt.active) return;
+    let sum = 0;
+    for (let i = 0; i < pcm.length; i++) {
+      const v = pcm[i] / 32768;
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / pcm.length);
+    $('rt-level').textContent = rms.toFixed(3);
+    $('rt-meter').style.width = Math.min(100, rms * 600) + '%';
+    // Energy barge-in while AI audio is actually scheduled (not merely prebuffering).
+    if (rt.sources.size > 0 && rms > 0.045 && performance.now() - rt.lastBreakAt > 900) {
+      rt.speechHits++;
+      if (rt.speechHits >= 2) {
+        rt.speechHits = 0;
+        rt.lastBreakAt = performance.now();
+        rtBreak('检测到你说话，已打断 AI');
+      }
+    } else if (rms < 0.02) {
+      rt.speechHits = 0;
+    }
+    rt.sendQueue.push(pcm);
+    if (rt.sendQueue.length > 40) rt.sendQueue.splice(0, rt.sendQueue.length - 40); // keep at most 4 s queued
+  }
+
+  async function rtBreak(reason) {
+    if (!rt.active) return;
+    rt.epoch++;
+    rtStopPlayback();
+    rtState('已打断 · 继续监听');
+    rtStatus(reason || '已打断 AI，请继续说话');
+    try {
+      await fetch('/api/realtime/break', { method: 'POST' });
+    } catch (e) {}
+  }
+
+  async function rtStart() {
+    if (rt.active || rt.starting) return;
+    rt.starting = true;
+    $('rt-toggle').disabled = true;
+    rtStatus('正在请求麦克风并初始化会话…');
+    try {
+      if (rt.ctx) { try { rt.ctx.close(); } catch (e) {} rt.ctx = null; }
+      rtStopPlayback();
+      const AC = window.AudioContext || window.webkitAudioContext;
+      rt.ctx = new AC();
+      await rt.ctx.resume();
+      const moduleUrl = URL.createObjectURL(new Blob([micWorkletCode], { type: 'application/javascript' }));
+      await rt.ctx.audioWorklet.addModule(moduleUrl);
+      rt.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      const resp = await fetch('/api/realtime/start', { method: 'POST' });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+      const source = rt.ctx.createMediaStreamSource(rt.stream);
+      rt.node = new AudioWorkletNode(rt.ctx, 'mic-capture');
+      rt.node.port.onmessage = (ev) => rtOnPacket(new Int16Array(ev.data));
+      rt.sink = rt.ctx.createGain();
+      rt.sink.gain.value = 0;
+      source.connect(rt.node);
+      rt.node.connect(rt.sink);
+      rt.sink.connect(rt.ctx.destination);
+
+      rt.active = true;
+      rt.epoch++;
+      rt.sendQueue.length = 0;
+      rtStopPlayback();
+      rt.units = 0;
+      rt.text = '';
+      rt.speechHits = 0;
+      rt.lastBreakAt = 0;
+      $('d-units').innerHTML = '';
+      $('d-text').innerHTML = '<span class="stats">（请直接说话）</span>';
+      $('rt-stats').textContent = '';
+      $('rt-break').disabled = false;
+      $('rt-toggle').textContent = '■ 结束对话';
+      rtState('监听中');
+      rtStatus('实时会话已开始：请说话；AI 说话时可直接打断。');
+      rtSendLoop();
+    } catch (err) {
+      rtStatus('无法开始实时对话：' + err.message + '（需要 localhost 且允许麦克风）', true);
+      rtState('未开始');
+      if (rt.stream) rt.stream.getTracks().forEach((t) => t.stop());
+      rt.stream = null; rt.node = null; rt.sink = null;
+      if (rt.ctx) { try { rt.ctx.close(); } catch (e) {} rt.ctx = null; }
+    } finally {
+      rt.starting = false;
+      $('rt-toggle').disabled = false;
+    }
+  }
+
+  async function rtStop() {
+    if (!rt.active) return;
+    rt.active = false;
+    $('rt-toggle').disabled = true;
+    rtState('正在收尾…');
+    const epoch = rt.epoch;
+    try {
+      if (rt.node) rt.node.port.onmessage = null;
+      if (rt.stream) rt.stream.getTracks().forEach((t) => t.stop());
+      if (rt.node) rt.node.disconnect();
+      if (rt.sink) rt.sink.disconnect();
+      if (rt.sendQueue.length) {
+        const batch = rtMakeBatch();
+        rt.sendQueue.length = 0;
+        const r = await fetch('/api/realtime/audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: batch,
+        });
+        const d = await r.json();
+        if (r.ok) rtHandleUnits(d.units || [], epoch);
+      }
+      const resp = await fetch('/api/realtime/flush', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          audio: state.duplexAudio,
-          trailing_silence: parseInt($('d-trailing').value) || 0,
-        }),
+        body: JSON.stringify({ trailing_silence: 2 }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
-      $('d-result').classList.remove('hidden');
-      $('d-text').textContent = data.text || '（本轮未说话）';
-      $('d-stats').textContent = `${data.units.length} 个单元 · 输出 ${data.audio_secs.toFixed(2)}s 语音 · 总耗时 ${data.total_secs.toFixed(1)}s`;
-      const au = $('d-audio');
-      au.src = 'data:audio/wav;base64,' + data.audio_wav_b64;
-      au.play().catch(() => {});
-      const tl = $('d-units');
-      tl.innerHTML = '';
-      for (const u of data.units) {
-        const div = document.createElement('div');
-        div.className = 'unit';
-        const idx = document.createElement('span'); idx.className = 'idx'; idx.textContent = 'unit ' + String(u.index).padStart(2, '0');
-        const tag = document.createElement('span'); tag.className = 'tag ' + (u.is_listen ? 'listen' : 'speak'); tag.textContent = u.is_listen ? 'listen' : 'speak';
-        const txt = document.createElement('span'); txt.className = 'txt';
-        txt.textContent = u.is_listen ? '（倾听）' : (u.text || (u.end_of_turn ? '（回合结束）' : '…'));
-        const meta = document.createElement('span'); meta.className = 'meta';
-        meta.textContent = u.is_listen ? `${u.secs.toFixed(1)}s` : `tts ${u.tts_tokens} · ${u.audio_secs.toFixed(2)}s · ${u.secs.toFixed(1)}s`;
-        div.append(idx, tag, txt, meta);
-        tl.append(div);
-      }
-      setStatus($('d-status'), '完成');
+      rtHandleUnits(data.units || [], epoch);
+      rtPumpAudio(true);
+      rtStatus(`对话已结束：共处理 ${rt.units} 个 1 秒单元`);
+      rtState(rtPlaying() ? '播放剩余语音…' : '已结束');
     } catch (err) {
-      setStatus($('d-status'), '出错：' + err.message, true);
+      rtStatus('收尾出错：' + err.message, true);
     } finally {
-      btn.disabled = false;
+      $('rt-toggle').disabled = false;
+      $('rt-toggle').textContent = '🎙 开始实时对话';
+      $('rt-break').disabled = true;
+      const ctx = rt.ctx;
+      const waitMs = ctx ? Math.max(0, (rt.nextPlayAt - ctx.currentTime) * 1000) + 500 : 0;
+      rt.sendQueue.length = 0;
+      rt.stream = null; rt.node = null; rt.sink = null;
+      if (ctx) {
+        setTimeout(() => {
+          if (rt.ctx === ctx && !rt.active) { rt.ctx = null; ctx.close().catch(() => {}); }
+        }, waitMs);
+      }
     }
-  });
+  }
+
+  $('rt-toggle').addEventListener('click', () => { if (rt.active) rtStop(); else rtStart(); });
+  $('rt-break').addEventListener('click', () => rtBreak('手动打断 AI'));
 })();
 </script>
 </body>

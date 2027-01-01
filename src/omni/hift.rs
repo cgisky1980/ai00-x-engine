@@ -774,13 +774,10 @@ impl HiFT {
             return Vec::new();
         }
         let mut out = Vec::new();
-        let mut pos = 0usize;
-        while pos < frames {
-            let n = (frames - pos).min(BLOCK_FRAMES);
-            st.mel.extend_from_slice(&mel[pos * 80..(pos + n) * 80]);
+        if frames > 0 {
+            st.mel.extend_from_slice(&mel[..frames * 80]);
             let sp = self.process(st, false, sine);
             out.extend_from_slice(&sp);
-            pos += n;
         }
         if finalize {
             let sp = self.process(st, true, sine);

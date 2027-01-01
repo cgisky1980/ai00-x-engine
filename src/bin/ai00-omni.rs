@@ -207,8 +207,9 @@ fn duplex(a: DuplexArgs) -> anyhow::Result<()> {
     let mut offset = 0usize;
     while offset < pcm.len() {
         let end = (offset + unit_samples).min(pcm.len());
+        let la_end = (end + 200).min(pcm.len());
         let t = Instant::now();
-        let u = d.process_unit(&pcm[offset..end])?;
+        let u = d.process_unit_with_lookahead(&pcm[offset..end], &pcm[end..la_end])?;
         if a.verbose {
             eprintln!(
                 "duplex: unit processed in {:.2} s",
@@ -221,7 +222,7 @@ fn duplex(a: DuplexArgs) -> anyhow::Result<()> {
     let zeros = vec![0f32; unit_samples];
     let mut extra = 0usize;
     while extra < a.trailing_silence || (d.is_turn_open() && extra < 16) {
-        units.push(d.process_unit(&zeros)?);
+        units.push(d.process_unit_with_lookahead(&zeros, &zeros[..200])?);
         extra += 1;
     }
     let mut wav: Vec<f32> = Vec::new();

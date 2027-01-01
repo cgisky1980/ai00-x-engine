@@ -8,6 +8,7 @@
 //! back to prompt + 100 frames the same way the reference session does.
 
 use crate::gguf::Gguf;
+use crate::omni::dense::linear_f32;
 use crate::weights::sgemm_nt;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
@@ -88,57 +89,13 @@ impl Mat {
 
     fn fwd(&self, x: &[f32]) -> Vec<f32> {
         let nt = x.len() / self.cols;
-        let mut y = vec![0f32; nt * self.rows];
-        let threads = rayon::current_num_threads().max(1);
-        let chunk = nt.div_ceil(threads * 2).max(1);
-        y.par_chunks_mut(chunk * self.rows)
-            .enumerate()
-            .for_each(|(bi, ob)| {
-                let t0 = bi * chunk;
-                let m = ob.len() / self.rows;
-                sgemm_nt(
-                    &x[t0 * self.cols..],
-                    self.w,
-                    ob,
-                    m,
-                    self.rows,
-                    self.cols,
-                    self.rows,
-                    1.0,
-                );
-                if !self.b.is_empty() {
-                    for row in ob.chunks_exact_mut(self.rows) {
-                        for (v, &b) in row.iter_mut().zip(&self.b) {
-                            *v += b;
-                        }
-                    }
-                }
-            });
-        y
+        linear_f32(self.w, self.rows, self.cols, x, nt, &self.b)
     }
 }
 
 /// `y[t] = row_t dot x` for one vector (fast path for single-token decode).
 fn matvec(w: &[f32], rows: usize, cols: usize, x: &[f32], bias: &[f32]) -> Vec<f32> {
-    let mut y = vec![0f32; rows];
-    y.par_chunks_mut(32).enumerate().for_each(|(bi, chunk)| {
-        for (j, out) in chunk.iter_mut().enumerate() {
-            let r = bi * 32 + j;
-            let mut s = if bias.is_empty() { 0.0 } else { bias[r] };
-            let row = &w[r * cols..(r + 1) * cols];
-            let mut acc = [0f32; 16];
-            for (a, b) in row.chunks_exact(16).zip(x.chunks_exact(16)) {
-                for i in 0..16 {
-                    acc[i] += a[i] * b[i];
-                }
-            }
-            s += acc.iter().sum::<f32>();
-            let tail = (cols & !15)..cols;
-            s += tail.map(|i| row[i] * x[i]).sum::<f32>();
-            *out = s;
-        }
-    });
-    y
+    linear_f32(w, rows, cols, x, 1, bias)
 }
 
 /// 1-D convolution over time-major activations `[t][cin]`. Weights are transposed to `[k][cout][cin]`
@@ -182,7 +139,7 @@ impl Conv {
         for o in 0..cout {
             for i in 0..cin {
                 for kk in 0..k {
-                    w[(kk * cout + o) * cin + i] = src[(o * cin + i) * k + kk];
+                    w[(o * k + kk) * cin + i] = src[(o * cin + i) * k + kk];
                 }
             }
         }
@@ -211,54 +168,61 @@ impl Conv {
 
     pub(crate) fn forward(&self, x: &[f32], t_in: usize) -> Vec<f32> {
         let t_out = self.out_len(t_in);
-        let mut out = vec![0f32; t_out * self.cout];
         if t_out == 0 {
-            return out;
+            return Vec::new();
         }
-        if !self.b.is_empty() {
-            for r in out.chunks_exact_mut(self.cout) {
-                r.copy_from_slice(&self.b);
+        let kdim = self.k * self.cin;
+        let fill_row = |t: usize, row: &mut [f32]| {
+            for kk in 0..self.k {
+                let pos = (t * self.stride + kk * self.dilation) as isize - self.pad_left as isize;
+                if pos >= 0 && (pos as usize) < t_in {
+                    let p = pos as usize;
+                    row[kk * self.cin..(kk + 1) * self.cin]
+                        .copy_from_slice(&x[p * self.cin..(p + 1) * self.cin]);
+                }
             }
-        }
+        };
         let threads = rayon::current_num_threads().max(1);
-        let block = t_out.div_ceil(threads * 2).clamp(1, 128);
-        out.par_chunks_mut(block * self.cout)
-            .enumerate()
-            .for_each(|(bi, ob)| {
-                let t0 = bi * block;
-                let m = ob.len() / self.cout;
-                let mut xbuf = vec![0f32; m * self.cin];
-                let mut tmp = vec![0f32; m * self.cout];
-                for kk in 0..self.k {
-                    for a in 0..m {
-                        let t = t0 + a;
-                        let pos = (t * self.stride + kk * self.dilation) as isize
-                            - self.pad_left as isize;
-                        let dst = &mut xbuf[a * self.cin..(a + 1) * self.cin];
-                        if pos >= 0 && (pos as usize) < t_in {
-                            let p = pos as usize;
-                            dst.copy_from_slice(&x[p * self.cin..(p + 1) * self.cin]);
-                        } else {
-                            dst.fill(0.0);
+        if t_out >= threads * 4 {
+            // Long time axis (vocoder resblocks): split time across workers, each runs one sgemm.
+            let chunk = t_out.div_ceil(threads);
+            let mut out = vec![0f32; t_out * self.cout];
+            out.par_chunks_mut(chunk * self.cout)
+                .enumerate()
+                .for_each(|(ci, ob)| {
+                    let t0 = ci * chunk;
+                    let m = ob.len() / self.cout;
+                    let mut col = vec![0f32; m * kdim];
+                    for (r, row) in col.chunks_exact_mut(kdim).enumerate() {
+                        fill_row(t0 + r, row);
+                    }
+                    sgemm_nt(&col, &self.w, ob, m, self.cout, kdim, self.cout, 1.0);
+                    if !self.b.is_empty() {
+                        for row in ob.chunks_exact_mut(self.cout) {
+                            for (v, &b) in row.iter_mut().zip(&self.b) {
+                                *v += b;
+                            }
                         }
                     }
-                    let wtap = &self.w[kk * self.cout * self.cin..(kk + 1) * self.cout * self.cin];
-                    sgemm_nt(
-                        &xbuf, wtap, &mut tmp, m, self.cout, self.cin, self.cout, 1.0,
-                    );
-                    for i in 0..ob.len() {
-                        ob[i] += tmp[i];
-                    }
-                }
-            });
-        out
+                });
+            out
+        } else {
+            // Short time axis (estimator convs, conv_pre): split output channels across workers.
+            let mut col = vec![0f32; t_out * kdim];
+            for (t, row) in col.chunks_exact_mut(kdim).enumerate() {
+                fill_row(t, row);
+            }
+            linear_f32(&self.w, self.cout, kdim, &col, t_out, &self.b)
+        }
     }
 }
 
 fn silu_in_place(x: &mut [f32]) {
-    for v in x.iter_mut() {
-        *v = *v / (1.0 + (-*v).exp());
-    }
+    x.par_chunks_mut(4096).for_each(|c| {
+        for v in c.iter_mut() {
+            *v = *v / (1.0 + (-*v).exp());
+        }
+    });
 }
 
 fn silu(x: &[f32]) -> Vec<f32> {
@@ -274,18 +238,39 @@ pub(crate) fn leaky_relu_in_place(x: &mut [f32], slope: f32) {
 }
 
 fn gelu_tanh_in_place(x: &mut [f32]) {
-    for v in x.iter_mut() {
-        let t = *v;
-        *v = 0.5 * t * (1.0 + (0.797_884_6 * (t + 0.044_715 * t * t * t)).tanh());
-    }
+    x.par_chunks_mut(4096).for_each(|c| {
+        for v in c.iter_mut() {
+            let t = *v;
+            *v = 0.5 * t * (1.0 + (0.797_884_6 * (t + 0.044_715 * t * t * t)).tanh());
+        }
+    });
 }
 
 fn mish_in_place(x: &mut [f32]) {
-    for v in x.iter_mut() {
-        let t = *v;
-        let sp = if t > 20.0 { t } else { (1.0 + t.exp()).ln() };
-        *v = t * sp.tanh();
-    }
+    x.par_chunks_mut(4096).for_each(|c| {
+        for v in c.iter_mut() {
+            let t = *v;
+            let sp = if t > 20.0 { t } else { (1.0 + t.exp()).ln() };
+            *v = t * sp.tanh();
+        }
+    });
+}
+
+/// LayerNorm over rows of `n` fused with the DiT adaLN modulation `(1 + scale) * norm + shift`.
+fn ln_modulated(h: &[f32], scale: &[f32], shift: &[f32], eps: f32) -> Vec<f32> {
+    let n = scale.len();
+    let mut out = vec![0f32; h.len()];
+    out.par_chunks_mut(n)
+        .zip(h.par_chunks(n))
+        .for_each(|(dst, src)| {
+            let mean = src.iter().sum::<f32>() / n as f32;
+            let var = src.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n as f32;
+            let inv = 1.0 / (var + eps).sqrt();
+            for j in 0..n {
+                dst[j] = (src[j] - mean) * inv * (1.0 + scale[j]) + shift[j];
+            }
+        });
+    out
 }
 
 /// LayerNorm over rows of `n` elements, in place, with optional affine weight/bias slices.
@@ -768,6 +753,7 @@ impl FlowEncoder {
     }
 }
 
+#[derive(Clone)]
 struct EstBlockCache {
     /// `[batch=2][head=8][EST_CAP][64]`
     k: Vec<f32>,
@@ -778,6 +764,7 @@ struct EstBlockCache {
     cnn2: Vec<f32>,
 }
 
+#[derive(Clone)]
 struct EstStep {
     blocks: Vec<EstBlockCache>,
 }
@@ -984,14 +971,7 @@ impl DiT {
             let gate_conv = &adaln[4096..4608];
 
             // --- attention ---
-            let mut xn = h.clone();
-            ln_rows(&mut xn, 512, &[], &[], 1e-6);
-            for i in 0..t {
-                for j in 0..512 {
-                    let v = xn[i * 512 + j];
-                    xn[i * 512 + j] = v * (1.0 + scale_msa[j]) + shift_msa[j];
-                }
-            }
+            let xn = ln_modulated(&h, scale_msa, shift_msa, 1e-6);
             let mut q = block.attn.q.fwd(&xn);
             let mut k_new = block.attn.k.fwd(&xn);
             let v_new = block.attn.v.fwd(&xn);
@@ -1031,39 +1011,47 @@ impl DiT {
                 }
             }
             let mut attn_out = vec![0f32; t * 512];
-            for head in 0..N_HEAD {
-                let base = ((batch * N_HEAD + head) * EST_CAP) * HEAD_DIM;
-                let k_head = &cache.k[base..base + total * HEAD_DIM];
-                let v_head = &cache.v[base..base + total * HEAD_DIM];
-                let mut qh = vec![0f32; t * HEAD_DIM];
-                for ti in 0..t {
-                    qh[ti * HEAD_DIM..(ti + 1) * HEAD_DIM].copy_from_slice(
-                        &q[ti * 512 + head * HEAD_DIM..ti * 512 + (head + 1) * HEAD_DIM],
-                    );
-                }
-                let mut scores = vec![0f32; t * total];
-                sgemm_nt(&qh, k_head, &mut scores, t, total, HEAD_DIM, total, 0.125);
-                for ti in 0..t {
-                    let row = &mut scores[ti * total..(ti + 1) * total];
-                    let mx = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                    let mut sum = 0f32;
-                    for v in row.iter_mut() {
-                        *v = (*v - mx).exp();
-                        sum += *v;
+            let k_cache = &cache.k;
+            let v_cache = &cache.v;
+            let heads: Vec<(usize, Vec<f32>)> = (0..N_HEAD)
+                .into_par_iter()
+                .map(|head| {
+                    let base = ((batch * N_HEAD + head) * EST_CAP) * HEAD_DIM;
+                    let k_head = &k_cache[base..base + total * HEAD_DIM];
+                    let v_head = &v_cache[base..base + total * HEAD_DIM];
+                    let mut qh = vec![0f32; t * HEAD_DIM];
+                    for ti in 0..t {
+                        qh[ti * HEAD_DIM..(ti + 1) * HEAD_DIM].copy_from_slice(
+                            &q[ti * 512 + head * HEAD_DIM..ti * 512 + (head + 1) * HEAD_DIM],
+                        );
                     }
-                    for v in row.iter_mut() {
-                        *v /= sum;
+                    let mut scores = vec![0f32; t * total];
+                    sgemm_nt(&qh, k_head, &mut scores, t, total, HEAD_DIM, total, 0.125);
+                    for ti in 0..t {
+                        let row = &mut scores[ti * total..(ti + 1) * total];
+                        let mx = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                        let mut sum = 0f32;
+                        for v in row.iter_mut() {
+                            *v = (*v - mx).exp();
+                            sum += *v;
+                        }
+                        for v in row.iter_mut() {
+                            *v /= sum;
+                        }
                     }
-                }
-                // out[ti][d] = sum_j scores[ti][j] * v_head[j][d].
-                let mut vt = vec![0f32; HEAD_DIM * total];
-                for j in 0..total {
-                    for d in 0..HEAD_DIM {
-                        vt[d * total + j] = v_head[j * HEAD_DIM + d];
+                    // out[ti][d] = sum_j scores[ti][j] * v_head[j][d].
+                    let mut vt = vec![0f32; HEAD_DIM * total];
+                    for j in 0..total {
+                        for d in 0..HEAD_DIM {
+                            vt[d * total + j] = v_head[j * HEAD_DIM + d];
+                        }
                     }
-                }
-                let mut oh = vec![0f32; t * HEAD_DIM];
-                sgemm_nt(&scores, &vt, &mut oh, t, HEAD_DIM, total, HEAD_DIM, 1.0);
+                    let mut oh = vec![0f32; t * HEAD_DIM];
+                    sgemm_nt(&scores, &vt, &mut oh, t, HEAD_DIM, total, HEAD_DIM, 1.0);
+                    (head, oh)
+                })
+                .collect();
+            for (head, oh) in heads {
                 for ti in 0..t {
                     attn_out[ti * 512 + head * HEAD_DIM..ti * 512 + (head + 1) * HEAD_DIM]
                         .copy_from_slice(&oh[ti * HEAD_DIM..(ti + 1) * HEAD_DIM]);
@@ -1079,14 +1067,7 @@ impl DiT {
             }
 
             // --- causal conv block ---
-            let mut cn = h.clone();
-            ln_rows(&mut cn, 512, &[], &[], 1e-6);
-            for i in 0..t {
-                for j in 0..512 {
-                    let v = cn[i * 512 + j];
-                    cn[i * 512 + j] = v * (1.0 + scale_conv[j]) + shift_conv[j];
-                }
-            }
+            let cn = ln_modulated(&h, scale_conv, shift_conv, 1e-6);
             let cnn1_off = (batch * 2) * 512;
             let mut seq1 = Vec::with_capacity((2 + t) * 512);
             seq1.extend_from_slice(&cache.cnn1[cnn1_off..cnn1_off + 2 * 512]);
@@ -1109,14 +1090,7 @@ impl DiT {
             }
 
             // --- MLP ---
-            let mut mn = h.clone();
-            ln_rows(&mut mn, 512, &[], &[], 1e-6);
-            for i in 0..t {
-                for j in 0..512 {
-                    let v = mn[i * 512 + j];
-                    mn[i * 512 + j] = v * (1.0 + scale_mlp[j]) + shift_mlp[j];
-                }
-            }
+            let mn = ln_modulated(&h, scale_mlp, shift_mlp, 1e-6);
             let mut m1 = block.fc1.fwd(&mn);
             gelu_tanh_in_place(&mut m1);
             let m2 = block.fc2.fwd(&m1);
@@ -1129,13 +1103,7 @@ impl DiT {
         let adaln = self.final_adaln.fwd(&c_silu);
         let shift = &adaln[0..512];
         let scale = &adaln[512..1024];
-        ln_rows(&mut h, 512, &[], &[], 1e-6);
-        for i in 0..t {
-            for j in 0..512 {
-                let v = h[i * 512 + j];
-                h[i * 512 + j] = v * (1.0 + scale[j]) + shift[j];
-            }
-        }
+        let h = ln_modulated(&h, scale, shift, 1e-6);
         self.final_lin.fwd(&h)
     }
 }
@@ -1195,6 +1163,13 @@ struct Flow {
     caches: Vec<EstStep>,
     steps: usize,
     prompt_frames: usize,
+    /// Pristine prompt caches captured at open, restored at each turn boundary instead of reopening
+    /// the GGUFs from disk.
+    init_caches: Vec<EstStep>,
+    init_pre_cache: Vec<f32>,
+    init_up_cache: Vec<f32>,
+    init_token_caches: Vec<(Vec<f32>, Vec<f32>, usize)>,
+    init_up_caches: Vec<(Vec<f32>, Vec<f32>, usize)>,
 }
 
 impl Flow {
@@ -1343,6 +1318,17 @@ impl Flow {
             emb_t.cols
         );
         let input_embedding = dense_f32(g_extra, "input_embedding.weight")?;
+        let init_pre_cache = encoder.pre_cache.clone();
+        let init_up_cache = encoder.up_cache.clone();
+        let cache_snapshot = |layers: &[ConformerLayer]| -> Vec<(Vec<f32>, Vec<f32>, usize)> {
+            layers
+                .iter()
+                .map(|l| (l.k_cache.clone(), l.v_cache.clone(), l.t_cache))
+                .collect()
+        };
+        let init_token_caches = cache_snapshot(&encoder.token_layers);
+        let init_up_caches = cache_snapshot(&encoder.up_layers);
+        let init_caches = caches.clone();
 
         Ok(Flow {
             encoder,
@@ -1354,7 +1340,34 @@ impl Flow {
             caches,
             steps,
             prompt_frames: t_packed,
+            init_caches,
+            init_pre_cache,
+            init_up_cache,
+            init_token_caches,
+            init_up_caches,
         })
+    }
+
+    /// Restore the prompt caches to their state right after open (new turn / new synthesis).
+    fn reset_caches(&mut self) {
+        self.caches = self.init_caches.clone();
+        self.encoder.pre_cache = self.init_pre_cache.clone();
+        self.encoder.up_cache = self.init_up_cache.clone();
+        for (layer, (k, v, t)) in self
+            .encoder
+            .token_layers
+            .iter_mut()
+            .zip(&self.init_token_caches)
+        {
+            layer.k_cache = k.clone();
+            layer.v_cache = v.clone();
+            layer.t_cache = *t;
+        }
+        for (layer, (k, v, t)) in self.encoder.up_layers.iter_mut().zip(&self.init_up_caches) {
+            layer.k_cache = k.clone();
+            layer.v_cache = v.clone();
+            layer.t_cache = *t;
+        }
     }
 
     /// Speaker embedding after `normalize` + `spk_embed_affine_layer` (`[80]`).
@@ -1450,6 +1463,9 @@ impl Flow {
             *v = 1.0 - (lin * 0.5 * std::f32::consts::PI).cos();
         }
         let mut caches = std::mem::take(&mut self.caches);
+        // `AI00_OMNI_NO_CFG=1` skips the unconditional CFG branch (halves the DiT cost; used by the
+        // realtime demo on CPU-only speech paths).
+        let no_cfg = std::env::var_os("AI00_OMNI_NO_CFG").is_some();
         for step in 0..n {
             let t_cur = t_span[step];
             let dt = t_span[step + 1] - t_cur;
@@ -1457,6 +1473,15 @@ impl Flow {
             let d0 = self
                 .dit
                 .forward_batch(&x, t_frames, &mu, &spk, &t_emb, step, 0, &mut caches);
+            if no_cfg {
+                for c in caches[step].blocks.iter_mut() {
+                    c.t += t_frames;
+                }
+                for i in 0..x.len() {
+                    x[i] += dt * d0[i];
+                }
+                continue;
+            }
             let d1 = self.dit.forward_batch(
                 &x,
                 t_frames,
@@ -1487,7 +1512,6 @@ impl Flow {
 // ---------------------------------------------------------------------------------------------
 
 use crate::omni::hift::{HiFT, SineTable, VocoderStream};
-use std::path::PathBuf;
 
 fn run_session(
     flow: &mut Flow,
@@ -1532,7 +1556,6 @@ struct VocState {
 
 /// MiniCPM-o 5.5 speech synthesizer: audio tokens -> 24 kHz mono f32 PCM.
 pub struct Token2Wav {
-    dir: PathBuf,
     flow: Flow,
     hift: HiFT,
     noise: NoiseTable,
@@ -1550,7 +1573,6 @@ impl Token2Wav {
         let flow = Flow::open(dir)?;
         let hift = HiFT::open(&dir.join("causal_hift.gguf"))?;
         Ok(Token2Wav {
-            dir: dir.to_path_buf(),
             flow,
             hift,
             noise: NoiseTable::seeded(seed ^ 0x5EED),
@@ -1562,7 +1584,7 @@ impl Token2Wav {
 
     fn reset_if_dirty(&mut self) -> Result<()> {
         if self.dirty {
-            self.flow = Flow::open(&self.dir)?;
+            self.flow.reset_caches();
             self.dirty = false;
         }
         self.voc = None;
@@ -1578,7 +1600,7 @@ impl Token2Wav {
 
     /// Start a streaming turn: restore the prompt caches and create a fresh vocoder stream.
     pub(crate) fn stream_reset(&mut self) -> Result<()> {
-        self.flow = Flow::open(&self.dir)?;
+        self.flow.reset_caches();
         self.dirty = false;
         self.voc = Some(VocState {
             st: self.hift.new_stream(),

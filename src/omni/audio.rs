@@ -8,9 +8,10 @@
 //! whole 100 ms units, encoded in at most 30 s chunks, and yields `n / 1600` rows of 2048-d embeddings
 //! (10 tokens per second).
 
-use crate::audio::{f32_vec, gelu_erf, layer_norm_rows, linear_batch, tensor};
+use crate::audio::{f32_vec, gelu_erf, layer_norm_rows, tensor};
 use crate::gguf::Gguf;
-use crate::weights::Tensor;
+use crate::omni::dense::{Dense, linear_f32};
+use crate::weights::sgemm_nt;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::path::Path;
@@ -49,19 +50,14 @@ pub fn tokens_for_samples(n_samples: usize) -> usize {
 struct WhisperLayer {
     attn_ln_w: Vec<f32>,
     attn_ln_b: Vec<f32>,
-    q_w: Tensor<'static>,
-    q_b: Vec<f32>,
-    k_w: Tensor<'static>,
-    v_w: Tensor<'static>,
-    v_b: Vec<f32>,
-    o_w: Tensor<'static>,
-    o_b: Vec<f32>,
+    q: Dense,
+    k: Dense,
+    v: Dense,
+    o: Dense,
     mlp_ln_w: Vec<f32>,
     mlp_ln_b: Vec<f32>,
-    up_w: Tensor<'static>,
-    up_b: Vec<f32>,
-    down_w: Tensor<'static>,
-    down_b: Vec<f32>,
+    up: Dense,
+    down: Dense,
 }
 
 pub struct WhisperEncoder {
@@ -80,10 +76,8 @@ pub struct WhisperEncoder {
     ln_post_w: Vec<f32>,
     ln_post_b: Vec<f32>,
     layers: Vec<WhisperLayer>,
-    proj1_w: Tensor<'static>,
-    proj1_b: Vec<f32>,
-    proj2_w: Tensor<'static>,
-    proj2_b: Vec<f32>,
+    proj1: Dense,
+    proj2: Dense,
 }
 
 fn meta_u(g: &Gguf, key: &str) -> Result<usize> {
@@ -163,98 +157,94 @@ impl WhisperEncoder {
         let mut layers = Vec::with_capacity(n_layer);
         for i in 0..n_layer {
             let p = |s: &str| format!("encoder.blocks.{i}.{s}");
-            let w = |s: &str| -> Result<Tensor<'static>> {
-                tensor(g, &p(s)).with_context(|| format!("audio encoder: {}", p(s)))
+            let w = |s: &str| -> Result<Dense> {
+                let t = tensor(g, &p(s)).with_context(|| format!("audio encoder: {}", p(s)))?;
+                Ok(Dense::from_tensor(&t, Vec::new()))
+            };
+            let wb = |s: &str, b: &str| -> Result<Dense> {
+                let t = tensor(g, &p(s)).with_context(|| format!("audio encoder: {}", p(s)))?;
+                Ok(Dense::from_tensor(&t, f32_vec(g, &p(b))?))
             };
             let f = |s: &str| -> Result<Vec<f32>> {
                 f32_vec(g, &p(s)).with_context(|| format!("audio encoder: {}", p(s)))
             };
-            let q_w = w("attn.query.weight")?;
-            let k_w = w("attn.key.weight")?;
-            let v_w = w("attn.value.weight")?;
-            let o_w = w("attn.out.weight")?;
-            let up_w = w("mlp.0.weight")?;
-            let down_w = w("mlp.2.weight")?;
+            let q = wb("attn.query.weight", "attn.query.bias")?;
+            let k = w("attn.key.weight")?;
+            let v = wb("attn.value.weight", "attn.value.bias")?;
+            let o = wb("attn.out.weight", "attn.out.bias")?;
+            let up = wb("mlp.0.weight", "mlp.0.bias")?;
+            let down = wb("mlp.2.weight", "mlp.2.bias")?;
             ensure!(
-                q_w.cols == n_embd && q_w.rows == n_embd,
+                q.cols == n_embd && q.rows == n_embd,
                 "audio encoder: {} shape {}x{}",
                 p("attn.query.weight"),
-                q_w.cols,
-                q_w.rows
+                q.cols,
+                q.rows
             );
             ensure!(
-                k_w.cols == n_embd && k_w.rows == n_embd,
+                k.cols == n_embd && k.rows == n_embd,
                 "audio encoder: {} shape {}x{}",
                 p("attn.key.weight"),
-                k_w.cols,
-                k_w.rows
+                k.cols,
+                k.rows
             );
             ensure!(
-                v_w.cols == n_embd && v_w.rows == n_embd,
+                v.cols == n_embd && v.rows == n_embd,
                 "audio encoder: {} shape {}x{}",
                 p("attn.value.weight"),
-                v_w.cols,
-                v_w.rows
+                v.cols,
+                v.rows
             );
             ensure!(
-                o_w.cols == n_embd && o_w.rows == n_embd,
+                o.cols == n_embd && o.rows == n_embd,
                 "audio encoder: {} shape {}x{}",
                 p("attn.out.weight"),
-                o_w.cols,
-                o_w.rows
+                o.cols,
+                o.rows
             );
             ensure!(
-                up_w.cols == n_embd && up_w.rows == n_ff,
+                up.cols == n_embd && up.rows == n_ff,
                 "audio encoder: {} shape {}x{}",
                 p("mlp.0.weight"),
-                up_w.cols,
-                up_w.rows
+                up.cols,
+                up.rows
             );
             ensure!(
-                down_w.cols == n_ff && down_w.rows == n_embd,
+                down.cols == n_ff && down.rows == n_embd,
                 "audio encoder: {} shape {}x{}",
                 p("mlp.2.weight"),
-                down_w.cols,
-                down_w.rows
+                down.cols,
+                down.rows
             );
             layers.push(WhisperLayer {
                 attn_ln_w: f("attn_ln.weight")?,
                 attn_ln_b: f("attn_ln.bias")?,
-                q_w,
-                q_b: f("attn.query.bias")?,
-                k_w,
-                v_w,
-                v_b: f("attn.value.bias")?,
-                o_w,
-                o_b: f("attn.out.bias")?,
+                q,
+                k,
+                v,
+                o,
                 mlp_ln_w: f("mlp_ln.weight")?,
                 mlp_ln_b: f("mlp_ln.bias")?,
-                up_w,
-                up_b: f("mlp.0.bias")?,
-                down_w,
-                down_b: f("mlp.2.bias")?,
+                up,
+                down,
             });
         }
 
-        let proj1_w = tensor(g, "audio_projector.linear1.weight")?;
-        let proj2_w = tensor(g, "audio_projector.linear2.weight")?;
+        let proj1_t = tensor(g, "audio_projector.linear1.weight")?;
+        let proj2_t = tensor(g, "audio_projector.linear2.weight")?;
         ensure!(
-            proj1_w.cols == n_embd,
+            proj1_t.cols == n_embd,
             "audio encoder: audio_projector.linear1 input {} != {n_embd}",
-            proj1_w.cols
+            proj1_t.cols
         );
         ensure!(
-            proj2_w.cols == proj1_w.rows,
+            proj2_t.cols == proj1_t.rows,
             "audio encoder: audio_projector.linear2 input {} != {}",
-            proj2_w.cols,
-            proj1_w.rows
+            proj2_t.cols,
+            proj1_t.rows
         );
-        let proj1_b = f32_vec(g, "audio_projector.linear1.bias")?;
-        let proj2_b = f32_vec(g, "audio_projector.linear2.bias")?;
-        ensure!(
-            proj1_b.len() == proj1_w.rows && proj2_b.len() == proj2_w.rows,
-            "audio encoder: audio_projector bias shape"
-        );
+        let proj1 = Dense::from_tensor(&proj1_t, f32_vec(g, "audio_projector.linear1.bias")?);
+        let proj2 = Dense::from_tensor(&proj2_t, f32_vec(g, "audio_projector.linear2.bias")?);
 
         Ok(Self {
             n_mel,
@@ -272,15 +262,13 @@ impl WhisperEncoder {
             ln_post_w: f32_vec(g, "encoder.ln_post.weight")?,
             ln_post_b: f32_vec(g, "encoder.ln_post.bias")?,
             layers,
-            proj1_w,
-            proj1_b,
-            proj2_w,
-            proj2_b,
+            proj1,
+            proj2,
         })
     }
 
     pub fn output_dim(&self) -> usize {
-        self.proj2_w.rows
+        self.proj2.rows
     }
     pub fn n_mel(&self) -> usize {
         self.n_mel
@@ -367,31 +355,31 @@ impl WhisperEncoder {
                 &layer.attn_ln_b,
                 self.eps,
             );
-            let q = linear_batch(&layer.q_w, &layer.q_b, &h, nt);
-            let k = linear_batch(&layer.k_w, &[], &h, nt);
-            let v = linear_batch(&layer.v_w, &layer.v_b, &h, nt);
+            let q = layer.q.mul(&h, nt);
+            let k = layer.k.mul(&h, nt);
+            let v = layer.v.mul(&h, nt);
             let att = attention(&q, &k, &v, nt, self.n_head, hd, scale, CHUNK_FRAMES);
-            let o = linear_batch(&layer.o_w, &layer.o_b, &att, nt);
+            let o = layer.o.mul(&att, nt);
             for (a, b) in x.iter_mut().zip(&o) {
                 *a += *b;
             }
             let h2 = layer_norm_rows(&x, self.n_embd, &layer.mlp_ln_w, &layer.mlp_ln_b, self.eps);
-            let mut up = linear_batch(&layer.up_w, &layer.up_b, &h2, nt);
+            let mut up = layer.up.mul(&h2, nt);
             up.par_iter_mut().for_each(|v| *v = gelu_erf(*v));
-            let down = linear_batch(&layer.down_w, &layer.down_b, &up, nt);
+            let down = layer.down.mul(&up, nt);
             for (a, b) in x.iter_mut().zip(&down) {
                 *a += *b;
             }
         }
         let x = layer_norm_rows(&x, self.n_embd, &self.ln_post_w, &self.ln_post_b, self.eps);
-        let mut proj = linear_batch(&self.proj1_w, &self.proj1_b, &x, nt);
+        let mut proj = self.proj1.mul(&x, nt);
         proj.par_iter_mut().for_each(|v| {
             if *v < 0.0 {
                 *v = 0.0;
             }
         });
-        let proj = linear_batch(&self.proj2_w, &self.proj2_b, &proj, nt);
-        let dim = self.proj2_w.rows;
+        let proj = self.proj2.mul(&proj, nt);
+        let dim = self.proj2.rows;
         let ps = self.pool_step;
         if nt < ps {
             return Ok(Vec::new());
@@ -424,6 +412,12 @@ impl WhisperEncoder {
             buf[i] = pcm[MEL_PAD - i];
         }
         buf[MEL_PAD..MEL_PAD + n].copy_from_slice(pcm);
+        self.log_mel_windows(&buf, n_frames)
+    }
+
+    /// Mel frames `0..n_frames` from an already padded buffer (`buf[t*HOP .. t*HOP+N_FFT]`), with the
+    /// dynamic `max - 8` clamp taken over these frames.
+    fn log_mel_windows(&self, buf: &[f32], n_frames: usize) -> Vec<f32> {
         let hann: Vec<f32> = (0..N_FFT)
             .map(|i| 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos()))
             .collect();
@@ -464,6 +458,266 @@ impl WhisperEncoder {
         mel.par_iter_mut()
             .for_each(|v| *v = (v.max(mmax) + 4.0) / 4.0);
         mel
+    }
+}
+
+/// Streaming state of the 1 s chunk-causal Whisper encoder: per-layer K/V caches for the conv frames
+/// processed so far in the current ≤30 s window, plus mel/conv boundary context (one frame of lookahead).
+pub struct WhisperEncoderStream {
+    layers: Vec<StreamLayer>,
+    frames: usize,
+    has_prev: bool,
+    prev_mel: Vec<f32>,
+    prev_h1: Vec<f32>,
+    prev_pcm: Vec<f32>,
+}
+
+struct StreamLayer {
+    k: Vec<Vec<f32>>,
+    v: Vec<Vec<f32>>,
+}
+
+impl WhisperEncoderStream {
+    pub fn new(enc: &WhisperEncoder) -> WhisperEncoderStream {
+        let mut s = WhisperEncoderStream {
+            layers: Vec::new(),
+            frames: 0,
+            has_prev: false,
+            prev_mel: vec![0f32; enc.n_mel],
+            prev_h1: vec![0f32; enc.n_embd],
+            prev_pcm: vec![0f32; MEL_PAD],
+        };
+        s.reset(enc);
+        s
+    }
+
+    fn reset(&mut self, enc: &WhisperEncoder) {
+        self.layers = (0..enc.n_layer)
+            .map(|_| StreamLayer {
+                k: vec![Vec::new(); enc.n_head],
+                v: vec![Vec::new(); enc.n_head],
+            })
+            .collect();
+        self.frames = 0;
+        self.has_prev = false;
+        self.prev_mel.fill(0.0);
+        self.prev_h1.fill(0.0);
+        self.prev_pcm.fill(0.0);
+    }
+
+    /// Encode one 1 s unit (`pcm.len() == 16000`); `lookahead` supplies up to 200 samples of the next unit
+    /// for the boundary mel frame (zero-padded when shorter). Returns the 10 new audio embeddings.
+    pub fn push_unit(
+        &mut self,
+        enc: &WhisperEncoder,
+        pcm: &[f32],
+        lookahead: &[f32],
+    ) -> Result<Vec<Vec<f32>>> {
+        ensure!(
+            pcm.len() == SAMPLE_RATE,
+            "audio stream: unit must be {SAMPLE_RATE} samples, got {}",
+            pcm.len()
+        );
+        let pos_len = enc.pos.len() / enc.n_embd;
+        if self.frames + 50 > pos_len {
+            self.reset(enc);
+        }
+        // Mel frames 0..=100: frame 100 is the lookahead frame that starts the next unit.
+        let n_mel = enc.n_mel;
+        let ne = enc.n_embd;
+        let mut buf = vec![0f32; MEL_PAD + SAMPLE_RATE + MEL_PAD];
+        if self.has_prev {
+            buf[..MEL_PAD].copy_from_slice(&self.prev_pcm);
+        } else {
+            for i in 0..MEL_PAD {
+                buf[i] = pcm[MEL_PAD - i];
+            }
+        }
+        buf[MEL_PAD..MEL_PAD + SAMPLE_RATE].copy_from_slice(pcm);
+        let nla = lookahead.len().min(MEL_PAD);
+        if nla > 0 {
+            buf[MEL_PAD + SAMPLE_RATE..MEL_PAD + SAMPLE_RATE + nla]
+                .copy_from_slice(&lookahead[..nla]);
+        }
+        let mel = enc.log_mel_windows(&buf, 101);
+        self.prev_pcm.copy_from_slice(&pcm[SAMPLE_RATE - MEL_PAD..]);
+
+        // conv1 over local frames 0..100 (input frames -1..=100; -1 is the previous unit's last frame).
+        let kdim1 = 3 * n_mel;
+        let mut col1 = vec![0f32; 100 * kdim1];
+        for t in 0..100 {
+            let row = &mut col1[t * kdim1..(t + 1) * kdim1];
+            for kw in 0..3 {
+                let f = t + kw;
+                let src: &[f32] = if f == 0 {
+                    if self.has_prev {
+                        &self.prev_mel[..n_mel]
+                    } else {
+                        continue;
+                    }
+                } else {
+                    let mi = f - 1;
+                    &mel[mi * n_mel..(mi + 1) * n_mel]
+                };
+                for ic in 0..n_mel {
+                    row[ic * 3 + kw] = src[ic];
+                }
+            }
+        }
+        let mut h1 = linear_f32(&enc.conv1_w, ne, kdim1, &col1, 100, &enc.conv1_b);
+        h1.par_chunks_mut(4096)
+            .for_each(|c| c.iter_mut().for_each(|v| *v = gelu_erf(*v)));
+        let last_h1 = h1[99 * ne..100 * ne].to_vec();
+
+        // conv2 (stride 2): outputs 50 frames from conv1 frames -1..=99.
+        let kdim2 = 3 * ne;
+        let mut col2 = vec![0f32; 50 * kdim2];
+        for t in 0..50 {
+            let row = &mut col2[t * kdim2..(t + 1) * kdim2];
+            for kw in 0..3 {
+                let idx = 2 * t + kw; // seq[0] = previous conv1 frame, seq[1+j] = h1[j]
+                let src: &[f32] = if idx == 0 {
+                    if self.has_prev {
+                        &self.prev_h1[..ne]
+                    } else {
+                        continue;
+                    }
+                } else {
+                    let hi = idx - 1;
+                    &h1[hi * ne..(hi + 1) * ne]
+                };
+                for ic in 0..ne {
+                    row[ic * 3 + kw] = src[ic];
+                }
+            }
+        }
+        let mut x = linear_f32(&enc.conv2_w, ne, kdim2, &col2, 50, &enc.conv2_b);
+        x.par_chunks_mut(4096)
+            .for_each(|c| c.iter_mut().for_each(|v| *v = gelu_erf(*v)));
+
+        let base = self.frames;
+        for t in 0..50 {
+            let p = &enc.pos[(base + t) * ne..(base + t + 1) * ne];
+            for (v, pv) in x[t * ne..(t + 1) * ne].iter_mut().zip(p) {
+                *v += *pv;
+            }
+        }
+
+        let nh = enc.n_head;
+        let hd = ne / nh;
+        let scale = 1.0 / (hd as f32).sqrt();
+        let total = self.frames + 50;
+        for li in 0..enc.n_layer {
+            let layer = &enc.layers[li];
+            let h = layer_norm_rows(&x, ne, &layer.attn_ln_w, &layer.attn_ln_b, enc.eps);
+            let q = layer.q.mul(&h, 50);
+            let k = layer.k.mul(&h, 50);
+            let v = layer.v.mul(&h, 50);
+            {
+                let StreamLayer { k: ks, v: vs } = &mut self.layers[li];
+                for head in 0..nh {
+                    let kc = &mut ks[head];
+                    let vc = &mut vs[head];
+                    for t in 0..50 {
+                        let off = t * ne + head * hd;
+                        kc.extend_from_slice(&k[off..off + hd]);
+                        vc.extend_from_slice(&v[off..off + hd]);
+                    }
+                }
+            }
+            let caches = &self.layers[li];
+            let heads: Vec<(usize, Vec<f32>)> = (0..nh)
+                .into_par_iter()
+                .map(|head| {
+                    let k_head = &caches.k[head];
+                    let v_head = &caches.v[head];
+                    let mut qh = vec![0f32; 50 * hd];
+                    for t in 0..50 {
+                        let off = t * ne + head * hd;
+                        qh[t * hd..(t + 1) * hd].copy_from_slice(&q[off..off + hd]);
+                    }
+                    let mut scores = vec![0f32; 50 * total];
+                    sgemm_nt(&qh, k_head, &mut scores, 50, total, hd, total, scale);
+                    for t in 0..50 {
+                        let row = &mut scores[t * total..(t + 1) * total];
+                        let mx = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                        let mut sum = 0f32;
+                        for x in row.iter_mut() {
+                            *x = (*x - mx).exp();
+                            sum += *x;
+                        }
+                        let inv = 1.0 / sum;
+                        for x in row.iter_mut() {
+                            *x *= inv;
+                        }
+                    }
+                    let mut vt = vec![0f32; hd * total];
+                    for j in 0..total {
+                        let src = &v_head[j * hd..(j + 1) * hd];
+                        for d in 0..hd {
+                            vt[d * total + j] = src[d];
+                        }
+                    }
+                    let mut oh = vec![0f32; 50 * hd];
+                    sgemm_nt(&scores, &vt, &mut oh, 50, hd, total, hd, 1.0);
+                    (head, oh)
+                })
+                .collect();
+            let mut att = vec![0f32; 50 * ne];
+            for (head, oh) in heads {
+                for t in 0..50 {
+                    att[t * ne + head * hd..t * ne + (head + 1) * hd]
+                        .copy_from_slice(&oh[t * hd..(t + 1) * hd]);
+                }
+            }
+            let o = layer.o.mul(&att, 50);
+            for (a, b) in x.iter_mut().zip(&o) {
+                *a += *b;
+            }
+            let h2 = layer_norm_rows(&x, ne, &layer.mlp_ln_w, &layer.mlp_ln_b, enc.eps);
+            let mut up = layer.up.mul(&h2, 50);
+            up.par_chunks_mut(4096)
+                .for_each(|c| c.iter_mut().for_each(|v| *v = gelu_erf(*v)));
+            let down = layer.down.mul(&up, 50);
+            for (a, b) in x.iter_mut().zip(&down) {
+                *a += *b;
+            }
+        }
+        let x = layer_norm_rows(&x, ne, &enc.ln_post_w, &enc.ln_post_b, enc.eps);
+        let mut proj = enc.proj1.mul(&x, 50);
+        proj.par_chunks_mut(4096).for_each(|c| {
+            for v in c.iter_mut() {
+                if *v < 0.0 {
+                    *v = 0.0;
+                }
+            }
+        });
+        let proj = enc.proj2.mul(&proj, 50);
+        let dim = enc.proj2.rows;
+        let ps = enc.pool_step;
+        ensure!(ps > 0 && ps <= 50, "audio stream: pool_step {ps}");
+        let n_out = (50 - ps) / ps + 1;
+        let inv = 1.0 / ps as f32;
+        let mut rows = Vec::with_capacity(n_out);
+        for i in 0..n_out {
+            let mut row = vec![0f32; dim];
+            for t in i * ps..(i + 1) * ps {
+                let src = &proj[t * dim..(t + 1) * dim];
+                for (a, b) in row.iter_mut().zip(src) {
+                    *a += *b;
+                }
+            }
+            for v in row.iter_mut() {
+                *v *= inv;
+            }
+            rows.push(row);
+        }
+
+        self.prev_mel.copy_from_slice(&mel[99 * n_mel..100 * n_mel]);
+        self.prev_h1 = last_h1;
+        self.has_prev = true;
+        self.frames = total;
+        Ok(rows)
     }
 }
 
