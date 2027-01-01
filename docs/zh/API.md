@@ -123,9 +123,9 @@ curl --data-binary @speech_16k_mono_f32.pcm \
 
 #### mili-tts 后端（中英双语 + 独立中文音色，CPU）
 
-`<model-dir>/mili/` 存在 trunk GGUF 或独立音色 GGUF 时 `tts` 自动切到 [mili-tts](https://github.com/kevinzhow/mili-tts)（v0.3.1，24 kHz）；`AI00_TTS_ENGINE=mili|qwen` 可强制后端。目录内容（均为 Apache-2.0）：
+`<model-dir>/mili/` 存在 trunk GGUF 或独立音色 GGUF 时 `tts` 自动切到 [mili-tts](https://github.com/kevinzhow/mili-tts)（前端与阅读器 v0.3.3，运行时 GGUF 与 v0.3.1 相同，24 kHz）；`AI00_TTS_ENGINE=mili|qwen` 可强制后端。目录内容（均为 Apache-2.0）：
 
-| 文件 | 大小 | SHA-256（kevinzhow/mili-tts @ v0.3.1） |
+| 文件 | 大小 | SHA-256（kevinzhow/mili-tts @ v0.3.3，与 v0.3.1 相同） |
 |---|---|---|
 | `mili-tts-zh-en-v0.3.0-trunk-pn1p0-q8_0.gguf`（双语冻结主干） | 5,067,648 | `7d906c8c849f80d1bec8a5b61e368c3bcbd0ac3d2d1cdcf8dfcf5fe550d3b5a6` |
 | `mili-tts-zh-en-v0.3.0-suqing-pn1p0-q8_0.film.gguf`（FiLM 音色） | 128,992 | `0bda8bbb64a0ef5a8d24eca13f08332145273f5da3faa57625a42e9263547c08` |
@@ -134,7 +134,7 @@ curl --data-binary @speech_16k_mono_f32.pcm \
 | `mili-yomi-zh-q8_0.gguf`（可选，多音字/停顿模型） | 3,003,648 | `3b0047ca00e52fbb7b19c74f8d8ccabff23720aa92dfbd1479df695614a54003` |
 
 - 音色两类：
-  - **双语 FiLM 音色**（`*.film.gguf`）：挂在双语主干上，支持中文 / 英文 / 中英混读（`zh-en-l1-1`，111 符号，9 音高/重音）；id 取 `film.voice_name`（`suqing` 苏晴 / `linxi` 林溪 / `luchuan` 陆川）。
+  - **双语 FiLM 音色**（`*.film.gguf`）：挂在双语主干上，支持中文 / 英文 / 中英混读（`zh-en-l1-1`，111 符号，9 音高/重音）；id 取 `film.voice_name`（`suqing` 苏晴 / `linxi` 林溪 / `luchuan` 陆川）。v0.3.3 起可用 `mili-tts-zh train-film` + `export-film-gguf` 在冻结主干上训练新的 126 KiB `.film.gguf`（中/英/混读均可），放入本目录即自动注册为新音色。
   - **独立中文音色**（`zh-l1-1` 单音色 GGUF，如 `mili-tts-zh-suqing-q8_0.gguf` 或 `mili-tts-zh add-voice` / `train`+`export-gguf` 产物）：无 trunk 也能用；文件 `voices` 表里每个音色都注册为独立音色（仅中文），与同名 FiLM 音色冲突时 id 自动加 `-zh` 后缀（如 `suqing-zh`，名称「苏晴（独立）」）。
 - 请求字段：`text`；`speaker` 为音色 id 或名称；未知音色（含旧 `female_youth/0024` 等 preset 音色 id）回退默认音色（优先 `suqing`）。可选 `speed`（在语言默认语速上乘 `zh=0.98/en=0.92/cs=0.95`）、`pitch`（半音）、`seed`（默认 0）、`stream`。`instruct` 与 Qwen 采样字段忽略。
 - 响应同样为原始 little-endian f32 24 kHz 单声道 PCM；`stream=true` 每句一个 chunk。

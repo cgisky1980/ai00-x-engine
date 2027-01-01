@@ -1,5 +1,7 @@
-//! Adapted from mili-tts `web/wasm/src/bilingual.rs` (Apache-2.0, kevinzhow/mili-tts v0.3.1,
-//! commit 72c36fb7873e4e01b6928cb77bc3e277a4cde4f3); attribution and NOTICE keep the upstream license.
+//! Adapted from mili-tts `web/wasm/src/bilingual.rs` (Apache-2.0, kevinzhow/mili-tts v0.3.3,
+//! commit e993a998ac4ef55d090f2c5bd6f881749eac1f8a; bilingual.rs unchanged since v0.3.1);
+//! attribution and NOTICE keep the upstream license. v0.3.3 zh_frontend/en_frontend crates
+//! provide the updated pronunciation rules and runtime user-dict APIs.
 //!
 //! Pure-Rust bilingual (`zh-en-l1-1`) sentence reader and calibrated speed resolver.
 //!

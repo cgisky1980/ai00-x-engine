@@ -406,7 +406,7 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 [[package]]
 name = "en_frontend"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/mili-tts.git?rev=72c36fb7873e4e01b6928cb77bc3e277a4cde4f3#72c36fb7873e4e01b6928cb77bc3e277a4cde4f3"
+source = "git+https://github.com/kevinzhow/mili-tts.git?rev=e993a998ac4ef55d090f2c5bd6f881749eac1f8a#e993a998ac4ef55d090f2c5bd6f881749eac1f8a"
 dependencies = [
  "miniz_oxide 0.9.1",
  "serde",
@@ -1517,7 +1517,7 @@ checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 [[package]]
 name = "zh_frontend"
 version = "0.1.0"
-source = "git+https://github.com/kevinzhow/mili-tts.git?rev=72c36fb7873e4e01b6928cb77bc3e277a4cde4f3#72c36fb7873e4e01b6928cb77bc3e277a4cde4f3"
+source = "git+https://github.com/kevinzhow/mili-tts.git?rev=e993a998ac4ef55d090f2c5bd6f881749eac1f8a#e993a998ac4ef55d090f2c5bd6f881749eac1f8a"
 dependencies = [
  "chibi-core",
  "jieba-rs",
