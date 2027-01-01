@@ -2,8 +2,8 @@
   "updated": "2027-01-01",
   "title": "Ai00-X GGUF 模型库",
   "title_en": "Ai00-X GGUF Model Library",
-  "description": "Ai00-X 维护的推荐 GGUF 目录，按类别分组：RWKV-7 G1 全系列（0.1B / 0.4B 为 G1d，由 Ai00-X 官方仓库 cgisky/ai00-x-gguf · rwkv-g1-gguf/ 自维护；1.5B–13.3B 为 G1n，取自官方 GGUF 合集 shoumenchougou/rwkv7-gxx-gguf；各含 Q4_K_M / Q8_0，7.2B / 13.3B 另含 Q6_K）优先，其后为向量模型、MoE 专家模型（Qwen4、DeepSeek-V4.1、GLM-5.3、Gemma 4、MiniCPM5、Mistral 5 Nano、Flint、Inkling 2、Raon-1、Kolibri 1.1、GigaChat 4、Hy4-flash）与其他新款大模型（Qwen3.8-Flash-Next / Qwen3.8-27B、Muse Glimmer 1.5、SenseNova-Loop、Spark-X2.6）；Qwen3.8-Flash-Next 之前的旧款不再列出。每个模型附带推荐显存 / 内存配置。",
-  "description_en": "The curated GGUF catalog maintained by Ai00-X, grouped by category: the full RWKV-7 G1 lineup (0.1B / 0.4B as G1d, self-maintained in cgisky/ai00-x-gguf · rwkv-g1-gguf/; 1.5B–13.3B as G1n from the official shoumenchougou/rwkv7-gxx-gguf collection; each in Q4_K_M / Q8_0, 7.2B / 13.3B also in Q6_K) first, followed by embedding models, MoE models primarily supported by the engine (Qwen4, DeepSeek-V4.1, GLM-5.3, Gemma 4, MiniCPM5, Mistral 5 Nano, Flint, Inkling 2, Raon-1, Kolibri 1.1, GigaChat 4, Hy4-flash) and other recent LLMs (Qwen3.8-Flash-Next / Qwen3.8-27B, Muse Glimmer 1.5, SenseNova-Loop, Spark-X2.6). Models older than Qwen3.8-Flash-Next are omitted. Each entry lists recommended VRAM / RAM.",
+  "description": "Ai00-X 维护的推荐 GGUF 目录，按类别分组：RWKV-7 G1 全系列（0.1B / 0.4B 为 G1d，由 Ai00-X 官方仓库 cgisky/ai00-x-gguf · rwkv-g1-gguf/ 自维护；1.5B–13.3B 为 G1n，取自官方 GGUF 合集 shoumenchougou/rwkv7-gxx-gguf；各含 Q4_K_M / Q8_0，7.2B / 13.3B 另含 Q6_K）优先，其后为向量模型、MoE 专家模型（Qwen4、DeepSeek-V4.1、GLM-5.3、Gemma 4、MiniCPM5、MiniCPM-o 5.5、Mistral 5 Nano、Flint、Inkling 2、Raon-1、Kolibri 1.1、GigaChat 4、Hy4-flash）与其他新款大模型（Qwen3.8-Flash-Next / Qwen3.8-27B、Muse Glimmer 1.5、SenseNova-Loop、Spark-X2.6）；Qwen3.8-Flash-Next 之前的旧款不再列出。每个模型附带推荐显存 / 内存配置。",
+  "description_en": "The curated GGUF catalog maintained by Ai00-X, grouped by category: the full RWKV-7 G1 lineup (0.1B / 0.4B as G1d, self-maintained in cgisky/ai00-x-gguf · rwkv-g1-gguf/; 1.5B–13.3B as G1n from the official shoumenchougou/rwkv7-gxx-gguf collection; each in Q4_K_M / Q8_0, 7.2B / 13.3B also in Q6_K) first, followed by embedding models, MoE models primarily supported by the engine (Qwen4, DeepSeek-V4.1, GLM-5.3, Gemma 4, MiniCPM5, MiniCPM-o 5.5, Mistral 5 Nano, Flint, Inkling 2, Raon-1, Kolibri 1.1, GigaChat 4, Hy4-flash) and other recent LLMs (Qwen3.8-Flash-Next / Qwen3.8-27B, Muse Glimmer 1.5, SenseNova-Loop, Spark-X2.6). Models older than Qwen3.8-Flash-Next are omitted. Each entry lists recommended VRAM / RAM.",
   "entries": [
     {
       "id": "rwkv7-g1d-0.1b",
@@ -406,6 +406,45 @@
       ],
       "description": "MiniCPM5 官方 MoE GGUF（15B 总参 / 2.5B 激活），本引擎支持 MiniCPM5 推理与 DFlash 草稿模型。",
       "description_en": "Official MiniCPM5 MoE GGUF (15B total / 2.5B active); the engine supports MiniCPM5 inference and DFlash draft models.",
+      "section": "moe",
+      "official": false
+    },
+    {
+      "id": "openbmb-minicpm-o-5-5",
+      "name": "MiniCPM-o 5.5 (Omni 35B-A3B)",
+      "repo": "openbmb/MiniCPM-o-5_5-gguf",
+      "provider": "openbmb",
+      "family": "MiniCPM-o",
+      "params": "35B-A3B",
+      "quant": "Q4_K_M",
+      "quants": [
+        "Q4_K_M"
+      ],
+      "moe": true,
+      "vram_gb": 24,
+      "ram_gb": 32,
+      "hardware_note": "主模型 Q4_K_M 约 19.7 GB；另需视觉 1.06 GB / 音频编码 0.60 GB / TTS 0.80 GB / token2wav 0.88 GB（全模态共约 23 GB 磁盘）。建议 24 GB 显存 + 32 GB 内存；语音输出与全双工经 ai00-omni CLI，token2wav 纯 CPU 约 0.5× 实时。",
+      "hardware_note_en": "Main Q4_K_M is ~19.7 GB; add vision 1.06 GB / audio encoder 0.60 GB / TTS 0.80 GB / token2wav 0.88 GB (~23 GB total on disk). 24 GB VRAM + 32 GB RAM recommended; speech output and full duplex run through the ai00-omni CLI, token2wav is ~0.5x real-time on CPU.",
+      "tags": [
+        "MoE",
+        "官方",
+        "全模态",
+        "视觉",
+        "语音",
+        "全双工",
+        "35B-A3B"
+      ],
+      "tags_en": [
+        "MoE",
+        "Official",
+        "Omni-modal",
+        "Vision",
+        "Speech",
+        "Full-duplex",
+        "35B-A3B"
+      ],
+      "description": "MiniCPM-o 5.5 官方全模态 GGUF（Qwen3.5 35B-A3B MoE 主干，256 专家选 8）：文本、图像（vision 投影器 + 切图 + M-RoPE）、音频理解（Whisper 编码器）、语音输出（Talker TTS + 5 步 Token2Wav DiT + causal HiFT 声码器）与全双工 TDM 会话，由 ai00-omni（chat --speak / duplex）驱动。",
+      "description_en": "Official MiniCPM-o 5.5 omni-modal GGUF (Qwen3.5 35B-A3B MoE trunk, 256 experts / 8 active): text, images (vision projector + tiling + M-RoPE), audio understanding (Whisper encoder), speech output (Talker TTS + 5-step Token2Wav DiT + causal HiFT vocoder) and full-duplex TDM sessions, driven by ai00-omni (chat --speak / duplex).",
       "section": "moe",
       "official": false
     },

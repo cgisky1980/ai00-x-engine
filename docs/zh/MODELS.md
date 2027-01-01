@@ -86,6 +86,38 @@
 | 向量 / 多模态嵌入 | `embed` | **EmbeddingGemma 2**（`gemma-embedding2`）+ Gemma4V（mmproj） | `POST /v1/embeddings`（OpenAI 形状；字符串或 `{prompt_string, multimodal_data}`）；文本 / 图像嵌入 |
 | 界面检测 / OCR | `gui-parse` / `gui-pack` | **UITag + ScreenParser（YOLO）+ PP-OCRv5 Mobile**（`ai00-gui-v3-f16.gguf`） | 进程内 CUDA / Vulkan 推理，无 NCNN / Python 依赖；`--stream` 常驻与增量区域推理；详见 [GUI-Vulkan.md](../GUI-Vulkan.md) |
 
+### 1.4 MiniCPM-o 5.5 全模态（`ai00-omni`）
+
+| 组件 | 文件（`openbmb/MiniCPM-o-5_5-gguf`） | 说明 |
+|---|---|---|
+| 文本主干 | `MiniCPM-o-5_5-Q4_K_M.gguf` | `qwen35moe`（35B-A3B：40 层 / 256 专家选 8 / 隐 2048 / 256K ctx），复用主引擎 `qwen35moe` 加载与 M-RoPE |
+| 视觉 | `vision/MiniCPM-o-5_5-vision-F16.gguf` | `minicpmo5` 投影器（SigLIP2 + Resampler）与 llava-uhd 切图（`--mmproj`） |
+| 音频理解 | `audio/MiniCPM-o-5_5-audio-F16.gguf` | Whisper 编码器 + 2048 维投影（`--audio-mmproj`），10 tokens/s、1 s 分块因果注意力 |
+| 语音输出 | `tts/MiniCPM-o-5_5-tts-F16.gguf` + `tts/MiniCPM-o-5_5-projector-F16.gguf` + `token2wav-gguf/` | Talker（20 层 Llama-768，6562 码本）+ Token2Wav（Conformer 编码器 + 5 步 DiT 流匹配 + causal HiFT 声码器）；默认音色来自 `prompt_cache.gguf`（由 `default_ref_audio.wav` 生成） |
+| 全双工 | 同上 | TDM 1 s 单元、`<unit> / <user_audio_slot> / <ai_spoken_slot>` 槽协议、`<|listen|>` / `<|speak|>` 决策、跨单元流式 Talker + Token2Wav |
+
+```bash
+# 单轮对话：文本 / 图像 / 音频理解
+ai00-omni chat --model MiniCPM-o-5_5-Q4_K_M.gguf \
+  --mmproj vision/MiniCPM-o-5_5-vision-F16.gguf \
+  --audio-mmproj audio/MiniCPM-o-5_5-audio-F16.gguf \
+  --image photo.jpg --audio question.wav --prompt "请描述这张图片并复述音频内容" --gpu
+
+# 语音输出（TTS）：--speak 生成 24 kHz 单声道 WAV
+ai00-omni chat --model MiniCPM-o-5_5-Q4_K_M.gguf --audio-mmproj audio/MiniCPM-o-5_5-audio-F16.gguf \
+  --prompt "你好，请用一句话介绍一下你自己。" --speak \
+  --tts tts/MiniCPM-o-5_5-tts-F16.gguf --tts-projector tts/MiniCPM-o-5_5-projector-F16.gguf \
+  --token2wav token2wav-gguf --ref-audio default_ref_audio.wav --out-wav reply.wav --gpu
+
+# 全双工 TDM 会话：输入按 1 s 切片逐单元处理，输出每单元 listen/speak 决策、文本与流式回复 WAV
+ai00-omni duplex --model MiniCPM-o-5_5-Q4_K_M.gguf --audio-mmproj audio/MiniCPM-o-5_5-audio-F16.gguf \
+  --tts tts/MiniCPM-o-5_5-tts-F16.gguf --tts-projector tts/MiniCPM-o-5_5-projector-F16.gguf \
+  --token2wav token2wav-gguf --audio question.wav --out-wav stream.wav --gpu --trailing-silence 2
+```
+
+- 限制：语音输出与全双工目前走 `ai00-omni` 独立 CLI（不经 `serve` HTTP 接口）；token2wav 纯 CPU 约 0.5× 实时；全双工为音频-only 槽协议（未实现视觉单元、工具调用 / FC 协议与网络 WebSocket 服务端），音频编码在离线 CLI 中按累计 PCM 整段重编码（实时服务需增量 KV cache）。
+- 细节与实测记录见 `参考/2027-01-01-ai00-engine-MiniCPM-o-5_5全模态支持-实施计划.md`。
+
 ## 2. 推荐量化怎么选
 
 | 场景 | 推荐量化 | 说明 |
@@ -112,8 +144,8 @@
 ## 3. 内置 GGUF 模型库（大模型库）
 
 内置目录由仓库内 [library/gguf.json](../../library/gguf.json) 维护（`serve::LIBRARY` 编译期内嵌），仅收录经过验证、
-本引擎主要支持的仓库（Qwen3.8-Flash-Next 之前的旧款不再列出）。当前共 **25 条**，按 `sections` 分为 **RWKV-7 G1d / G1n
-系列**（6）→ **向量模型**（1）→ **MoE 专家模型**（12）→ **其他大模型**（6）：
+本引擎主要支持的仓库（Qwen3.8-Flash-Next 之前的旧款不再列出）。当前共 **26 条**，按 `sections` 分为 **RWKV-7 G1d / G1n
+系列**（6）→ **向量模型**（1）→ **MoE 专家模型**（13）→ **其他大模型**（6）：
 
 | # | 分类 | 模型 | 仓库 | 推荐量化 | 可用量化 | 推荐显存 / 内存 | 标签 |
 |---:|---|---|---|---:|---|---|---|
@@ -129,19 +161,20 @@
 | 10 | MoE 专家模型 | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 256 GB | MoE、中文、Agent |
 | 11 | MoE 专家模型 | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB | MoE、Gemma 4、通用 |
 | 12 | MoE 专家模型 | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | `Q4_K_M` | 12 GB / 16 GB | MoE、官方、轻量高吞吐 |
-| 13 | MoE 专家模型 | **Mistral 5 Nano (NemoChonk 95B-A7B)** | `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` | `UD-Q2_K_XL` | `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 64 GB | MoE、Mistral 5、NemoChonk、1M 上下文、推理强度、MTP 推测 |
-| 14 | MoE 专家模型 | **Recursive Flint 1.1 (40B-A2.5B)** | `unsloth/flint-v1.1-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q6_K_XL` / `Q8_0` | 24 GB / 64 GB | MoE、编码 Agent、长上下文 |
-| 15 | MoE 专家模型 | **Inkling 2 Mini (26.4B-A3.4B)** | `unsloth/Inkling-2-Mini-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_M` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 32 GB | MoE、多模态、循环层、1M 上下文 |
-| 16 | MoE 专家模型 | **Raon-1 mini (28.8B-A4.3B)** | `KRAFTON/Raon-1-mini-gguf` | `Q4_K_M` | `IQ4_XS` / `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 24 GB / 32 GB | MoE、韩语、长上下文、官方 |
-| 17 | MoE 专家模型 | **Kolibri 1.1 (75B-A3.4B)** | `Aleph-Alpha/Kolibri-1.1-GGUF` | `Q4_K_M` | `IQ1_M` / `IQ2_XXS` / `IQ2_XS` / `Q3_K_M` / `IQ4_XS` / `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 48 GB / 64 GB | MoE、德语、稀疏注意力、长上下文 |
-| 18 | MoE 专家模型 | **GigaChat 4 37B-A4B** | `ai-sage/GigaChat4-37B-A4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q6_K` / `Q8_0` | 24 GB / 32 GB | MoE、俄语、1M 上下文、非商用许可 |
-| 19 | MoE 专家模型 | **Hy4-flash (220B-A12B)** | `AngelSlim/Hy4-flash-GGUF` | `Q4_K_M` | `IQ2_AH` / `Q3_K` / `SPARK-4Bit` / `Q4_K_M` | 160 GB / 256 GB | MoE、1M 上下文、超大规模、服务器级 |
-| 20 | 其他大模型 | **Qwen3.8-Flash-Next** | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB | 旗舰、Agent、长上下文 |
-| 21 | 其他大模型 | **Qwen3.8-27B** | `cgisky/ai00-x-gguf`（`llm/Qwen3.8-27B/`） | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB | 官方、Qwen3.8、Agent、长上下文 |
-| 22 | 其他大模型 | **Muse Glimmer 1.5 30B** | `unsloth/Muse-Glimmer-1.5-30B-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q6_K_XL` / `Q8_0` | 24 GB / 32 GB | 稠密、多模态、DFlash2、推理强度 |
-| 23 | 其他大模型 | **SenseNova-Loop 9B** | `sensenova/SenseNova-Loop-9B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q8_0` | 8 GB / 16 GB | 多模态、循环层、长上下文、官方 |
-| 24 | 其他大模型 | **Spark-X2.6 4B** | `XHToken/Spark-X2.6-4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q8_0` | 4 GB / 8 GB | Spark、端侧、Agent、长上下文 |
-| 25 | 其他大模型 | **Spark-X2.6 1.7B** | `XHToken/Spark-X2.6-1.7B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q8_0` | 2 GB / 4 GB | Spark、端侧、Agent、轻量 |
+| 13 | MoE 专家模型 | **MiniCPM-o 5.5 (Omni 35B-A3B)** | `openbmb/MiniCPM-o-5_5-gguf` | `Q4_K_M` | `Q4_K_M` | 24 GB / 32 GB | MoE、官方、全模态、视觉、语音、全双工、35B-A3B |
+| 14 | MoE 专家模型 | **Mistral 5 Nano (NemoChonk 95B-A7B)** | `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` | `UD-Q2_K_XL` | `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 64 GB | MoE、Mistral 5、NemoChonk、1M 上下文、推理强度、MTP 推测 |
+| 15 | MoE 专家模型 | **Recursive Flint 1.1 (40B-A2.5B)** | `unsloth/flint-v1.1-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q6_K_XL` / `Q8_0` | 24 GB / 64 GB | MoE、编码 Agent、长上下文 |
+| 16 | MoE 专家模型 | **Inkling 2 Mini (26.4B-A3.4B)** | `unsloth/Inkling-2-Mini-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_M` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 32 GB | MoE、多模态、循环层、1M 上下文 |
+| 17 | MoE 专家模型 | **Raon-1 mini (28.8B-A4.3B)** | `KRAFTON/Raon-1-mini-gguf` | `Q4_K_M` | `IQ4_XS` / `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 24 GB / 32 GB | MoE、韩语、长上下文、官方 |
+| 18 | MoE 专家模型 | **Kolibri 1.1 (75B-A3.4B)** | `Aleph-Alpha/Kolibri-1.1-GGUF` | `Q4_K_M` | `IQ1_M` / `IQ2_XXS` / `IQ2_XS` / `Q3_K_M` / `IQ4_XS` / `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 48 GB / 64 GB | MoE、德语、稀疏注意力、长上下文 |
+| 19 | MoE 专家模型 | **GigaChat 4 37B-A4B** | `ai-sage/GigaChat4-37B-A4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q6_K` / `Q8_0` | 24 GB / 32 GB | MoE、俄语、1M 上下文、非商用许可 |
+| 20 | MoE 专家模型 | **Hy4-flash (220B-A12B)** | `AngelSlim/Hy4-flash-GGUF` | `Q4_K_M` | `IQ2_AH` / `Q3_K` / `SPARK-4Bit` / `Q4_K_M` | 160 GB / 256 GB | MoE、1M 上下文、超大规模、服务器级 |
+| 21 | 其他大模型 | **Qwen3.8-Flash-Next** | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB | 旗舰、Agent、长上下文 |
+| 22 | 其他大模型 | **Qwen3.8-27B** | `cgisky/ai00-x-gguf`（`llm/Qwen3.8-27B/`） | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB | 官方、Qwen3.8、Agent、长上下文 |
+| 23 | 其他大模型 | **Muse Glimmer 1.5 30B** | `unsloth/Muse-Glimmer-1.5-30B-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q6_K_XL` / `Q8_0` | 24 GB / 32 GB | 稠密、多模态、DFlash2、推理强度 |
+| 24 | 其他大模型 | **SenseNova-Loop 9B** | `sensenova/SenseNova-Loop-9B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q8_0` | 8 GB / 16 GB | 多模态、循环层、长上下文、官方 |
+| 25 | 其他大模型 | **Spark-X2.6 4B** | `XHToken/Spark-X2.6-4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q8_0` | 4 GB / 8 GB | Spark、端侧、Agent、长上下文 |
+| 26 | 其他大模型 | **Spark-X2.6 1.7B** | `XHToken/Spark-X2.6-1.7B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q8_0` | 2 GB / 4 GB | Spark、端侧、Agent、轻量 |
 
 > RWKV-7 G1 六个尺寸：1.5B / 2.9B / 7.2B / 13.3B 取自官方 GGUF 合集 `shoumenchougou/rwkv7-gxx-gguf` 的 **G1n** 仓库
 > （`shoumenchougou/RWKV7-G1n-*-GGUF`，ctx 65536）；0.1B / 0.4B 为 **G1d**（ctx 8192），由 Ai00-X 官方仓库

@@ -96,6 +96,38 @@ The main engine also carries two general capabilities:
 | Embeddings / multimodal | `embed` | **EmbeddingGemma 2** (`gemma-embedding2`) + Gemma4V (mmproj) | `POST /v1/embeddings` (OpenAI shape; string or `{prompt_string, multimodal_data}`); text / image embeddings |
 | GUI detection / OCR | `gui-parse` / `gui-pack` | **UITag + ScreenParser (YOLO) + PP-OCRv5 Mobile** (`ai00-gui-v3-f16.gguf`) | In-process CUDA / Vulkan inference, no NCNN / Python dependency; `--stream` keeps models resident with incremental region inference; see [GUI-Vulkan.md](../GUI-Vulkan.md) |
 
+### 1.4 MiniCPM-o 5.5 omni-modal (`ai00-omni`)
+
+| Component | File (`openbmb/MiniCPM-o-5_5-gguf`) | Notes |
+|---|---|---|
+| Text trunk | `MiniCPM-o-5_5-Q4_K_M.gguf` | `qwen35moe` (35B-A3B: 40 layers / 256 experts, 8 active / hidden 2048 / 256K ctx), loaded by the main engine `qwen35moe` path with M-RoPE |
+| Vision | `vision/MiniCPM-o-5_5-vision-F16.gguf` | `minicpmo5` projector (SigLIP2 + Resampler) with llava-uhd tiling (`--mmproj`) |
+| Audio input | `audio/MiniCPM-o-5_5-audio-F16.gguf` | Whisper encoder + 2048-d projector (`--audio-mmproj`), 10 tokens/s, 1 s chunked causal attention |
+| Speech output | `tts/MiniCPM-o-5_5-tts-F16.gguf` + `tts/MiniCPM-o-5_5-projector-F16.gguf` + `token2wav-gguf/` | Talker (20-layer Llama-768, 6562-code codec) + Token2Wav (Conformer encoder + 5-step DiT flow matching + causal HiFT vocoder); default voice from `prompt_cache.gguf` (built from `default_ref_audio.wav`) |
+| Full duplex | same | TDM 1 s units, `<unit>` / `<user_audio_slot>` / `<ai_spoken_slot>` slot protocol, `<|listen|>` / `<|speak|>` decisions, cross-unit streaming Talker + Token2Wav |
+
+```bash
+# Single-turn chat: text / image / audio understanding
+ai00-omni chat --model MiniCPM-o-5_5-Q4_K_M.gguf \
+  --mmproj vision/MiniCPM-o-5_5-vision-F16.gguf \
+  --audio-mmproj audio/MiniCPM-o-5_5-audio-F16.gguf \
+  --image photo.jpg --audio question.wav --prompt "Describe the image and repeat the audio." --gpu
+
+# Speech output (TTS): --speak writes a 24 kHz mono WAV
+ai00-omni chat --model MiniCPM-o-5_5-Q4_K_M.gguf --audio-mmproj audio/MiniCPM-o-5_5-audio-F16.gguf \
+  --prompt "Introduce yourself in one sentence." --speak \
+  --tts tts/MiniCPM-o-5_5-tts-F16.gguf --tts-projector tts/MiniCPM-o-5_5-projector-F16.gguf \
+  --token2wav token2wav-gguf --ref-audio default_ref_audio.wav --out-wav reply.wav --gpu
+
+# Full-duplex TDM session: input is sliced into 1 s units; prints listen/speak decisions, text and streamed WAV
+ai00-omni duplex --model MiniCPM-o-5_5-Q4_K_M.gguf --audio-mmproj audio/MiniCPM-o-5_5-audio-F16.gguf \
+  --tts tts/MiniCPM-o-5_5-tts-F16.gguf --tts-projector tts/MiniCPM-o-5_5-projector-F16.gguf \
+  --token2wav token2wav-gguf --audio question.wav --out-wav stream.wav --gpu --trailing-silence 2
+```
+
+- Limits: speech output and full duplex are exposed through the standalone `ai00-omni` CLI (not the `serve` HTTP API yet); token2wav runs ~0.5x real-time on CPU; the duplex session is audio-only (no vision units, tool-calling / FC protocol or WebSocket server yet), and the offline CLI re-encodes the accumulated PCM per unit (real-time serving needs incremental encoder KV cache).
+- Details and benchmarks: `参考/2027-01-01-ai00-engine-MiniCPM-o-5_5全模态支持-实施计划.md`.
+
 ## 2. Choosing a quantization
 
 | Use case | Recommended | Notes |
@@ -123,8 +155,8 @@ The main engine also carries two general capabilities:
 
 The catalog lives in [library/gguf.json](../../library/gguf.json) in this repository (embedded at compile time as
 `serve::LIBRARY`). It lists only verified repositories primarily supported by this engine and drops everything older than
-Qwen3.8-Flash-Next. Current entries (**25**), grouped by `sections`: **RWKV-7 G1d / G1n Series** (6) → **Embedding Models** (1)
-→ **MoE Models** (12) → **Other LLMs** (6):
+Qwen3.8-Flash-Next. Current entries (**26**), grouped by `sections`: **RWKV-7 G1d / G1n Series** (6) → **Embedding Models** (1)
+→ **MoE Models** (13) → **Other LLMs** (6):
 
 | # | Section | Model | Repository | Recommended quant | Available quants | Recommended VRAM / RAM | Tags |
 |---:|---|---|---|---:|---|---|---|
@@ -140,19 +172,20 @@ Qwen3.8-Flash-Next. Current entries (**25**), grouped by `sections`: **RWKV-7 G1
 | 10 | MoE Models | **GLM-5.3-Flash** | `unsloth/GLM-5.3-Flash-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 256 GB | MoE, Chinese, Agent |
 | 11 | MoE Models | **Gemma 4 26B-A4B IT** | `unsloth/gemma-4-26B-A4B-it-GGUF` | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB | MoE, Gemma 4, General |
 | 12 | MoE Models | **MiniCPM5 15B-A2.5B** | `openbmb/MiniCPM5-15B-A2.5B-GGUF` | `Q4_K_M` | `Q4_K_M` | 12 GB / 16 GB | MoE, Official, Lightweight High Throughput |
-| 13 | MoE Models | **Mistral 5 Nano (NemoChonk 95B-A7B)** | `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` | `UD-Q2_K_XL` | `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 64 GB | MoE, Mistral 5, NemoChonk, 1M Context, Reasoning Effort, MTP Spec |
-| 14 | MoE Models | **Recursive Flint 1.1 (40B-A2.5B)** | `unsloth/flint-v1.1-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q6_K_XL` / `Q8_0` | 24 GB / 64 GB | MoE, Coding Agent, Long Context |
-| 15 | MoE Models | **Inkling 2 Mini (26.4B-A3.4B)** | `unsloth/Inkling-2-Mini-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_M` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 32 GB | MoE, Multimodal, Looped, 1M Context |
-| 16 | MoE Models | **Raon-1 mini (28.8B-A4.3B)** | `KRAFTON/Raon-1-mini-gguf` | `Q4_K_M` | `IQ4_XS` / `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 24 GB / 32 GB | MoE, Korean, Long Context, Official |
-| 17 | MoE Models | **Kolibri 1.1 (75B-A3.4B)** | `Aleph-Alpha/Kolibri-1.1-GGUF` | `Q4_K_M` | `IQ1_M` / `IQ2_XXS` / `IQ2_XS` / `Q3_K_M` / `IQ4_XS` / `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 48 GB / 64 GB | MoE, German, Sparse Attention, Long Context |
-| 18 | MoE Models | **GigaChat 4 37B-A4B** | `ai-sage/GigaChat4-37B-A4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q6_K` / `Q8_0` | 24 GB / 32 GB | MoE, Russian, 1M Context, Non-commercial |
-| 19 | MoE Models | **Hy4-flash (220B-A12B)** | `AngelSlim/Hy4-flash-GGUF` | `Q4_K_M` | `IQ2_AH` / `Q3_K` / `SPARK-4Bit` / `Q4_K_M` | 160 GB / 256 GB | MoE, 1M Context, Very Large, Server-Class |
-| 20 | Other LLMs | **Qwen3.8-Flash-Next** | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB | Flagship, Agent, Long Context |
-| 21 | Other LLMs | **Qwen3.8-27B** | `cgisky/ai00-x-gguf` (`llm/Qwen3.8-27B/`) | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB | Official, Qwen3.8, Agent, Long Context |
-| 22 | Other LLMs | **Muse Glimmer 1.5 30B** | `unsloth/Muse-Glimmer-1.5-30B-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q6_K_XL` / `Q8_0` | 24 GB / 32 GB | Dense, Multimodal, DFlash2, Reasoning Effort |
-| 23 | Other LLMs | **SenseNova-Loop 9B** | `sensenova/SenseNova-Loop-9B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q8_0` | 8 GB / 16 GB | Multimodal, Looped, Long Context, Official |
-| 24 | Other LLMs | **Spark-X2.6 4B** | `XHToken/Spark-X2.6-4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q8_0` | 4 GB / 8 GB | Spark, On-Device, Agent, Long Context |
-| 25 | Other LLMs | **Spark-X2.6 1.7B** | `XHToken/Spark-X2.6-1.7B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q8_0` | 2 GB / 4 GB | Spark, On-Device, Agent, Lightweight |
+| 13 | MoE Models | **MiniCPM-o 5.5 (Omni 35B-A3B)** | `openbmb/MiniCPM-o-5_5-gguf` | `Q4_K_M` | `Q4_K_M` | 24 GB / 32 GB | MoE, Official, Omni-modal, Vision, Speech, Full-duplex, 35B-A3B |
+| 14 | MoE Models | **Mistral 5 Nano (NemoChonk 95B-A7B)** | `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF` | `UD-Q2_K_XL` | `UD-IQ2_XXS` / `UD-Q2_K_XL` / `UD-IQ3_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 64 GB | MoE, Mistral 5, NemoChonk, 1M Context, Reasoning Effort, MTP Spec |
+| 15 | MoE Models | **Recursive Flint 1.1 (40B-A2.5B)** | `unsloth/flint-v1.1-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q6_K_XL` / `Q8_0` | 24 GB / 64 GB | MoE, Coding Agent, Long Context |
+| 16 | MoE Models | **Inkling 2 Mini (26.4B-A3.4B)** | `unsloth/Inkling-2-Mini-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_M` / `UD-Q4_K_XL` / `UD-Q8_K_XL` | 24 GB / 32 GB | MoE, Multimodal, Looped, 1M Context |
+| 17 | MoE Models | **Raon-1 mini (28.8B-A4.3B)** | `KRAFTON/Raon-1-mini-gguf` | `Q4_K_M` | `IQ4_XS` / `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 24 GB / 32 GB | MoE, Korean, Long Context, Official |
+| 18 | MoE Models | **Kolibri 1.1 (75B-A3.4B)** | `Aleph-Alpha/Kolibri-1.1-GGUF` | `Q4_K_M` | `IQ1_M` / `IQ2_XXS` / `IQ2_XS` / `Q3_K_M` / `IQ4_XS` / `Q4_K_M` / `Q5_K_M` / `Q6_K` / `Q8_0` | 48 GB / 64 GB | MoE, German, Sparse Attention, Long Context |
+| 19 | MoE Models | **GigaChat 4 37B-A4B** | `ai-sage/GigaChat4-37B-A4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q6_K` / `Q8_0` | 24 GB / 32 GB | MoE, Russian, 1M Context, Non-commercial |
+| 20 | MoE Models | **Hy4-flash (220B-A12B)** | `AngelSlim/Hy4-flash-GGUF` | `Q4_K_M` | `IQ2_AH` / `Q3_K` / `SPARK-4Bit` / `Q4_K_M` | 160 GB / 256 GB | MoE, 1M Context, Very Large, Server-Class |
+| 21 | Other LLMs | **Qwen3.8-Flash-Next** | `unsloth/Qwen3.8-Flash-Next-GGUF` | `UD-Q4_K_XL` | `UD-Q4_K_XL` | 48 GB / 128 GB | Flagship, Agent, Long Context |
+| 22 | Other LLMs | **Qwen3.8-27B** | `cgisky/ai00-x-gguf` (`llm/Qwen3.8-27B/`) | `UD-Q4_K_M` | `UD-Q4_K_M` | 24 GB / 32 GB | Official, Qwen3.8, Agent, Long Context |
+| 23 | Other LLMs | **Muse Glimmer 1.5 30B** | `unsloth/Muse-Glimmer-1.5-30B-GGUF` | `UD-Q4_K_XL` | `UD-IQ2_XXS` / `UD-Q3_K_XL` / `UD-Q4_K_XL` / `UD-Q5_K_XL` / `UD-Q6_K_XL` / `Q8_0` | 24 GB / 32 GB | Dense, Multimodal, DFlash2, Reasoning Effort |
+| 24 | Other LLMs | **SenseNova-Loop 9B** | `sensenova/SenseNova-Loop-9B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q5_K_M` / `Q8_0` | 8 GB / 16 GB | Multimodal, Looped, Long Context, Official |
+| 25 | Other LLMs | **Spark-X2.6 4B** | `XHToken/Spark-X2.6-4B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q8_0` | 4 GB / 8 GB | Spark, On-Device, Agent, Long Context |
+| 26 | Other LLMs | **Spark-X2.6 1.7B** | `XHToken/Spark-X2.6-1.7B-GGUF` | `Q4_K_M` | `Q4_K_M` / `Q8_0` | 2 GB / 4 GB | Spark, On-Device, Agent, Lightweight |
 
 > RWKV-7 G1 comes in two groups: 1.5B / 2.9B / 7.2B / 13.3B use the official GGUF collection `shoumenchougou/rwkv7-gxx-gguf`
 > (**G1n**, `shoumenchougou/RWKV7-G1n-*-GGUF`, ctx 65536); 0.1B / 0.4B are **G1d** (ctx 8192), self-maintained in the Ai00-X

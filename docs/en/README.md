@@ -49,7 +49,7 @@ the **own path** (each module's own forward / server: one request at a time, mos
 - **Qwen family (main engine)**: Qwen3 / Qwen3-MoE / Qwen3-VL, Qwen3-Next, Qwen3.5 / Qwen3.6 / Qwen3.8-27B, Qwen4 35B-A3B, Qwen3.8-Flash-Next, Recursive Flint 1.1, SenseNova-Loop-9B, MiniCPM5 15B-A2.5B, Spark-X2.6 1.7B / 4B.
 - **Own-path MoE and hybrid architectures**: Gemma 4, GLM-5.3-Flash, DeepSeek-V4.1-Flash-1214, Hy4-flash, Kolibri 1.1, GigaChat 4 37B-A4B, Inkling 2 Mini, Raon-1 mini, Mistral 5 Nano (NemoChonk 95B-A7B), Muse Glimmer 1.5 30B, Kaze-T1.
 
-The built-in library [library/gguf.json](../../library/gguf.json) currently holds **25 entries** (RWKV-7 G1 series first →
+The built-in library [library/gguf.json](../../library/gguf.json) currently holds **26 entries** (RWKV-7 G1 series first →
 embedding models → MoE models → other LLMs), each with recommended quant, all available quants, recommended VRAM / RAM and a
 hardware note; one-click view / download in the Console.
 
@@ -58,6 +58,7 @@ hardware note; one-click view / download in the Console.
 - **Vision**: the main engine and Gemma 4 / DeepSeek-V4.1 / Inkling 2 / Muse Glimmer / SenseNova-Loop etc. take a `--mmproj` projector (multi-image chat, screenshot understanding; Qwen3-VL also takes video via `--video`).
 - **ASR**: `ai00-engine asr --model-dir <dir> [--gpu]`; `POST /v1/asr` takes 16 kHz mono f32le PCM and returns `{"text": ...}`; supports Qwen3-ASR-0.6B / 1.7B (Q8_0 / BF16) with their mmproj and **TinyASR** (auto-enabled when `<model-dir>` holds `.tzf` / `.tzf.gz` language packs; on-device multilingual INT4, CPU-only, optional tinylid language identification and tinypar paragraphing; `AI00_ASR_ENGINE=tinyasr|qwen` forces the backend).
 - **TTS**: `ai00-engine tts --model-dir <dir> [--quant q4_k_m] [--gpu]` returns 24 kHz mono f32le PCM, streamed with `stream=true`; supports Qwen3-TTS 1.7B (952 official voices) and **mili-tts** (auto-enabled when `<model-dir>/mili/` holds a trunk GGUF; bilingual zh-en FiLM voices + standalone Chinese voices, CPU backend, `GET /v1/voices` voice list and `GET /` audition page).
+- **Omni-modal (MiniCPM-o 5.5)**: `ai00-omni chat` handles text / image / audio understanding and `--speak` speech synthesis (Talker TTS + Token2Wav, 24 kHz WAV); `ai00-omni duplex` runs 1 s-unit TDM full-duplex sessions (listen/speak decisions, streamed speech).
 - **Embeddings / multimodal**: `embed` serves EmbeddingGemma 2 + Gemma4V (OpenAI `/v1/embeddings` shape, supporting `{prompt_string, multimodal_data}`).
 - **GUI detection / OCR**: `gui-parse` / `gui-pack` run UITag, ScreenParser and PP-OCRv5 Mobile on the engine's own CUDA / Vulkan kernels with no NCNN or Python; see [GUI-Vulkan.md](../GUI-Vulkan.md).
 
@@ -74,7 +75,7 @@ and Spark (`spark2_5`) adapted; flags, limits and observability are in [KVMEM.md
 - **Web Console** (`/`): modern dark/light console with **Chinese / English i18n switching** — Overview (model/resources/recent throughput), Models (**Library**, **Voice Models**, **Downloaded**, load by path, recommended VRAM / RAM on every model), **ASR demo page** (upload or record audio → transcript), **TTS demo page** (official preset voices, style instruction, playback and WAV export), Playground (real `/v1/chat/completions` calls), RWKV Lab, **Docs page** (bundled zh/en README / USAGE / MODELS / API), and System & Connection.
 - **Ai00-X official voice library (ASR / TTS)**: one-click install and management of our own speech models under Models → Voice Models ([`library/audio.json`](../../library/audio.json), hosted at the official repository `cgisky/ai00-x-gguf`): Qwen3-ASR 0.6B Q8_0 (~0.99 GB), TinyASR Multilingual (5 INT4 language packs + Silero VAD / tinylid / tinypar, ~192 MB, taken from upstream `TelegramMessenger/TinyASR`) and Qwen3-TTS 1.7B Q4_K_M (~1.76 GB with talker / predictor / assets, shared mtmd decoder, tokenizer and **952 curated preset voices** packed as `preset_speakers.zip`). The demo pages start/stop local voice services, transcribe/synthesize, play audio and export WAV.
 - **GGUF library and downloads**:
-  - Built-in [library/gguf.json](../../library/gguf.json) catalog (25 entries), grouped by `sections`: **RWKV-7 G1 series first** (0.1B / 0.4B as G1d, 1.5B / 2.9B / 7.2B / 13.3B as G1n, each in `Q4_K_M` / `Q8_0`, plus `Q6_K` for 7.2B / 13.3B) → **Embedding Models** (EmbeddingGemma 2) → **MoE Models** (Qwen4, DeepSeek-V4.1, GLM-5.3, Gemma 4, MiniCPM5, Mistral 5 Nano, Flint, Inkling 2, Raon-1, Kolibri 1.1, GigaChat 4, Hy4-flash) → **Other LLMs** (Qwen3.8-Flash-Next / Qwen3.8-27B, Muse Glimmer 1.5, SenseNova-Loop, Spark-X2.6); supports search, All / Official / MoE / provider filters, and recommended-quant ordering (`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`).
+  - Built-in [library/gguf.json](../../library/gguf.json) catalog (26 entries), grouped by `sections`: **RWKV-7 G1 series first** (0.1B / 0.4B as G1d, 1.5B / 2.9B / 7.2B / 13.3B as G1n, each in `Q4_K_M` / `Q8_0`, plus `Q6_K` for 7.2B / 13.3B) → **Embedding Models** (EmbeddingGemma 2) → **MoE Models** (Qwen4, DeepSeek-V4.1, GLM-5.3, Gemma 4, MiniCPM5, Mistral 5 Nano, Flint, Inkling 2, Raon-1, Kolibri 1.1, GigaChat 4, Hy4-flash) → **Other LLMs** (Qwen3.8-Flash-Next / Qwen3.8-27B, Muse Glimmer 1.5, SenseNova-Loop, Spark-X2.6); supports search, All / Official / MoE / provider filters, and recommended-quant ordering (`UD-Q4_K_M` / `UD-Q4_K_XL` / `Q4_K_M`).
   - Enter a Hugging Face `owner/name` or URL to list `.gguf` files and download with progress / size / speed, cancellation, and automatic whole-group download for sharded models; supports `HF_ENDPOINT` mirrors (e.g. `https://hf-mirror.com`).
   - **Downloaded management**: search, total size, load/unload, and one-click deletion of GGUF files inside the models folder (`POST /api/models/delete`; unload a running model first; empty repo subfolders are cleaned up automatically).
   - "Add to library" saves custom repos in `ai00-library.json` under the models folder (preserved across upgrades).
@@ -169,7 +170,7 @@ See [USAGE.md](USAGE.md) for common commands and key flags, [MODELS.md](MODELS.m
 ### GGUF library and downloads
 
 - The Console's Models page groups models by type into three tabs: **LLM Library**, **Voice Models** and **Downloaded** (ready to extend with image / video types later); the whole UI switches between Chinese and English (i18n).
-- **LLM Library** ([`library/gguf.json`](../../library/gguf.json), 25 entries): grouped by `sections` (**RWKV-7 G1d / G1n Series / Embedding Models / MoE Models / Other LLMs**); every card shows **Official / MoE badges**, the recommended quant, all available quants, **recommended VRAM / RAM**, hardware note and tags.
+- **LLM Library** ([`library/gguf.json`](../../library/gguf.json), 26 entries): grouped by `sections` (**RWKV-7 G1d / G1n Series / Embedding Models / MoE Models / Other LLMs**); every card shows **Official / MoE badges**, the recommended quant, all available quants, **recommended VRAM / RAM**, hardware note and tags.
 - **Voice Models** ([`library/audio.json`](../../library/audio.json)): speech library, rendered in **Speech Recognition (ASR)** / **Text to Speech (TTS)** sections inside the tab; Qwen3-ASR, TinyASR (multilingual INT4 CPU packs from upstream `TelegramMessenger/TinyASR`), Qwen3-TTS and 952 curated voices (packed as a zip), with progress / cancel / reinstall / delete, and installed models are ready for the ASR / TTS demo pages.
 - **Download**: enter a Hugging Face `owner/name` or URL to query and download; sharded models are downloaded as a group; set `HF_ENDPOINT=https://hf-mirror.com` for mirrors.
 - **Downloaded**: shows the models folder, count and total size; supports search, load/unload, load by path, and deletion (`POST /api/models/delete`).
@@ -227,7 +228,7 @@ src/
   web/console.html     Embedded Web Console (single page, no framework, dark/light)
   web/index.html       Classic chat workspace (embedded)
   web/fonts/           Self-hosted Geist / Geist Mono fonts (SIL OFL 1.1)
-library/gguf.json      Built-in GGUF model library catalog (25 entries with recommended VRAM / RAM and hardware notes)
+library/gguf.json      Built-in GGUF model library catalog (26 entries with recommended VRAM / RAM and hardware notes)
 library/audio.json     Built-in Ai00-X official voice library (ASR / TTS + preset voices)
 docs/zh/               Chinese documentation (README / USAGE / MODELS / API / KVMEM / THANKS)
 docs/en/               English documentation (README / USAGE / MODELS / API / KVMEM / THANKS)
