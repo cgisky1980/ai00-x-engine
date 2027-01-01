@@ -9,7 +9,7 @@ use std::path::Path;
 
 /// The projector graph named by `clip.projector_type`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProjectorKind { Qwen3Vl, Gemma4V, Gemma4Uv, Glm4V, Inkling2V, DeepSeek41V, MuseGlimmer, MiniCpmO5 }
+pub enum ProjectorKind { Qwen3Vl, Gemma4V, Gemma4Uv, Glm4V, Inkling2V, DeepSeek41V, MuseGlimmer }
 
 impl ProjectorKind {
     pub fn from_name(s: &str) -> Option<Self> {
@@ -21,7 +21,6 @@ impl ProjectorKind {
             "inkling2v" => Self::Inkling2V,
             "deepseek41v" => Self::DeepSeek41V,
             "muse-glimmer-1.5" => Self::MuseGlimmer,
-            "minicpmo5" => Self::MiniCpmO5,
             _ => return None,
         })
     }
@@ -61,8 +60,6 @@ pub struct ClipConfig {
     pub image_min_pixels: usize,
     pub image_max_pixels: usize,
     pub deepstack: Vec<bool>,
-    /// `minicpmo5`: last ViT layer before the window-attention merger (`clip.vision.wa_layer_indexes[0]`).
-    pub insert_layer: usize,
 }
 
 impl ClipConfig {
@@ -92,22 +89,13 @@ impl ClipConfig {
         let mut n_merge = match kind {
             ProjectorKind::Qwen3Vl | ProjectorKind::Glm4V | ProjectorKind::Inkling2V | ProjectorKind::MuseGlimmer => opt_u("clip.vision.spatial_merge_size").unwrap_or(2),
             ProjectorKind::Gemma4V | ProjectorKind::Gemma4Uv | ProjectorKind::DeepSeek41V => opt_u("clip.vision.projector.scale_factor").unwrap_or(3),
-            ProjectorKind::MiniCpmO5 => opt_u("clip.vision.projector.scale_factor").unwrap_or(4),
         };
         if kind == ProjectorKind::Gemma4Uv {
             // The unified variant folds the 3x3 merge into a larger conv patch and has no separate merge.
             patch_size *= n_merge;
             n_merge = 1;
         }
-        // MiniCPM-o 5.5's vision GGUF leaves projection_dim at 0; the final merger (`mm.down`) names the width.
-        let projection_dim = match kind {
-            ProjectorKind::MiniCpmO5 if opt_u("clip.vision.projection_dim").unwrap_or(0) == 0 => {
-                let t = g.tensors.get("mm.down.weight").context("minicpmo5: missing tensor mm.down.weight")?;
-                anyhow::ensure!(t.dims.len() >= 2, "minicpmo5: mm.down.weight has {} dims", t.dims.len());
-                t.dims[1] as usize
-            }
-            _ => u("clip.vision.projection_dim")?,
-        };
+        let projection_dim = u("clip.vision.projection_dim")?;
         let eps = g.get("clip.vision.attention.layer_norm_epsilon")?.as_f32().context("clip.vision.attention.layer_norm_epsilon")?;
         let image_mean = arr3_f32(g, "clip.vision.image_mean")?;
         let image_std = arr3_f32(g, "clip.vision.image_std")?;
@@ -129,7 +117,6 @@ impl ClipConfig {
             ProjectorKind::Glm4V => (true, MergeKind::PatchConv, 10_000.0),
             ProjectorKind::DeepSeek41V => (true, MergeKind::Unfold, 10_000.0),
             ProjectorKind::MuseGlimmer => (false, MergeKind::None, 10_000.0),
-            ProjectorKind::MiniCpmO5 => (false, MergeKind::None, 10_000.0),
         };
         let patch_area = patch_size * patch_size * n_merge * n_merge;
         let (min_tok, max_tok) = match kind {
@@ -156,11 +143,6 @@ impl ClipConfig {
         };
         let d_head = if n_head > 0 { n_embd / n_head } else { 0 };
         anyhow::ensure!(n_head == 0 || n_embd % n_head == 0, "clip: embedding_length {n_embd} is not divisible by head_count {n_head}");
-        let insert_layer = match kind {
-            ProjectorKind::MiniCpmO5 => g.meta.get("clip.vision.wa_layer_indexes").and_then(|v| v.as_arr())
-                .and_then(|a| a.first()).and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(6).min(n_layer.saturating_sub(1)),
-            _ => 0,
-        };
         Ok(ClipConfig {
             kind,
             ffn,
@@ -186,7 +168,6 @@ impl ClipConfig {
             image_min_pixels,
             image_max_pixels,
             deepstack,
-            insert_layer,
         })
     }
 
@@ -217,9 +198,7 @@ impl ClipModel {
         if !has_embedded_vision(&g) {
             let arch = g.meta.get("general.architecture").and_then(Value::as_str).unwrap_or_default();
             anyhow::ensure!(arch == "clip", "{}: not a CLIP projector (architecture {arch})", path.display());
-            // MiniCPM-o 5.5's vision file (`clip.projector_type=minicpmo5`) carries no `general.type`.
-            anyhow::ensure!(g.meta.get("general.type").and_then(Value::as_str) == Some("mmproj")
-                || g.meta.contains_key("clip.projector_type"),
+            anyhow::ensure!(g.meta.get("general.type").and_then(Value::as_str) == Some("mmproj"),
                 "{}: general.type is not mmproj", path.display());
         }
         let cfg = ClipConfig::from_gguf(&g)?;

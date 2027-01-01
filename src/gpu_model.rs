@@ -1959,15 +1959,7 @@ impl<'a> GpuModel<'a> {
             Some(c)
         } else if c.is_moe() {
             // STRATA_EXPERT_MB sets the expert slot budget explicitly (0: no slots, every expert on the CPU, which the
-            // split test relies on); STRATA_EXPERT_FRAC (0..=1) takes a fraction of the total expert bytes; otherwise
-            // use free VRAM minus margin.
-            let frac_budget = std::env::var("STRATA_EXPERT_FRAC")
-                .ok()
-                .and_then(|v| v.parse::<f64>().ok())
-                .map(|f| {
-                    let total = crate::expert_cache::total_expert_bytes(m, range.clone()).unwrap_or(0);
-                    (total as f64 * f.clamp(0.0, 1.0)) as usize
-                });
+            // split test relies on); otherwise use free VRAM minus margin.
             let budget = match std::env::var("STRATA_EXPERT_MB")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
@@ -1975,11 +1967,6 @@ impl<'a> GpuModel<'a> {
                 Some(mb) => {
                     crate::say!("note: STRATA_EXPERT_MB={mb} override active (reported free device heap: {} MB)", free1 >> 20);
                     mb << 20
-                }
-                None if frac_budget.is_some() => {
-                    let bytes = frac_budget.unwrap_or(0);
-                    crate::say!("note: STRATA_EXPERT_FRAC budget {} MB for routed experts (reported free device heap: {} MB)", bytes >> 20, free1 >> 20);
-                    bytes
                 }
                 // The buffers that follow the slots have no budget: without their room the slots end at the margin
                 // and the check below refuses by a few MB (Qwen3.6 on HIP at 512 MB, once the dense weights stopped

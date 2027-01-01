@@ -40,7 +40,7 @@
 | **原生 RWKV-7** | 不只是"能跑" | 直接加载 RWKV-7 GGUF（F16 / Q8_0 / Q4_K / Q5_K / Q6_K 等），CPU 与 CUDA / Vulkan GPU 前向，多槽批量解码、`bench-rwkv` 基准、`features` / `hidden` 隐藏特征与情绪特征接口。 |
 | **多架构原生加载** | 20+ 架构 | 两条路径：主引擎统一前向（Qwen3 / Qwen3.5 / Qwen4 / Qwen3.8、Flint、SenseNova-Loop、MiniCPM5、Spark 等，支持多槽并发 / KV 量化 / 推测解码 / KVMem）与各家族的独立路径（Gemma 4、GLM-5.3、DeepSeek-V4.1、Hy4、Kolibri 1.1、GigaChat 4、Inkling 2、Raon-1、Muse Glimmer、NemoChonk、Kaze-T1）。 |
 | **MoE 专家调度** | 大模型也能本地跑 | 专家缓存、CPU / GPU 混合专家放置、固定专家预算、多卡按显存切分，`calibrate` 自动测出本机最优配置。 |
-| **多模态与语音** | 看得见，也听得见 | 视觉模型（`--mmproj`）支持多图对话、截图与视频理解；Qwen3-ASR 与 TinyASR（端侧多语言超轻量 CPU）识别；Qwen3-TTS（952 音色）与 mili-tts（中英双语 FiLM 音色 + 独立中文音色）合成；`embed` 提供文本 / 多模态向量；`gui-parse` 提供进程内 GUI 检测与 PP-OCRv5 识别；`ai00-omni` 支持 MiniCPM-o 5.5 全模态（图像 / 音频理解、语音合成与全双工会话）。 |
+| **多模态与语音** | 看得见，也听得见 | 视觉模型（`--mmproj`）支持多图对话、截图与视频理解；Qwen3-ASR 与 TinyASR（端侧多语言超轻量 CPU）识别；Qwen3-TTS（952 音色）与 mili-tts（中英双语 FiLM 音色 + 独立中文音色）合成；`embed` 提供文本 / 多模态向量；`gui-parse` 提供进程内 GUI 检测与 PP-OCRv5 识别。 |
 | **OpenAI 兼容** | 即插即用 | `/v1/chat/completions`（流式 / 非流式）、`/v1/models`、Anthropic 形状 `/v1/messages`、MCP 工具调用、前缀缓存、`--parallel` 并发槽位与 `--router` 多模型路由；`--kvmem` 提供超长上下文工作区虚拟化。 |
 | **单文件零依赖** | 开箱即用 | 一个 `ai00-engine` 可执行文件；CUDA 内核由 NVRTC 运行时编译并缓存（无需 CUDA 编译链），无 NVRTC 自动回退 Vulkan，另有 CPU 回退。 |
 | **可复用 Rust 库** | 嵌入你的应用 | 同一仓库产出 `ai00_engine` 库 crate，桌面客户端与其他 Rust 工程可直接引用。 |
@@ -84,7 +84,7 @@
 
 <p align="center">
   <img src="docs/media/console-models.png" width="920" alt="Model library in Web Console">
-  <br><sub>大模型库：RWKV-7 G1 全系列置顶，收录向量、MoE 与其他新款大模型（共 26 条），以及 Ai00-X 语音模型与 TinyASR 端侧轻量 ASR。</sub>
+  <br><sub>大模型库：RWKV-7 G1 全系列置顶，收录向量、MoE 与其他新款大模型（共 25 条），以及 Ai00-X 语音模型与 TinyASR 端侧轻量 ASR。</sub>
 </p>
 
 其余页面还包括：**语音识别 ASR**（上传 / 录音转写）、**语音合成 TTS**（952 个官方音色、语气指令、试听与导出 WAV）、**说明文档**（内嵌中英文 Markdown）、**系统与连接**（API Key、端点与运行信息）。
@@ -93,7 +93,7 @@
 
 ## 支持模型 · Models
 
-完整架构支持矩阵（20+ 架构的 `general.architecture`、模态、推理强度、采样 / 并发限制）、量化建议与 26 条内置模型库见
+完整架构支持矩阵（20+ 架构的 `general.architecture`、模态、推理强度、采样 / 并发限制）、量化建议与 25 条内置模型库见
 [模型与模型库](docs/zh/MODELS.md)（[English](docs/en/MODELS.md)）。内置目录在 [library/gguf.json](library/gguf.json)（大模型）
 与 [library/audio.json](library/audio.json)（语音），Console 内一键查看 / 下载。按类别速览：
 
@@ -101,7 +101,7 @@
 |---|---|---|
 | **RWKV-7** | G1d 0.1B / 0.4B、G1n 1.5B / 2.9B / 7.2B / 13.3B、G1M 3B | 原生批量解码（int8 Tensor Core IMMA）、`bench-rwkv`、`features` / `hidden`、Console「RWKV 实验室」 |
 | **Qwen 系列**（主引擎） | Qwen3 / Qwen3-MoE / Qwen3-VL、Qwen3-Next、Qwen3.5 / Qwen3.6 / Qwen3.8-27B、Qwen4 35B-A3B、Qwen3.8-Flash-Next、Recursive Flint 1.1、SenseNova-Loop-9B | 多槽并发、KV 量化、MTP / DFlash / EAGLE3 推测解码、KVMem（Qwen4 / Spark）、工具调用与推理强度 |
-| **MoE 与混合架构** | Qwen4 35B-A3B、DeepSeek-V4.1-Flash-1214、GLM-5.3-Flash、Gemma 4 26B-A4B IT、MiniCPM5 15B-A2.5B、MiniCPM-o 5.5（Omni 35B-A3B）、Mistral 5 Nano（NemoChonk 95B-A7B）、Inkling 2 Mini、Raon-1 mini、Kolibri 1.1、GigaChat 4 37B-A4B、Hy4-flash | 专家缓存、CPU / GPU 混合专家放置、固定专家预算、多卡按显存切分；部分支持图像输入、DSpark / DFlash 草稿与推理强度档位 |
+| **MoE 与混合架构** | Qwen4 35B-A3B、DeepSeek-V4.1-Flash-1214、GLM-5.3-Flash、Gemma 4 26B-A4B IT、MiniCPM5 15B-A2.5B、Mistral 5 Nano（NemoChonk 95B-A7B）、Inkling 2 Mini、Raon-1 mini、Kolibri 1.1、GigaChat 4 37B-A4B、Hy4-flash | 专家缓存、CPU / GPU 混合专家放置、固定专家预算、多卡按显存切分；部分支持图像输入、DSpark / DFlash 草稿与推理强度档位 |
 | **端侧 / 轻量** | Spark-X2.6 1.7B / 4B、Kaze-T1 | 极低资源本地推理；Spark 支持 1M 上下文配置与 Spark 工具模板 |
 | **语音** | Qwen3-ASR 0.6B / 1.7B、TinyASR（端侧多语言 INT4，约 30–40 MiB/语言包，纯 CPU）、Qwen3-TTS 1.7B（952 音色）、mili-tts（中英双语 + 独立中文音色） | `asr` / `tts` 子命令与 Console 语音演示页 |
 | **向量 / 多模态** | EmbeddingGemma 2 + Gemma4V（`embed`）、`--mmproj` 视觉模型 | `/v1/embeddings`、图文对话 / 视频（Qwen3-VL）、多模态嵌入 |
