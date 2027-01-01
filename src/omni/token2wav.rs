@@ -1653,8 +1653,8 @@ impl Token2Wav {
     }
 }
 
-/// Write mono 16-bit PCM WAV.
-pub fn write_wav_mono16(path: &Path, samples: &[f32], sample_rate: u32) -> Result<()> {
+/// Encode mono 16-bit PCM WAV bytes.
+pub fn wav_mono16_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut buf = Vec::with_capacity(44 + samples.len() * 2);
     buf.extend_from_slice(b"RIFF");
@@ -1673,5 +1673,11 @@ pub fn write_wav_mono16(path: &Path, samples: &[f32], sample_rate: u32) -> Resul
         let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
         buf.extend_from_slice(&v.to_le_bytes());
     }
-    std::fs::write(path, buf).with_context(|| format!("writing {}", path.display()))
+    buf
+}
+
+/// Write mono 16-bit PCM WAV.
+pub fn write_wav_mono16(path: &Path, samples: &[f32], sample_rate: u32) -> Result<()> {
+    std::fs::write(path, wav_mono16_bytes(samples, sample_rate))
+        .with_context(|| format!("writing {}", path.display()))
 }

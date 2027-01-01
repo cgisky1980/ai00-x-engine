@@ -14,5 +14,5 @@ pub mod vision;
 
 pub use chat::{EncodedImage, GenResult, Omni};
 pub use duplex::{DuplexConfig, DuplexOmni, DuplexUnit};
-pub use token2wav::{Token2Wav, write_wav_mono16};
+pub use token2wav::{Token2Wav, wav_mono16_bytes, write_wav_mono16};
 pub use tts::{Talker, TtsSampling};

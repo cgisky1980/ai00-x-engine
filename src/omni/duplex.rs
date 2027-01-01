@@ -297,9 +297,20 @@ impl DuplexOmni {
         cfg: DuplexConfig,
     ) -> Result<DuplexOmni> {
         let omni = Omni::open(model, mmproj, Some(audio_mmproj), gpu, ctx, chunk)?;
-        let tokens = Tokens::from_tokenizer(&omni.tok)?;
         let talker = Talker::open(tts, tts_projector)?;
         let t2w = Token2Wav::open(token2wav_dir)?;
+        Self::from_parts(omni, talker, t2w, cfg)
+    }
+
+    /// Assemble a session from already opened modules (lets a host share the loaded model between duplex
+    /// and single-turn chat/TTS requests).
+    pub fn from_parts(
+        omni: Omni,
+        talker: Talker,
+        t2w: Token2Wav,
+        cfg: DuplexConfig,
+    ) -> Result<DuplexOmni> {
+        let tokens = Tokens::from_tokenizer(&omni.tok)?;
         let mut d = DuplexOmni {
             omni,
             tokens,
@@ -322,6 +333,14 @@ impl DuplexOmni {
         };
         d.prepare()?;
         Ok(d)
+    }
+
+    pub fn talker_mut(&mut self) -> &mut Talker {
+        &mut self.talker
+    }
+
+    pub fn token2wav_mut(&mut self) -> &mut Token2Wav {
+        &mut self.t2w
     }
 
     /// Reset the session: prefill the system prompt and reset all streaming state.
