@@ -20,20 +20,30 @@ const N_FFT: usize = 400;
 const N_BINS: usize = N_FFT / 2 + 1;
 const HOP: usize = 160;
 const MEL_PAD: usize = N_FFT / 2;
-/// Samples per 100 ms; the encoder pads every clip to a multiple of this.
-pub const PAD_UNIT: usize = 1600;
 /// One encoder pass covers at most 30 s (`encoder.positional_embedding` has 1500 conv frames).
 pub const MAX_CHUNK_SAMPLES: usize = 30 * SAMPLE_RATE;
+/// Chunked-attention width in 50 Hz encoder frames (1 s of audio, `audio_chunk_length=1.0`).
+const CHUNK_FRAMES: usize = 50;
 
 /// Rows of embeddings an encoded clip produces (the chat template reserves this many `<unk>` slots).
+/// Matches the reference processor: mel frames are `ceil(samples / 160)` per at-most-30 s chunk and the
+/// pooled tokens follow `(conv_frames - 5) / 5 + 1`.
 pub fn tokens_for_samples(n_samples: usize) -> usize {
     if n_samples == 0 {
         return 0;
     }
-    let padded = n_samples.div_ceil(PAD_UNIT) * PAD_UNIT;
-    let frames = padded / HOP;
-    let conv = (frames - 1) / 2 + 1;
-    if conv < 5 { 0 } else { (conv - 5) / 5 + 1 }
+    let mut total = 0;
+    let mut left = n_samples;
+    while left > 0 {
+        let chunk = left.min(MAX_CHUNK_SAMPLES);
+        let frames = chunk.div_ceil(HOP);
+        let conv = (frames - 1) / 2 + 1;
+        if conv >= 5 {
+            total += (conv - 5) / 5 + 1;
+        }
+        left -= chunk;
+    }
+    total
 }
 
 struct WhisperLayer {
@@ -77,15 +87,27 @@ pub struct WhisperEncoder {
 }
 
 fn meta_u(g: &Gguf, key: &str) -> Result<usize> {
-    let v = g.get(key).with_context(|| format!("audio encoder: missing {key}"))?;
-    Ok(v.as_u64().with_context(|| format!("audio encoder: {key} is not an integer"))? as usize)
+    let v = g
+        .get(key)
+        .with_context(|| format!("audio encoder: missing {key}"))?;
+    Ok(v.as_u64()
+        .with_context(|| format!("audio encoder: {key} is not an integer"))? as usize)
 }
 
 impl WhisperEncoder {
     pub fn open(path: &Path) -> Result<Self> {
-        let g: &'static Gguf = Box::leak(Box::new(Gguf::open(path).with_context(|| format!("opening {}", path.display()))?));
-        let arch = g.get("general.architecture").ok().and_then(|v| v.as_str()).unwrap_or_default();
-        ensure!(arch == "whisper", "audio encoder: unsupported architecture '{arch}' (expected whisper)");
+        let g: &'static Gguf = Box::leak(Box::new(
+            Gguf::open(path).with_context(|| format!("opening {}", path.display()))?,
+        ));
+        let arch = g
+            .get("general.architecture")
+            .ok()
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        ensure!(
+            arch == "whisper",
+            "audio encoder: unsupported architecture '{arch}' (expected whisper)"
+        );
         let n_layer = meta_u(g, "encoder_layers")?;
         let n_embd = meta_u(g, "d_model")?;
         let n_head = meta_u(g, "encoder_attention_heads")?;
@@ -93,8 +115,14 @@ impl WhisperEncoder {
         let n_mel = meta_u(g, "n_mel").unwrap_or(80);
         let n_bins = meta_u(g, "n_fft").unwrap_or(N_BINS);
         let pool_step = meta_u(g, "audio_pool_step").unwrap_or(5);
-        ensure!(n_head > 0 && n_embd % n_head == 0, "audio encoder: d_model {n_embd} is not divisible by {n_head} heads");
-        ensure!(n_bins == N_BINS, "audio encoder: filterbank has {n_bins} bins, expected {N_BINS}");
+        ensure!(
+            n_head > 0 && n_embd % n_head == 0,
+            "audio encoder: d_model {n_embd} is not divisible by {n_head} heads"
+        );
+        ensure!(
+            n_bins == N_BINS,
+            "audio encoder: filterbank has {n_bins} bins, expected {N_BINS}"
+        );
         let filters: Vec<f32> = g
             .get("filters")
             .context("audio encoder: missing filters metadata")?
@@ -103,32 +131,92 @@ impl WhisperEncoder {
             .iter()
             .map(|v| v.as_f32().unwrap_or(0.0))
             .collect();
-        ensure!(filters.len() == n_mel * n_bins, "audio encoder: filters has {} values, expected {}", filters.len(), n_mel * n_bins);
+        ensure!(
+            filters.len() == n_mel * n_bins,
+            "audio encoder: filters has {} values, expected {}",
+            filters.len(),
+            n_mel * n_bins
+        );
 
-        let conv1_w = f32_vec(g, "encoder.conv1.weight").context("audio encoder: encoder.conv1.weight")?;
-        let conv2_w = f32_vec(g, "encoder.conv2.weight").context("audio encoder: encoder.conv2.weight")?;
-        ensure!(conv1_w.len() == n_embd * n_mel * 3, "audio encoder: conv1 weight has {} values, expected {}", conv1_w.len(), n_embd * n_mel * 3);
-        ensure!(conv2_w.len() == n_embd * n_embd * 3, "audio encoder: conv2 weight has {} values, expected {}", conv2_w.len(), n_embd * n_embd * 3);
+        let conv1_w =
+            f32_vec(g, "encoder.conv1.weight").context("audio encoder: encoder.conv1.weight")?;
+        let conv2_w =
+            f32_vec(g, "encoder.conv2.weight").context("audio encoder: encoder.conv2.weight")?;
+        ensure!(
+            conv1_w.len() == n_embd * n_mel * 3,
+            "audio encoder: conv1 weight has {} values, expected {}",
+            conv1_w.len(),
+            n_embd * n_mel * 3
+        );
+        ensure!(
+            conv2_w.len() == n_embd * n_embd * 3,
+            "audio encoder: conv2 weight has {} values, expected {}",
+            conv2_w.len(),
+            n_embd * n_embd * 3
+        );
         let pos = f32_vec(g, "encoder.positional_embedding")?;
-        ensure!(pos.len() % n_embd == 0 && !pos.is_empty(), "audio encoder: positional_embedding shape");
+        ensure!(
+            pos.len() % n_embd == 0 && !pos.is_empty(),
+            "audio encoder: positional_embedding shape"
+        );
 
         let mut layers = Vec::with_capacity(n_layer);
         for i in 0..n_layer {
             let p = |s: &str| format!("encoder.blocks.{i}.{s}");
-            let w = |s: &str| -> Result<Tensor<'static>> { tensor(g, &p(s)).with_context(|| format!("audio encoder: {}", p(s))) };
-            let f = |s: &str| -> Result<Vec<f32>> { f32_vec(g, &p(s)).with_context(|| format!("audio encoder: {}", p(s))) };
+            let w = |s: &str| -> Result<Tensor<'static>> {
+                tensor(g, &p(s)).with_context(|| format!("audio encoder: {}", p(s)))
+            };
+            let f = |s: &str| -> Result<Vec<f32>> {
+                f32_vec(g, &p(s)).with_context(|| format!("audio encoder: {}", p(s)))
+            };
             let q_w = w("attn.query.weight")?;
             let k_w = w("attn.key.weight")?;
             let v_w = w("attn.value.weight")?;
             let o_w = w("attn.out.weight")?;
             let up_w = w("mlp.0.weight")?;
             let down_w = w("mlp.2.weight")?;
-            ensure!(q_w.cols == n_embd && q_w.rows == n_embd, "audio encoder: {} shape {}x{}", p("attn.query.weight"), q_w.cols, q_w.rows);
-            ensure!(k_w.cols == n_embd && k_w.rows == n_embd, "audio encoder: {} shape {}x{}", p("attn.key.weight"), k_w.cols, k_w.rows);
-            ensure!(v_w.cols == n_embd && v_w.rows == n_embd, "audio encoder: {} shape {}x{}", p("attn.value.weight"), v_w.cols, v_w.rows);
-            ensure!(o_w.cols == n_embd && o_w.rows == n_embd, "audio encoder: {} shape {}x{}", p("attn.out.weight"), o_w.cols, o_w.rows);
-            ensure!(up_w.cols == n_embd && up_w.rows == n_ff, "audio encoder: {} shape {}x{}", p("mlp.0.weight"), up_w.cols, up_w.rows);
-            ensure!(down_w.cols == n_ff && down_w.rows == n_embd, "audio encoder: {} shape {}x{}", p("mlp.2.weight"), down_w.cols, down_w.rows);
+            ensure!(
+                q_w.cols == n_embd && q_w.rows == n_embd,
+                "audio encoder: {} shape {}x{}",
+                p("attn.query.weight"),
+                q_w.cols,
+                q_w.rows
+            );
+            ensure!(
+                k_w.cols == n_embd && k_w.rows == n_embd,
+                "audio encoder: {} shape {}x{}",
+                p("attn.key.weight"),
+                k_w.cols,
+                k_w.rows
+            );
+            ensure!(
+                v_w.cols == n_embd && v_w.rows == n_embd,
+                "audio encoder: {} shape {}x{}",
+                p("attn.value.weight"),
+                v_w.cols,
+                v_w.rows
+            );
+            ensure!(
+                o_w.cols == n_embd && o_w.rows == n_embd,
+                "audio encoder: {} shape {}x{}",
+                p("attn.out.weight"),
+                o_w.cols,
+                o_w.rows
+            );
+            ensure!(
+                up_w.cols == n_embd && up_w.rows == n_ff,
+                "audio encoder: {} shape {}x{}",
+                p("mlp.0.weight"),
+                up_w.cols,
+                up_w.rows
+            );
+            ensure!(
+                down_w.cols == n_ff && down_w.rows == n_embd,
+                "audio encoder: {} shape {}x{}",
+                p("mlp.2.weight"),
+                down_w.cols,
+                down_w.rows
+            );
             layers.push(WhisperLayer {
                 attn_ln_w: f("attn_ln.weight")?,
                 attn_ln_b: f("attn_ln.bias")?,
@@ -150,11 +238,23 @@ impl WhisperEncoder {
 
         let proj1_w = tensor(g, "audio_projector.linear1.weight")?;
         let proj2_w = tensor(g, "audio_projector.linear2.weight")?;
-        ensure!(proj1_w.cols == n_embd, "audio encoder: audio_projector.linear1 input {} != {n_embd}", proj1_w.cols);
-        ensure!(proj2_w.cols == proj1_w.rows, "audio encoder: audio_projector.linear2 input {} != {}", proj2_w.cols, proj1_w.rows);
+        ensure!(
+            proj1_w.cols == n_embd,
+            "audio encoder: audio_projector.linear1 input {} != {n_embd}",
+            proj1_w.cols
+        );
+        ensure!(
+            proj2_w.cols == proj1_w.rows,
+            "audio encoder: audio_projector.linear2 input {} != {}",
+            proj2_w.cols,
+            proj1_w.rows
+        );
         let proj1_b = f32_vec(g, "audio_projector.linear1.bias")?;
         let proj2_b = f32_vec(g, "audio_projector.linear2.bias")?;
-        ensure!(proj1_b.len() == proj1_w.rows && proj2_b.len() == proj2_w.rows, "audio encoder: audio_projector bias shape");
+        ensure!(
+            proj1_b.len() == proj1_w.rows && proj2_b.len() == proj2_w.rows,
+            "audio encoder: audio_projector bias shape"
+        );
 
         Ok(Self {
             n_mel,
@@ -179,39 +279,78 @@ impl WhisperEncoder {
         })
     }
 
-    pub fn output_dim(&self) -> usize { self.proj2_w.rows }
-    pub fn n_mel(&self) -> usize { self.n_mel }
-    pub fn n_layer(&self) -> usize { self.n_layer }
-    pub fn n_embd(&self) -> usize { self.n_embd }
+    pub fn output_dim(&self) -> usize {
+        self.proj2_w.rows
+    }
+    pub fn n_mel(&self) -> usize {
+        self.n_mel
+    }
+    pub fn n_layer(&self) -> usize {
+        self.n_layer
+    }
+    pub fn n_embd(&self) -> usize {
+        self.n_embd
+    }
 
     /// Encode a 16 kHz mono clip into `tokens_for_samples(pcm.len())` rows of `output_dim()` features.
     pub fn encode_pcm(&self, pcm: &[f32]) -> Result<Vec<Vec<f32>>> {
         ensure!(!pcm.is_empty(), "audio: empty clip");
-        let mut padded = pcm.to_vec();
-        let rem = padded.len() % PAD_UNIT;
-        if rem != 0 {
-            padded.resize(padded.len() + PAD_UNIT - rem, 0.0);
-        }
         let expected = tokens_for_samples(pcm.len());
         let mut out = Vec::with_capacity(expected);
-        for chunk in padded.chunks(MAX_CHUNK_SAMPLES) {
+        for chunk in pcm.chunks(MAX_CHUNK_SAMPLES) {
             out.extend(self.encode_chunk(chunk)?);
         }
-        ensure!(out.len() == expected, "audio: encoder produced {} tokens, expected {expected}", out.len());
+        ensure!(
+            out.len() == expected,
+            "audio: encoder produced {} tokens, expected {expected}",
+            out.len()
+        );
         Ok(out)
     }
 
     fn encode_chunk(&self, pcm: &[f32]) -> Result<Vec<Vec<f32>>> {
-        let n_frames = pcm.len() / HOP;
-        ensure!(pcm.len() == n_frames * HOP && n_frames >= 10,
-            "audio: chunk of {} samples is not a positive multiple of 100 ms", pcm.len());
-        let mel = self.log_mel(pcm, n_frames);
-        let h1 = conv1d_gelu(&mel, n_frames, self.n_mel, self.n_embd, 3, 1, &self.conv1_w, &self.conv1_b);
+        let n_frames = pcm.len().div_ceil(HOP);
+        ensure!(
+            n_frames >= 9,
+            "audio: chunk of {} samples is shorter than 0.09 s",
+            pcm.len()
+        );
+        // Zero-pad the waveform to whole mel hops for the frame windows (the reference computes its
+        // features on the 30 s zero-padded buffer).
+        let mut padded = vec![0f32; n_frames * HOP];
+        padded[..pcm.len()].copy_from_slice(pcm);
+        let mel = self.log_mel(&padded, n_frames);
+        let h1 = conv1d_gelu(
+            &mel,
+            n_frames,
+            self.n_mel,
+            self.n_embd,
+            3,
+            1,
+            &self.conv1_w,
+            &self.conv1_b,
+        );
         let nt = (n_frames - 1) / 2 + 1;
-        let mut x = conv1d_gelu(&h1, n_frames, self.n_embd, self.n_embd, 3, 2, &self.conv2_w, &self.conv2_b);
-        ensure!(x.len() == nt * self.n_embd, "audio: conv2 produced {} values for {nt} frames", x.len());
+        let mut x = conv1d_gelu(
+            &h1,
+            n_frames,
+            self.n_embd,
+            self.n_embd,
+            3,
+            2,
+            &self.conv2_w,
+            &self.conv2_b,
+        );
+        ensure!(
+            x.len() == nt * self.n_embd,
+            "audio: conv2 produced {} values for {nt} frames",
+            x.len()
+        );
         let pos_len = self.pos.len() / self.n_embd;
-        ensure!(nt <= pos_len, "audio: {nt} encoder frames exceed the {pos_len} positional embeddings");
+        ensure!(
+            nt <= pos_len,
+            "audio: {nt} encoder frames exceed the {pos_len} positional embeddings"
+        );
         for (t, row) in x.chunks_exact_mut(self.n_embd).enumerate() {
             let p = &self.pos[t * self.n_embd..(t + 1) * self.n_embd];
             for (v, pv) in row.iter_mut().zip(p) {
@@ -221,11 +360,17 @@ impl WhisperEncoder {
         let hd = self.n_embd / self.n_head;
         let scale = 1.0 / (hd as f32).sqrt();
         for layer in &self.layers {
-            let h = layer_norm_rows(&x, self.n_embd, &layer.attn_ln_w, &layer.attn_ln_b, self.eps);
+            let h = layer_norm_rows(
+                &x,
+                self.n_embd,
+                &layer.attn_ln_w,
+                &layer.attn_ln_b,
+                self.eps,
+            );
             let q = linear_batch(&layer.q_w, &layer.q_b, &h, nt);
             let k = linear_batch(&layer.k_w, &[], &h, nt);
             let v = linear_batch(&layer.v_w, &layer.v_b, &h, nt);
-            let att = attention(&q, &k, &v, nt, self.n_head, hd, scale);
+            let att = attention(&q, &k, &v, nt, self.n_head, hd, scale, CHUNK_FRAMES);
             let o = linear_batch(&layer.o_w, &layer.o_b, &att, nt);
             for (a, b) in x.iter_mut().zip(&o) {
                 *a += *b;
@@ -279,9 +424,15 @@ impl WhisperEncoder {
             buf[i] = pcm[MEL_PAD - i];
         }
         buf[MEL_PAD..MEL_PAD + n].copy_from_slice(pcm);
-        let hann: Vec<f32> = (0..N_FFT).map(|i| 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos())).collect();
-        let cos_tab: Vec<f32> = (0..N_FFT).map(|i| (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos()).collect();
-        let sin_tab: Vec<f32> = (0..N_FFT).map(|i| (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).sin()).collect();
+        let hann: Vec<f32> = (0..N_FFT)
+            .map(|i| 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos()))
+            .collect();
+        let cos_tab: Vec<f32> = (0..N_FFT)
+            .map(|i| (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos())
+            .collect();
+        let sin_tab: Vec<f32> = (0..N_FFT)
+            .map(|i| (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).sin())
+            .collect();
         let n_mel = self.n_mel;
         let mut mel = vec![0f32; n_frames * n_mel];
         mel.par_chunks_mut(n_mel).enumerate().for_each(|(t, dst)| {
@@ -310,7 +461,8 @@ impl WhisperEncoder {
             }
         });
         let mmax = mel.iter().copied().fold(f32::NEG_INFINITY, f32::max) - 8.0;
-        mel.par_iter_mut().for_each(|v| *v = (v.max(mmax) + 4.0) / 4.0);
+        mel.par_iter_mut()
+            .for_each(|v| *v = (v.max(mmax) + 4.0) / 4.0);
         mel
     }
 }
@@ -318,42 +470,65 @@ impl WhisperEncoder {
 /// Conv1d (kernel 3, pad 1) over frame-major `[time][in_ch]` input with the GGUF row layout
 /// `w[out_ch][in_ch * k]` (k fastest), then bias add and GELU erf. Returns `[time_out][out_ch]`.
 #[allow(clippy::too_many_arguments)]
-fn conv1d_gelu(x: &[f32], nt_in: usize, in_ch: usize, out_ch: usize, k: usize, stride: usize, w: &[f32], b: &[f32]) -> Vec<f32> {
+fn conv1d_gelu(
+    x: &[f32],
+    nt_in: usize,
+    in_ch: usize,
+    out_ch: usize,
+    k: usize,
+    stride: usize,
+    w: &[f32],
+    b: &[f32],
+) -> Vec<f32> {
     let nt_out = (nt_in - 1) / stride + 1;
     let kdim = in_ch * k;
     let pad = (k / 2) as isize;
     const BAND: usize = 64;
     let mut y = vec![0f32; nt_out * out_ch];
-    y.par_chunks_mut(BAND * out_ch).enumerate().for_each(|(bi, out)| {
-        let m = out.len() / out_ch;
-        let o0 = bi * BAND;
-        let mut col = vec![0f32; m * kdim];
-        for row in 0..m {
-            let o = (o0 + row) as isize * stride as isize - pad;
-            let dst = &mut col[row * kdim..(row + 1) * kdim];
-            for kw in 0..k {
-                let t = o + kw as isize;
-                if t < 0 || t >= nt_in as isize {
-                    continue;
-                }
-                let src = &x[t as usize * in_ch..(t as usize + 1) * in_ch];
-                for ic in 0..in_ch {
-                    dst[ic * k + kw] = src[ic];
+    y.par_chunks_mut(BAND * out_ch)
+        .enumerate()
+        .for_each(|(bi, out)| {
+            let m = out.len() / out_ch;
+            let o0 = bi * BAND;
+            let mut col = vec![0f32; m * kdim];
+            for row in 0..m {
+                let o = (o0 + row) as isize * stride as isize - pad;
+                let dst = &mut col[row * kdim..(row + 1) * kdim];
+                for kw in 0..k {
+                    let t = o + kw as isize;
+                    if t < 0 || t >= nt_in as isize {
+                        continue;
+                    }
+                    let src = &x[t as usize * in_ch..(t as usize + 1) * in_ch];
+                    for ic in 0..in_ch {
+                        dst[ic * k + kw] = src[ic];
+                    }
                 }
             }
-        }
-        crate::weights::sgemm_nt(&col, w, out, m, out_ch, kdim, out_ch, 1.0);
-        for row in out.chunks_exact_mut(out_ch) {
-            for o in 0..out_ch {
-                row[o] = gelu_erf(row[o] + b[o]);
+            crate::weights::sgemm_nt(&col, w, out, m, out_ch, kdim, out_ch, 1.0);
+            for row in out.chunks_exact_mut(out_ch) {
+                for o in 0..out_ch {
+                    row[o] = gelu_erf(row[o] + b[o]);
+                }
             }
-        }
-    });
+        });
     y
 }
 
-/// Full (non-causal) multi-head self-attention on `[tokens][heads * head_dim]` rows.
-fn attention(q: &[f32], k: &[f32], v: &[f32], nt: usize, nh: usize, hd: usize, scale: f32) -> Vec<f32> {
+/// Chunked self-attention on `[tokens][heads * head_dim]` rows: query `i` attends keys `j` in
+/// `[0, min(((i / chunk) + 1) * chunk, nt))` (the reference's `subsequent_chunk_mask` with one-second chunks
+/// over the 50 Hz encoder frames: each frame sees all earlier chunks plus its own chunk, never future ones).
+#[allow(clippy::too_many_arguments)]
+fn attention(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    nt: usize,
+    nh: usize,
+    hd: usize,
+    scale: f32,
+    chunk: usize,
+) -> Vec<f32> {
     let ne = nh * hd;
     let heads: Vec<(usize, Vec<f32>)> = (0..nh)
         .into_par_iter()
@@ -363,20 +538,24 @@ fn attention(q: &[f32], k: &[f32], v: &[f32], nt: usize, nh: usize, hd: usize, s
             let mut out = vec![0f32; nt * hd];
             for i in 0..nt {
                 let qi = &q[i * ne + off..i * ne + off + hd];
-                for (j, s) in scores.iter_mut().enumerate() {
+                let limit = (((i / chunk) + 1) * chunk).min(nt);
+                for j in 0..limit {
                     let kj = &k[j * ne + off..j * ne + off + hd];
-                    *s = qi.iter().zip(kj).map(|(a, b)| a * b).sum::<f32>() * scale;
+                    scores[j] = qi.iter().zip(kj).map(|(a, b)| a * b).sum::<f32>() * scale;
                 }
-                let mx = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let mx = scores[..limit]
+                    .iter()
+                    .copied()
+                    .fold(f32::NEG_INFINITY, f32::max);
                 let mut sum = 0f32;
-                for s in scores.iter_mut() {
+                for s in scores[..limit].iter_mut() {
                     *s = (*s - mx).exp();
                     sum += *s;
                 }
                 let inv = 1.0 / sum;
                 let dst = &mut out[i * hd..(i + 1) * hd];
-                for (j, &s) in scores.iter().enumerate() {
-                    let wgt = s * inv;
+                for j in 0..limit {
+                    let wgt = scores[j] * inv;
                     if wgt == 0.0 {
                         continue;
                     }
@@ -401,20 +580,28 @@ fn attention(q: &[f32], k: &[f32], v: &[f32], nt: usize, nh: usize, hd: usize, s
 
 /// Decode a RIFF/WAVE file (PCM 8/16/24/32-bit or IEEE float 32/64-bit, any channel count) into mono 16 kHz f32.
 pub fn load_wav_mono16k(path: &Path) -> Result<Vec<f32>> {
-    let bytes = std::fs::read(path).with_context(|| format!("audio: reading {}", path.display()))?;
+    let bytes =
+        std::fs::read(path).with_context(|| format!("audio: reading {}", path.display()))?;
     decode_wav(&bytes)
 }
 
 pub fn decode_wav(b: &[u8]) -> Result<Vec<f32>> {
-    ensure!(b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE", "audio: not a RIFF/WAVE file");
+    ensure!(
+        b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE",
+        "audio: not a RIFF/WAVE file"
+    );
     let mut pos = 12usize;
     let mut fmt: Option<(u16, usize, u32, u16)> = None;
     let mut data: Option<&[u8]> = None;
     while pos + 8 <= b.len() {
         let id = &b[pos..pos + 4];
         let len = u32::from_le_bytes(b[pos + 4..pos + 8].try_into()?) as usize;
-        let end = pos.checked_add(8 + len).context("audio: chunk length overflow")?;
-        let body = b.get(pos + 8..end).with_context(|| format!("audio: truncated {} chunk", String::from_utf8_lossy(id)))?;
+        let end = pos
+            .checked_add(8 + len)
+            .context("audio: chunk length overflow")?;
+        let body = b
+            .get(pos + 8..end)
+            .with_context(|| format!("audio: truncated {} chunk", String::from_utf8_lossy(id)))?;
         match id {
             b"fmt " => {
                 ensure!(len >= 16, "audio: short fmt chunk");
@@ -434,7 +621,10 @@ pub fn decode_wav(b: &[u8]) -> Result<Vec<f32>> {
     }
     let (tag, channels, rate, bits) = fmt.context("audio: WAV has no fmt chunk")?;
     let data = data.context("audio: WAV has no data chunk")?;
-    ensure!(channels > 0 && rate > 0, "audio: WAV fmt channels={channels} rate={rate}");
+    ensure!(
+        channels > 0 && rate > 0,
+        "audio: WAV fmt channels={channels} rate={rate}"
+    );
     let width = (bits as usize).div_ceil(8);
     ensure!(width > 0, "audio: WAV bits_per_sample={bits}");
     let frame_bytes = width * channels;
@@ -447,11 +637,15 @@ pub fn decode_wav(b: &[u8]) -> Result<Vec<f32>> {
             let v = match (tag, bits) {
                 (1, 8) => (s[0] as f32 - 128.0) / 128.0,
                 (1, 16) => i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0,
-                (1, 24) => ((i32::from_le_bytes([s[0], s[1], s[2], 0]) << 8) >> 8) as f32 / 8_388_608.0,
+                (1, 24) => {
+                    ((i32::from_le_bytes([s[0], s[1], s[2], 0]) << 8) >> 8) as f32 / 8_388_608.0
+                }
                 (1, 32) => i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f32 / 2_147_483_648.0,
                 (3, 32) => f32::from_le_bytes([s[0], s[1], s[2], s[3]]),
                 (3, 64) => f64::from_le_bytes(s[..8].try_into()?) as f32,
-                _ => anyhow::bail!("audio: unsupported WAV format tag {tag} with {bits} bits per sample"),
+                _ => anyhow::bail!(
+                    "audio: unsupported WAV format tag {tag} with {bits} bits per sample"
+                ),
             };
             sum += v;
         }
@@ -480,10 +674,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn token_counts_follow_100ms_units() {
+    fn token_counts_follow_reference_frames() {
         assert_eq!(tokens_for_samples(16_000), 10);
         assert_eq!(tokens_for_samples(1_600), 1);
-        assert_eq!(tokens_for_samples(1_630), 2);
+        assert_eq!(tokens_for_samples(1_630), 1);
+        assert_eq!(tokens_for_samples(96_256), 60);
         assert_eq!(tokens_for_samples(MAX_CHUNK_SAMPLES), 300);
         assert_eq!(tokens_for_samples(MAX_CHUNK_SAMPLES + 16_000), 310);
     }

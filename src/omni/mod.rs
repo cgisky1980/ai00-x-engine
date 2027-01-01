@@ -4,8 +4,13 @@
 
 pub mod audio;
 pub mod chat;
+pub mod hift;
 pub mod mrope;
 pub mod prompt;
+pub mod token2wav;
+pub mod tts;
 pub mod vision;
 
 pub use chat::{EncodedImage, GenResult, Omni};
+pub use token2wav::{Token2Wav, write_wav_mono16};
+pub use tts::{Talker, TtsSampling};

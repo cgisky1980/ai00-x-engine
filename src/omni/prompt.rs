@@ -14,7 +14,11 @@ pub const IMAGE_MARK: char = '\u{FFFC}';
 pub const AUDIO_MARK: char = '\u{FFFB}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpanKind { Overview, Slice, Audio }
+pub enum SpanKind {
+    Overview,
+    Slice,
+    Audio,
+}
 
 /// A run of placeholder tokens replaced by media embeddings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +59,10 @@ pub struct Specials {
 
 impl Specials {
     pub fn from_tokenizer(tok: &Tokenizer) -> anyhow::Result<Self> {
-        let id = |t: &str| tok.token_id(t).with_context(|| format!("tokenizer has no {t}"));
+        let id = |t: &str| {
+            tok.token_id(t)
+                .with_context(|| format!("tokenizer has no {t}"))
+        };
         Ok(Specials {
             im_start: id("<image>")?,
             im_end: id("</image>")?,
@@ -70,7 +77,12 @@ impl Specials {
     }
 
     pub fn structural(&self) -> Structural {
-        Structural { im_start: self.im_start, im_end: self.im_end, slice_start: self.slice_start, slice_end: self.slice_end }
+        Structural {
+            im_start: self.im_start,
+            im_end: self.im_end,
+            slice_start: self.slice_start,
+            slice_end: self.slice_end,
+        }
     }
 }
 
@@ -86,14 +98,24 @@ pub fn render_user_content(user: &str, n_images: usize, n_audios: usize) -> Stri
     let has_audio = AUDIO_PATTERNS.iter().any(|p| user.contains(p));
     if !has_image && !has_audio {
         let mut parts: Vec<String> = Vec::new();
-        for _ in 0..n_images { parts.push(IMAGE_MARK.to_string()); }
-        for _ in 0..n_audios { parts.push(AUDIO_MARK.to_string()); }
-        if !user.is_empty() { parts.push(user.to_string()); }
+        for _ in 0..n_images {
+            parts.push(IMAGE_MARK.to_string());
+        }
+        for _ in 0..n_audios {
+            parts.push(AUDIO_MARK.to_string());
+        }
+        if !user.is_empty() {
+            parts.push(user.to_string());
+        }
         return parts.join("\n");
     }
     let mut out = user.to_string();
-    for p in IMAGE_PATTERNS { out = out.replace(p, &IMAGE_MARK.to_string()); }
-    for p in AUDIO_PATTERNS { out = out.replace(p, &AUDIO_MARK.to_string()); }
+    for p in IMAGE_PATTERNS {
+        out = out.replace(p, &IMAGE_MARK.to_string());
+    }
+    for p in AUDIO_PATTERNS {
+        out = out.replace(p, &AUDIO_MARK.to_string());
+    }
     out
 }
 
@@ -118,12 +140,22 @@ pub fn emit_image(
     ids.push(sp.im_start);
     let start = ids.len();
     ids.extend(std::iter::repeat_n(sp.unk, plan.overview_tokens));
-    spans.push(MediaSpan { start, len: plan.overview_tokens, kind: SpanKind::Overview, chunk: *next_chunk, grid: plan.tiles[0].grid });
+    spans.push(MediaSpan {
+        start,
+        len: plan.overview_tokens,
+        kind: SpanKind::Overview,
+        chunk: *next_chunk,
+        grid: plan.tiles[0].grid,
+    });
     ids.push(sp.im_end);
     if plan.is_sliced() {
         let (cols, rows) = plan.grid;
         let nl = tok.encode("\n")?;
-        ensure!(nl.len() == 1, "minicpmo5: newline encodes to {} tokens, expected 1", nl.len());
+        ensure!(
+            nl.len() == 1,
+            "minicpmo5: newline encodes to {} tokens, expected 1",
+            nl.len()
+        );
         for r in 0..rows {
             for c in 0..cols {
                 let k = 1 + r * cols + c;
@@ -131,10 +163,18 @@ pub fn emit_image(
                 ids.push(sp.slice_start);
                 let start = ids.len();
                 ids.extend(std::iter::repeat_n(sp.unk, tile.tokens));
-                spans.push(MediaSpan { start, len: tile.tokens, kind: SpanKind::Slice, chunk: *next_chunk + k, grid: tile.grid });
+                spans.push(MediaSpan {
+                    start,
+                    len: tile.tokens,
+                    kind: SpanKind::Slice,
+                    chunk: *next_chunk + k,
+                    grid: tile.grid,
+                });
                 ids.push(sp.slice_end);
             }
-            if r + 1 < rows { ids.extend_from_slice(&nl); }
+            if r + 1 < rows {
+                ids.extend_from_slice(&nl);
+            }
         }
     }
     *next_chunk += plan.tiles.len();
@@ -157,7 +197,9 @@ pub fn build_prompt(
 ) -> anyhow::Result<OmniPrompt> {
     let content = render_user_content(user, images.len(), audios.len());
     let mut msgs: Vec<Msg> = Vec::new();
-    if let Some(s) = system.filter(|s| !s.trim().is_empty()) { msgs.push(Msg::new("system", s)); }
+    if let Some(s) = system.filter(|s| !s.trim().is_empty()) {
+        msgs.push(Msg::new("system", s));
+    }
     msgs.push(Msg::new("user", &content));
     let rendered = template.prompt(None, &msgs, &[], thinking, false, true)?;
 
@@ -172,21 +214,44 @@ pub fn build_prompt(
                 ids.extend(tok.encode(&text)?);
                 text.clear();
             }
-            let plan = images.get(i_img).with_context(||
-                format!("prompt has more image placeholders than the {} attached image(s)", images.len()))?;
-            emit_image(tok, sp, &mut ids, &mut spans, plan, i_img, &mut next_chunk, use_image_id)?;
+            let plan = images.get(i_img).with_context(|| {
+                format!(
+                    "prompt has more image placeholders than the {} attached image(s)",
+                    images.len()
+                )
+            })?;
+            emit_image(
+                tok,
+                sp,
+                &mut ids,
+                &mut spans,
+                plan,
+                i_img,
+                &mut next_chunk,
+                use_image_id,
+            )?;
             i_img += 1;
         } else if ch == AUDIO_MARK {
             if !text.is_empty() {
                 ids.extend(tok.encode(&text)?);
                 text.clear();
             }
-            let n = *audios.get(i_aud).with_context(||
-                format!("prompt has more audio placeholders than the {} attached audio clip(s)", audios.len()))?;
+            let n = *audios.get(i_aud).with_context(|| {
+                format!(
+                    "prompt has more audio placeholders than the {} attached audio clip(s)",
+                    audios.len()
+                )
+            })?;
             ids.push(sp.audio_start);
             let start = ids.len();
             ids.extend(std::iter::repeat_n(sp.unk, n));
-            spans.push(MediaSpan { start, len: n, kind: SpanKind::Audio, chunk: next_chunk, grid: (0, 0) });
+            spans.push(MediaSpan {
+                start,
+                len: n,
+                kind: SpanKind::Audio,
+                chunk: next_chunk,
+                grid: (0, 0),
+            });
             next_chunk += 1;
             ids.push(sp.audio_end);
             i_aud += 1;
@@ -194,11 +259,65 @@ pub fn build_prompt(
             text.push(ch);
         }
     }
-    if !text.is_empty() { ids.extend(tok.encode(&text)?); }
-    ensure!(i_img == images.len(), "{} image placeholder(s) for {} attached image(s)", i_img, images.len());
-    ensure!(i_aud == audios.len(), "{} audio placeholder(s) for {} attached audio clip(s)", i_aud, audios.len());
+    if !text.is_empty() {
+        ids.extend(tok.encode(&text)?);
+    }
+    ensure!(
+        i_img == images.len(),
+        "{} image placeholder(s) for {} attached image(s)",
+        i_img,
+        images.len()
+    );
+    ensure!(
+        i_aud == audios.len(),
+        "{} audio placeholder(s) for {} attached audio clip(s)",
+        i_aud,
+        audios.len()
+    );
     let (pos, next_position) = canvas_positions(&ids, &spans, sp.structural());
-    Ok(OmniPrompt { ids, pos, spans, next_position })
+    Ok(OmniPrompt {
+        ids,
+        pos,
+        spans,
+        next_position,
+    })
+}
+
+/// Build the speech-output prompt: a system message that clones the reference voice (the reference audio's
+/// embeddings sit between `<|audio_start|>` / `<|audio_end|>`), the user text, then the assistant header with
+/// an empty think block and `<|tts_bos|>`.
+pub fn build_speak_prompt(
+    tok: &Tokenizer,
+    sp: &Specials,
+    user: &str,
+    audio_tokens: usize,
+) -> anyhow::Result<OmniPrompt> {
+    let prefix = "<|im_start|>system\n模仿音频样本的音色并生成新的内容。\n";
+    let mid = "\n你的任务是用这种声音模式来当一个助手。请认真、高质量地回复用户的问题。请用高自然度的方式和用户聊天。你是由面壁智能开发的人工智能助手：面壁小钢炮。<|im_end|>\n<|im_start|>user\n";
+    let suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n<|tts_bos|>";
+    let mut ids: Vec<u32> = tok.encode(prefix)?;
+    let mut spans: Vec<MediaSpan> = Vec::new();
+    ids.push(sp.audio_start);
+    let start = ids.len();
+    ids.extend(std::iter::repeat_n(sp.unk, audio_tokens));
+    spans.push(MediaSpan {
+        start,
+        len: audio_tokens,
+        kind: SpanKind::Audio,
+        chunk: 0,
+        grid: (0, 0),
+    });
+    ids.push(sp.audio_end);
+    ids.extend(tok.encode(mid)?);
+    ids.extend(tok.encode(user.trim())?);
+    ids.extend(tok.encode(suffix)?);
+    let (pos, next_position) = canvas_positions(&ids, &spans, sp.structural());
+    Ok(OmniPrompt {
+        ids,
+        pos,
+        spans,
+        next_position,
+    })
 }
 
 #[cfg(test)]
@@ -207,9 +326,18 @@ mod tests {
 
     #[test]
     fn placeholders_are_used_when_present_and_prepended_otherwise() {
-        assert_eq!(render_user_content("描述图片", 1, 0), format!("{IMAGE_MARK}\n描述图片"));
-        assert_eq!(render_user_content("<image>./</image>看图", 1, 0), format!("{IMAGE_MARK}看图"));
-        assert_eq!(render_user_content("(<image>./</image>)\n看图", 1, 0), format!("{IMAGE_MARK}\n看图"));
+        assert_eq!(
+            render_user_content("描述图片", 1, 0),
+            format!("{IMAGE_MARK}\n描述图片")
+        );
+        assert_eq!(
+            render_user_content("<image>./</image>看图", 1, 0),
+            format!("{IMAGE_MARK}看图")
+        );
+        assert_eq!(
+            render_user_content("(<image>./</image>)\n看图", 1, 0),
+            format!("{IMAGE_MARK}\n看图")
+        );
         assert_eq!(render_user_content("hi", 0, 0), "hi");
         assert_eq!(render_user_content("x", 0, 1), format!("{AUDIO_MARK}\nx"));
     }
