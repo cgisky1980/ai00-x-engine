@@ -175,6 +175,32 @@ impl Omni {
         Ok((p, embs))
     }
 
+    /// Embed one token id with the text trunk's token table (duplex TDM session helper).
+    pub(crate) fn token_embedding(&self, id: u32) -> Vec<f32> {
+        self.llm.embed_token(id)
+    }
+
+    /// Feed a batch of input embeddings at explicit M-RoPE positions; returns `(logits, hidden)` of the
+    /// last row.
+    pub(crate) fn feed_embeddings(
+        &mut self,
+        embs: &[Vec<f32>],
+        ids: &[u32],
+        pos: &[[i32; 4]],
+    ) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
+        self.llm.prefill_embeds_pos(embs, ids, pos)
+    }
+
+    /// Feed one input embedding at an explicit M-RoPE position; returns `(logits, hidden)`.
+    pub(crate) fn feed_embedding(
+        &mut self,
+        emb: &[f32],
+        id: u32,
+        pos: [i32; 4],
+    ) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
+        self.llm.step_embed_pos(emb, id, pos)
+    }
+
     /// Build the speaker-cloning prompt (reference audio embeddings + user turn + `<|tts_bos|>`) and its
     /// input embeddings. `audio_chunks` holds the reference voice clip (one encoded clip).
     pub fn prepare_speak(

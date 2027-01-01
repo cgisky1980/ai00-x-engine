@@ -68,10 +68,13 @@ pub struct Talker {
     proj1_b: Vec<f32>,
     proj2: Tensor<'static>,
     proj2_b: Vec<f32>,
-    /// Per-layer KV caches (`[slots][768]`).
+    /// Per-layer KV caches (`[slots][768]`), grown on demand by `forward`.
     k_cache: Vec<Vec<f32>>,
     v_cache: Vec<Vec<f32>>,
     inv_freq: [f32; HEAD_DIM / 2],
+    /// Next sequence position of the streaming duplex context (reset per turn).
+    stream_pos: usize,
+    stream_rng: SplitMix,
 }
 
 fn rms_norm_rows(x: &[f32], rows: usize, w: &[f32], eps: f32) -> Vec<f32> {
@@ -224,31 +227,42 @@ impl Talker {
             k_cache: Vec::new(),
             v_cache: Vec::new(),
             inv_freq,
+            stream_pos: 0,
+            stream_rng: SplitMix(42),
         })
+    }
+
+    /// Reset the streaming (duplex) KV cache and position counter for a new turn.
+    pub(crate) fn stream_reset(&mut self, seed: u64) {
+        self.stream_new_turn();
+        self.stream_rng = SplitMix(seed.max(1));
+    }
+
+    /// Clear the streaming KV cache and position at the end of a turn (keeps the RNG stream).
+    pub(crate) fn stream_new_turn(&mut self) {
+        self.stream_pos = 0;
+        self.reset_cache();
+    }
+
+    pub(crate) fn stream_pos(&self) -> usize {
+        self.stream_pos
     }
 
     fn emb_text_row(&self, id: usize, out: &mut [f32]) {
         self.emb_text.row(id, out);
     }
 
-    /// Build the talker condition sequence: for each reply token `emb_text[id] + l2norm(projector(hidden))`,
-    /// followed by the `text_eos` and `audio_bos` rows.
-    pub fn build_condition(
-        &self,
-        token_ids: &[u32],
-        hiddens: &[Vec<f32>],
-    ) -> Result<Vec<Vec<f32>>> {
+    fn merged_rows(&self, token_ids: &[u32], hiddens: &[Vec<f32>]) -> Result<Vec<Vec<f32>>> {
         ensure!(
             token_ids.len() == hiddens.len(),
             "talker: {} tokens vs {} hidden states",
             token_ids.len(),
             hiddens.len()
         );
-        ensure!(
-            !token_ids.is_empty(),
-            "talker: empty reply text for speech synthesis"
-        );
         let n = token_ids.len();
+        if n == 0 {
+            return Ok(Vec::new());
+        }
         let mut hflat = Vec::with_capacity(n * self.proj1.cols);
         for (i, h) in hiddens.iter().enumerate() {
             ensure!(
@@ -266,7 +280,7 @@ impl Talker {
             }
         }
         let mut p = linear_batch(&self.proj2, &self.proj2_b, &p, n);
-        let mut cond = Vec::with_capacity(n + 2);
+        let mut cond = Vec::with_capacity(n);
         for i in 0..n {
             let id = token_ids[i] as usize;
             ensure!(
@@ -283,17 +297,51 @@ impl Talker {
             }
             cond.push(emb);
         }
-        for special in [TEXT_EOS_ID, AUDIO_BOS_ID] {
-            let mut emb = vec![0f32; N_EMBD];
-            self.emb_text_row(special, &mut emb);
-            cond.push(emb);
-        }
         Ok(cond)
     }
 
-    fn reset_cache(&mut self, cap: usize) {
-        self.k_cache = vec![vec![0f32; cap * N_EMBD]; N_LAYER];
-        self.v_cache = vec![vec![0f32; cap * N_EMBD]; N_LAYER];
+    fn special_row(&self, id: usize) -> Vec<f32> {
+        let mut emb = vec![0f32; N_EMBD];
+        self.emb_text_row(id, &mut emb);
+        emb
+    }
+
+    /// Build the talker condition sequence: for each reply token `emb_text[id] + l2norm(projector(hidden))`,
+    /// followed by the `text_eos` and `audio_bos` rows.
+    pub fn build_condition(
+        &self,
+        token_ids: &[u32],
+        hiddens: &[Vec<f32>],
+    ) -> Result<Vec<Vec<f32>>> {
+        ensure!(
+            !token_ids.is_empty(),
+            "talker: empty reply text for speech synthesis"
+        );
+        let mut cond = self.merged_rows(token_ids, hiddens)?;
+        cond.push(self.special_row(TEXT_EOS_ID));
+        cond.push(self.special_row(AUDIO_BOS_ID));
+        Ok(cond)
+    }
+
+    /// Duplex unit condition: merged text rows (possibly empty), `text_eos` only at the end of a turn,
+    /// and the trailing `audio_bos` row.
+    pub(crate) fn build_condition_chunk(
+        &self,
+        token_ids: &[u32],
+        hiddens: &[Vec<f32>],
+        end_of_turn: bool,
+    ) -> Result<Vec<Vec<f32>>> {
+        let mut cond = self.merged_rows(token_ids, hiddens)?;
+        if end_of_turn {
+            cond.push(self.special_row(TEXT_EOS_ID));
+        }
+        cond.push(self.special_row(AUDIO_BOS_ID));
+        Ok(cond)
+    }
+
+    fn reset_cache(&mut self) {
+        self.k_cache = vec![Vec::new(); N_LAYER];
+        self.v_cache = vec![Vec::new(); N_LAYER];
     }
 
     /// RoPE on GGUF Q/K projections: llama.cpp's converter stores Llama `q_proj`/`k_proj` rows permuted
@@ -329,12 +377,17 @@ impl Talker {
             let v = linear_batch(&self.layers[l].v, &[], &normed, rows);
             Self::apply_rope(&mut q, rows, start_pos, &self.inv_freq);
             Self::apply_rope(&mut k, rows, start_pos, &self.inv_freq);
-            // Append to the layer KV cache.
+            // Append to the layer KV cache (growing it on demand).
             {
+                let need = (start_pos + rows) * N_EMBD;
                 let kc = &mut self.k_cache[l];
                 let vc = &mut self.v_cache[l];
-                kc[start_pos * N_EMBD..(start_pos + rows) * N_EMBD].copy_from_slice(&k);
-                vc[start_pos * N_EMBD..(start_pos + rows) * N_EMBD].copy_from_slice(&v);
+                if kc.len() < need {
+                    kc.resize(need, 0.0);
+                    vc.resize(need, 0.0);
+                }
+                kc[start_pos * N_EMBD..need].copy_from_slice(&k);
+                vc[start_pos * N_EMBD..need].copy_from_slice(&v);
             }
             let kc = &self.k_cache[l];
             let vc = &self.v_cache[l];
@@ -406,7 +459,7 @@ impl Talker {
             n,
             max_new
         );
-        self.reset_cache(n + max_new + 2);
+        self.reset_cache();
         let mut flat = Vec::with_capacity(n * N_EMBD);
         for row in cond {
             ensure!(
@@ -447,6 +500,79 @@ impl Talker {
             let (_, l) = self.forward(&emb, 1, n + t);
             logits = l;
         }
+        Ok(out)
+    }
+
+    /// Duplex `MiniCPMTTS.generate_chunk`: append `cond` at the current streaming position (the KV cache
+    /// persists across units of a turn), sample up to `max_new` tokens with EOS masked while `t < min_new`,
+    /// and return the tokens that were fed back into the cache (the final sampled slot is dropped, exactly
+    /// like the reference).
+    pub(crate) fn generate_stream_chunk(
+        &mut self,
+        cond: &[Vec<f32>],
+        max_new: usize,
+        min_new: usize,
+        smp: &TtsSampling,
+    ) -> Result<Vec<u16>> {
+        ensure!(!cond.is_empty(), "talker: empty condition chunk");
+        let start = self.stream_pos;
+        let c = cond.len();
+        ensure!(
+            start + c + max_new + 2 <= MAX_CTX,
+            "talker: streaming context overflow ({} + {} + {} > {MAX_CTX})",
+            start,
+            c,
+            max_new
+        );
+        let mut flat = Vec::with_capacity(c * N_EMBD);
+        for row in cond {
+            ensure!(
+                row.len() == N_EMBD,
+                "talker: condition row width {} != {N_EMBD}",
+                row.len()
+            );
+            flat.extend_from_slice(row);
+        }
+        let (_hidden, mut logits) = self.forward(&flat, c, start);
+        let mut out: Vec<u16> = Vec::new();
+        let mut rng = std::mem::replace(&mut self.stream_rng, SplitMix(1));
+        let greedy = smp.temperature <= 0.0;
+        for t in 0..max_new {
+            let idx = if greedy {
+                let mut l = logits.clone();
+                if t < min_new {
+                    l[AUDIO_EOS as usize] = f32::NEG_INFINITY;
+                }
+                argmax(&l)
+            } else {
+                let mut l = logits.clone();
+                for v in l.iter_mut() {
+                    *v /= smp.temperature;
+                }
+                if t > 0 {
+                    apply_repetition_penalty(&mut l, &out, smp.repetition_penalty, 16);
+                    top_p_filter(&mut l, smp.top_p, 3);
+                    top_k_filter(&mut l, smp.top_k, 3);
+                }
+                if t < min_new {
+                    l[AUDIO_EOS as usize] = f32::NEG_INFINITY;
+                }
+                sample_multinomial(&l, &mut rng)
+            };
+            if idx as u16 == AUDIO_EOS {
+                break;
+            }
+            if t + 1 >= max_new {
+                break;
+            }
+            out.push(idx as u16);
+            let mut emb = vec![0f32; N_EMBD];
+            self.emb_code.row(idx, &mut emb);
+            let (_h, l) = self.forward(&emb, 1, start + c + t);
+            logits = l;
+        }
+        self.stream_rng = rng;
+        self.stream_pos = start + c + out.len();
         Ok(out)
     }
 }

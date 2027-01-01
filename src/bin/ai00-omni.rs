@@ -1,6 +1,9 @@
-//! `ai00-omni`: MiniCPM-o 5.5 omni-modal CLI (single-turn text + image + audio; speech output and full duplex follow).
+//! `ai00-omni`: MiniCPM-o 5.5 omni-modal CLI: single-turn chat (text + image + audio + speech output) and
+//! the full-duplex TDM session over 1 s audio units.
 
-use ai00_engine::omni::{Omni, Talker, Token2Wav, TtsSampling, write_wav_mono16};
+use ai00_engine::omni::{
+    DuplexConfig, DuplexOmni, Omni, Talker, Token2Wav, TtsSampling, write_wav_mono16,
+};
 use ai00_engine::ops::Sampler;
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
@@ -23,6 +26,54 @@ struct Cli {
 enum Cmd {
     /// Single-turn chat with optional image and audio attachments
     Chat(ChatArgs),
+    /// Full-duplex TDM session: stream 1 s audio units, listen/speak decisions, streaming speech output
+    Duplex(DuplexArgs),
+}
+
+#[derive(Args)]
+struct DuplexArgs {
+    /// Main model GGUF (MiniCPM-o-5_5-Q4_K_M.gguf)
+    #[arg(short, long)]
+    model: PathBuf,
+    /// Vision projector GGUF (optional; audio-only sessions do not need it)
+    #[arg(long)]
+    mmproj: Option<PathBuf>,
+    /// Audio encoder GGUF (audio/MiniCPM-o-5_5-audio-F16.gguf)
+    #[arg(long)]
+    audio_mmproj: PathBuf,
+    /// TTS talker GGUF (tts/MiniCPM-o-5_5-tts-F16.gguf)
+    #[arg(long)]
+    tts: PathBuf,
+    /// TTS projector GGUF (tts/MiniCPM-o-5_5-projector-F16.gguf)
+    #[arg(long)]
+    tts_projector: Option<PathBuf>,
+    /// Directory holding token2wav-gguf/*.gguf
+    #[arg(long)]
+    token2wav: PathBuf,
+    /// Input WAV file(s), concatenated and sliced into 1 s units (any rate/channels)
+    #[arg(long)]
+    audio: Vec<String>,
+    /// Destination WAV path for the streamed 24 kHz reply audio
+    #[arg(long)]
+    out_wav: PathBuf,
+    /// Run the LLM on the GPU
+    #[arg(long)]
+    gpu: bool,
+    /// Context length in tokens
+    #[arg(long, default_value_t = 8192)]
+    ctx: usize,
+    /// GPU prefill chunk in tokens
+    #[arg(long, default_value_t = 2048)]
+    chunk: usize,
+    /// RNG seed for listen/speak and speech sampling
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+    /// Trailing silence units fed after the input (keeps feeding while a turn is still open, up to 16)
+    #[arg(long, default_value_t = 2)]
+    trailing_silence: usize,
+    /// Print per-unit decisions and timings
+    #[arg(long)]
+    verbose: bool,
 }
 
 #[derive(Args)]
@@ -111,7 +162,94 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Chat(a) => chat(a),
+        Cmd::Duplex(a) => duplex(a),
     }
+}
+
+fn duplex(a: DuplexArgs) -> anyhow::Result<()> {
+    let t0 = Instant::now();
+    let cfg = DuplexConfig {
+        seed: a.seed,
+        ..DuplexConfig::default()
+    };
+    let unit_samples = cfg.unit_samples;
+    let mut d = DuplexOmni::open(
+        &a.model,
+        a.mmproj.as_deref(),
+        &a.audio_mmproj,
+        &a.tts,
+        a.tts_projector.as_deref(),
+        &a.token2wav,
+        a.gpu,
+        a.ctx,
+        a.chunk,
+        cfg,
+    )?;
+    if a.gpu && !d.omni.gpu() {
+        bail!("the GPU load failed (see the message above); drop --gpu to use the CPU path");
+    }
+    eprintln!(
+        "duplex: loaded in {:.1} s ({} path)",
+        t0.elapsed().as_secs_f64(),
+        if d.omni.gpu() { "GPU" } else { "CPU" }
+    );
+    let mut pcm: Vec<f32> = Vec::new();
+    for src in &a.audio {
+        let clip = ai00_engine::omni::audio::load_wav_mono16k(std::path::Path::new(src))?;
+        eprintln!(
+            "duplex: input {} -> {:.2} s",
+            src,
+            clip.len() as f64 / 16_000.0
+        );
+        pcm.extend_from_slice(&clip);
+    }
+    let mut units = Vec::new();
+    let mut offset = 0usize;
+    while offset < pcm.len() {
+        let end = (offset + unit_samples).min(pcm.len());
+        let t = Instant::now();
+        let u = d.process_unit(&pcm[offset..end])?;
+        if a.verbose {
+            eprintln!(
+                "duplex: unit processed in {:.2} s",
+                t.elapsed().as_secs_f64()
+            );
+        }
+        units.push(u);
+        offset = end;
+    }
+    let zeros = vec![0f32; unit_samples];
+    let mut extra = 0usize;
+    while extra < a.trailing_silence || (d.is_turn_open() && extra < 16) {
+        units.push(d.process_unit(&zeros)?);
+        extra += 1;
+    }
+    let mut wav: Vec<f32> = Vec::new();
+    for u in &units {
+        if u.is_listen {
+            println!("unit {:2}: listen", u.index);
+        } else {
+            println!(
+                "unit {:2}: speak{} | {} | tts {} tokens -> {:.2} s audio",
+                u.index,
+                if u.end_of_turn { " (turn_eos)" } else { "" },
+                u.text.trim(),
+                u.n_audio_tokens,
+                u.audio.len() as f64 / 24_000.0
+            );
+        }
+        wav.extend_from_slice(&u.audio);
+    }
+    eprintln!(
+        "duplex: {} units, output {:.2} s audio -> {}",
+        units.len(),
+        wav.len() as f64 / 24_000.0,
+        a.out_wav.display()
+    );
+    write_wav_mono16(&a.out_wav, &wav, 24_000)?;
+    let text_ids: Vec<u32> = d.res_ids.iter().copied().filter(|&t| t < 248_044).collect();
+    println!("text: {}", d.omni.tok.decode(&text_ids)?);
+    Ok(())
 }
 
 fn chat(a: ChatArgs) -> anyhow::Result<()> {

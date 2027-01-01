@@ -1486,7 +1486,7 @@ impl Flow {
 // Public token2wav session (Token2Mel + causal HiFT vocoder)
 // ---------------------------------------------------------------------------------------------
 
-use crate::omni::hift::{HiFT, SineTable};
+use crate::omni::hift::{HiFT, SineTable, VocoderStream};
 use std::path::PathBuf;
 
 fn run_session(
@@ -1524,6 +1524,12 @@ fn run_session(
     Ok(out)
 }
 
+/// Persistent streaming state for one duplex turn (prompt caches + vocoder state carried across units).
+struct VocState {
+    st: VocoderStream,
+    first: bool,
+}
+
 /// MiniCPM-o 5.5 speech synthesizer: audio tokens -> 24 kHz mono f32 PCM.
 pub struct Token2Wav {
     dir: PathBuf,
@@ -1532,6 +1538,7 @@ pub struct Token2Wav {
     noise: NoiseTable,
     sine: SineTable,
     dirty: bool,
+    voc: Option<VocState>,
 }
 
 impl Token2Wav {
@@ -1549,6 +1556,7 @@ impl Token2Wav {
             noise: NoiseTable::seeded(seed ^ 0x5EED),
             sine: SineTable::deterministic(seed ^ 0x51A7),
             dirty: false,
+            voc: None,
         })
     }
 
@@ -1557,6 +1565,7 @@ impl Token2Wav {
             self.flow = Flow::open(&self.dir)?;
             self.dirty = false;
         }
+        self.voc = None;
         Ok(())
     }
 
@@ -1565,6 +1574,82 @@ impl Token2Wav {
         self.reset_if_dirty()?;
         self.dirty = true;
         run_session(&mut self.flow, &self.hift, tokens, &self.noise, &self.sine)
+    }
+
+    /// Start a streaming turn: restore the prompt caches and create a fresh vocoder stream.
+    pub(crate) fn stream_reset(&mut self) -> Result<()> {
+        self.flow = Flow::open(&self.dir)?;
+        self.dirty = false;
+        self.voc = Some(VocState {
+            st: self.hift.new_stream(),
+            first: true,
+        });
+        Ok(())
+    }
+
+    /// Feed one token chunk to the streaming session (`last=true` closes the turn and finalizes the
+    /// vocoder). Non-final chunks may hold any `n >= 4` tokens (`2*(n-3)` mel frames); the caller
+    /// advances its own token buffer. Returns the newly available 24 kHz PCM.
+    pub(crate) fn stream_chunk(&mut self, tokens: &[u16], last: bool) -> Result<Vec<f32>> {
+        if self.voc.is_none() {
+            self.stream_reset()?;
+        }
+        let mut voc = self.voc.take().unwrap();
+        let result = (|| -> Result<Vec<f32>> {
+            let mut out = Vec::new();
+            if last {
+                if tokens.is_empty() {
+                    let sp = self.hift.stream(&mut voc.st, &[], 0, true, &self.sine);
+                    if !sp.is_empty() && voc.first {
+                        voc.first = false;
+                    }
+                    out.extend_from_slice(&sp);
+                } else {
+                    let mel = self.flow.inference_chunk(tokens, true, &self.noise)?;
+                    let frames = mel.len() / N_MEL;
+                    let sp = self
+                        .hift
+                        .stream(&mut voc.st, &mel, frames, true, &self.sine);
+                    if !sp.is_empty() && voc.first {
+                        voc.first = false;
+                    }
+                    out.extend_from_slice(&sp);
+                }
+            } else {
+                ensure!(
+                    tokens.len() >= 4,
+                    "token2wav: non-final stream chunk needs at least 4 tokens (got {})",
+                    tokens.len()
+                );
+                let mel = self.flow.inference_chunk(tokens, false, &self.noise)?;
+                let frames = mel.len() / N_MEL;
+                let sp = self
+                    .hift
+                    .stream(&mut voc.st, &mel, frames, false, &self.sine);
+                if !sp.is_empty() && voc.first {
+                    voc.first = false;
+                    // Streaming delay prefix added by the reference to the first non-empty non-final chunk.
+                    out.extend(std::iter::repeat_n(0f32, 3840));
+                }
+                out.extend_from_slice(&sp);
+                self.flow.trim();
+            }
+            for v in out.iter_mut() {
+                *v = v.clamp(-1.0, 1.0);
+            }
+            Ok(out)
+        })();
+        if result.is_ok() {
+            if last {
+                self.voc = None;
+                self.dirty = true;
+            } else {
+                self.voc = Some(voc);
+            }
+        } else {
+            self.voc = Some(voc);
+        }
+        result
     }
 }
 
