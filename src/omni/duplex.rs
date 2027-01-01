@@ -296,8 +296,36 @@ impl DuplexOmni {
         cfg: DuplexConfig,
     ) -> Result<DuplexOmni> {
         let omni = Omni::open(model, mmproj, Some(audio_mmproj), gpu, ctx, chunk)?;
-        let talker = Talker::open(tts, tts_projector)?;
-        let t2w = Token2Wav::open(token2wav_dir)?;
+        let dev = if gpu {
+            omni.gpu_backend()
+                .and_then(|b| crate::omni::gpu::GpuDev::open(b).ok())
+                .map(std::rc::Rc::new)
+        } else {
+            None
+        };
+        let (talker, t2w) = match dev {
+            Some(dev) => {
+                let res = (|| -> Result<(Talker, Token2Wav)> {
+                    let talker = Talker::open_gpu(tts, tts_projector, dev.clone())?;
+                    let t2w = Token2Wav::open_gpu(token2wav_dir, dev)?;
+                    Ok((talker, t2w))
+                })();
+                match res {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        eprintln!("duplex: GPU speech modules unavailable ({e:#}); using CPU");
+                        (
+                            Talker::open(tts, tts_projector)?,
+                            Token2Wav::open(token2wav_dir)?,
+                        )
+                    }
+                }
+            }
+            None => (
+                Talker::open(tts, tts_projector)?,
+                Token2Wav::open(token2wav_dir)?,
+            ),
+        };
         Self::from_parts(omni, talker, t2w, cfg)
     }
 

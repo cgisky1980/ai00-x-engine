@@ -1064,6 +1064,9 @@ impl Gpu {
             "c2w_convt_finish".to_string(), "c2w_dwconv".to_string(), "c2w_snake".to_string(),
             "spark_mix".to_string(),
             "c2w_gelu_tanh".to_string(), "c2w_add_mul".to_string(), "c2w_attn".to_string(), "c2w_post_conv".to_string(),
+            "omni_ln_mod".to_string(), "omni_unary".to_string(), "omni_gate_add".to_string(), "omni_rope_adj".to_string(),
+            "omni_talker_attn".to_string(), "omni_dit_kv_norm".to_string(), "omni_dit_attn".to_string(),
+            "omni_dit_pack".to_string(), "omni_dit_update".to_string(), "omni_est_trim".to_string(),
             "rwkv_ln".to_string(), "rwkv_shift_lerp".to_string(), "rwkv_shift_lerp_slots".to_string(), "rwkv_mid_act".to_string(), "rwkv_wkv".to_string(),
             "rwkv_wkv_slots".to_string(), "rwkv_wkv_slots64".to_string(), "rwkv_wkv_slots64_f16".to_string(), "rwkv_sum_rows".to_string(), "rwkv_pad_rows".to_string(),
             "rwkv_imma_b8".to_string(), "rwkv_imma_b16".to_string(), "rwkv_imma_b32".to_string(), "rwkv_imma_b64".to_string(),
@@ -2921,6 +2924,62 @@ impl Backend for Gpu {
     fn tts_predict_input(&self, src: u64, proj: u64, bias: u64, x: u64, step: u64, rope: u64, head: u64, q: usize) -> anyhow::Result<()> {
         let threads = if q == 0 { 2048 } else { 1024 * 32 };
         launch!(self, "tts_predict_input", cfg((threads / 128, 1), 128, 0), src, proj, bias, x, step, rope, head, q as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_ln_mod(&self, x: u64, out: u64, rows: usize, n: usize, w: u64, b: u64, scale: u64, shift: u64, eps: f32, act: u32, act_p: f32) -> anyhow::Result<()> {
+        if rows == 0 || n == 0 { return Ok(()); }
+        launch!(self, "omni_ln_mod", cfg((rows as u32, 1), 256, 0), x, out, rows as i32, n as i32, w, b, scale, shift, eps, act as i32, act_p);
+        Ok(())
+    }
+    fn omni_unary(&self, x: u64, n: usize, kind: u32, p: f32) -> anyhow::Result<()> {
+        if n == 0 { return Ok(()); }
+        launch!(self, "omni_unary", Self::grid(n), x, n as i32, kind as i32, p);
+        Ok(())
+    }
+    fn omni_gate_add(&self, x: u64, y: u64, scale: u64, n: usize, cols: usize) -> anyhow::Result<()> {
+        if n == 0 { return Ok(()); }
+        launch!(self, "omni_gate_add", Self::grid(n), x, y, scale, n as i32, cols as i32);
+        Ok(())
+    }
+    fn omni_rope_adj(&self, x: u64, rows: usize, nh: usize, hd: usize, pos0: usize, n_rot: usize, base: f32) -> anyhow::Result<()> {
+        if rows == 0 || nh == 0 { return Ok(()); }
+        launch!(self, "omni_rope_adj", cfg((rows as u32, nh as u32), (n_rot / 2) as u32, 0), x, rows as i32, nh as i32, hd as i32, pos0 as i32, n_rot as i32, base);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_talker_attn(&self, q: u64, kc: u64, vc: u64, out: u64, rows: usize, pos0: usize, nh: usize, hd: usize, cap: usize, scale: f32) -> anyhow::Result<()> {
+        if rows == 0 || nh == 0 { return Ok(()); }
+        launch!(self, "omni_talker_attn", cfg((rows as u32, nh as u32), 32, (cap * 4) as u32), q, kc, vc, out, rows as i32, pos0 as i32, nh as i32, hd as i32, cap as i32, scale);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_dit_kv_norm(&self, q: u64, k: u64, v: u64, kc: u64, vc: u64, qn_w: u64, qn_b: u64, kn_w: u64, kn_b: u64, t: usize, t_old: usize, batch: usize, nh: usize, hd: usize, cap: usize) -> anyhow::Result<()> {
+        if t == 0 { return Ok(()); }
+        launch!(self, "omni_dit_kv_norm", cfg(((t * nh) as u32, 1), 32, 0), q, k, v, kc, vc, qn_w, qn_b, kn_w, kn_b, t as i32, t_old as i32, batch as i32, nh as i32, hd as i32, cap as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_dit_attn(&self, q: u64, kc: u64, vc: u64, out: u64, t: usize, t_old: usize, batch: usize, nh: usize, hd: usize, cap: usize, scale: f32) -> anyhow::Result<()> {
+        if t == 0 { return Ok(()); }
+        launch!(self, "omni_dit_attn", cfg((t as u32, nh as u32), 32, (cap * 4) as u32), q, kc, vc, out, t as i32, t_old as i32, batch as i32, nh as i32, hd as i32, cap as i32, scale);
+        Ok(())
+    }
+    fn omni_dit_pack(&self, inp: u64, x: u64, mu: u64, spk: u64, t: usize, cond: bool) -> anyhow::Result<()> {
+        if t == 0 { return Ok(()); }
+        launch!(self, "omni_dit_pack", Self::grid(t * 320), inp, x, mu, spk, t as i32, cond as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_dit_update(&self, x: u64, d0: u64, d1: u64, n: usize, dt: f32, g0: f32, g1: f32, use_d1: bool) -> anyhow::Result<()> {
+        if n == 0 { return Ok(()); }
+        launch!(self, "omni_dit_update", Self::grid(n), x, d0, d1, n as i32, dt, g0, g1, use_d1 as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_est_trim(&self, kv: u64, groups: usize, cap: usize, hd: usize, t_old: usize, t_new: usize, head_rows: usize, tail_rows: usize) -> anyhow::Result<()> {
+        if groups == 0 || tail_rows == 0 || t_old <= t_new { return Ok(()); }
+        launch!(self, "omni_est_trim", cfg((groups as u32, 1), 32, 0), kv, groups as i32, cap as i32, hd as i32, t_old as i32, t_new as i32, head_rows as i32, tail_rows as i32);
         Ok(())
     }
     fn tts_sample_feedback(&self, logits: u64, rng: u64, out: u64, codec: u64, feedback: u64, embedding: u64) -> anyhow::Result<()> {

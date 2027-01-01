@@ -4,12 +4,15 @@
 //! repetition penalty 1.05 over 16 tokens, top-p 0.85 / top-k 25 keeping 3).
 
 use crate::audio::{f32_vec, tensor};
+use crate::backend::{Buf, GpuTensor};
 use crate::gguf::Gguf;
 use crate::omni::dense::Dense;
+use crate::omni::gpu::GpuDev;
 use crate::weights::Tensor;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::path::Path;
+use std::rc::Rc;
 
 const N_EMBD: usize = 768;
 const N_HEAD: usize = 12;
@@ -24,6 +27,7 @@ const TEXT_EOS_ID: usize = 248_101;
 const ROPE_BASE: f32 = 10_000.0;
 const RMS_EPS: f32 = 1e-6;
 const MAX_CTX: usize = 4096;
+const N_FF: usize = 3072;
 
 struct Layer {
     attn_norm: Vec<f32>,
@@ -34,6 +38,293 @@ struct Layer {
     /// Concatenated `[gate; up]` rows (`2 * ffn` × `N_EMBD`).
     gate_up: Dense,
     down: Dense,
+}
+
+struct GpuTalkerLayer {
+    attn_norm: Buf,
+    ffn_norm: Buf,
+    q: GpuTensor,
+    k: GpuTensor,
+    v: GpuTensor,
+    o: GpuTensor,
+    gate: GpuTensor,
+    up: GpuTensor,
+    down: GpuTensor,
+}
+
+struct GpuTalkerScratch {
+    cap: usize,
+    x: Buf,
+    normed: Buf,
+    q: Buf,
+    k: Buf,
+    v: Buf,
+    attn: Buf,
+    proj: Buf,
+    gate: Buf,
+    up: Buf,
+    down: Buf,
+    hidden: Buf,
+    logits: Buf,
+}
+
+struct TalkerGpu {
+    dev: Rc<GpuDev>,
+    layers: Vec<GpuTalkerLayer>,
+    output_norm: Buf,
+    head: GpuTensor,
+    k_cache: Vec<Buf>,
+    v_cache: Vec<Buf>,
+    scratch: GpuTalkerScratch,
+}
+
+impl GpuTalkerScratch {
+    fn new(dev: &GpuDev, cap: usize) -> Result<GpuTalkerScratch> {
+        let cap = cap.max(1);
+        Ok(GpuTalkerScratch {
+            cap,
+            x: dev.alloc(cap * N_EMBD * 4)?,
+            normed: dev.alloc(cap * N_EMBD * 4)?,
+            q: dev.alloc(cap * N_EMBD * 4)?,
+            k: dev.alloc(cap * N_EMBD * 4)?,
+            v: dev.alloc(cap * N_EMBD * 4)?,
+            attn: dev.alloc(cap * N_EMBD * 4)?,
+            proj: dev.alloc(cap * N_EMBD * 4)?,
+            gate: dev.alloc(cap * N_FF * 4)?,
+            up: dev.alloc(cap * N_FF * 4)?,
+            down: dev.alloc(cap * N_EMBD * 4)?,
+            hidden: dev.alloc(N_EMBD * 4)?,
+            logits: dev.alloc(VOCAB * 4)?,
+        })
+    }
+}
+
+impl TalkerGpu {
+    fn new(dev: Rc<GpuDev>, g: &'static Gguf) -> Result<TalkerGpu> {
+        let mut layers = Vec::with_capacity(N_LAYER);
+        for i in 0..N_LAYER {
+            let p = |s: &str| format!("blk.{i}.{s}");
+            let up_t = |name: &str, rows: usize, cols: usize| -> Result<GpuTensor> {
+                let t = tensor(g, &p(name)).with_context(|| format!("talker gpu: {}", p(name)))?;
+                ensure!(
+                    t.rows == rows && t.cols == cols,
+                    "talker gpu: {} is {}x{}, expected {rows}x{cols}",
+                    p(name),
+                    t.rows,
+                    t.cols
+                );
+                dev.upload_tensor(&t)
+            };
+            layers.push(GpuTalkerLayer {
+                attn_norm: dev.upload_buf_f32(&f32_vec(g, &p("attn_norm.weight"))?)?,
+                ffn_norm: dev.upload_buf_f32(&f32_vec(g, &p("ffn_norm.weight"))?)?,
+                q: up_t("attn_q.weight", N_EMBD, N_EMBD)?,
+                k: up_t("attn_k.weight", N_EMBD, N_EMBD)?,
+                v: up_t("attn_v.weight", N_EMBD, N_EMBD)?,
+                o: up_t("attn_output.weight", N_EMBD, N_EMBD)?,
+                gate: up_t("ffn_gate.weight", N_FF, N_EMBD)?,
+                up: up_t("ffn_up.weight", N_FF, N_EMBD)?,
+                down: up_t("ffn_down.weight", N_EMBD, N_FF)?,
+            });
+        }
+        let output_norm = dev.upload_buf_f32(&f32_vec(g, "output_norm.weight")?)?;
+        let head_t = tensor(g, "head_code.0.weight").context("talker gpu: head_code.0.weight")?;
+        ensure!(
+            head_t.rows == VOCAB && head_t.cols == N_EMBD,
+            "talker gpu: head_code shape {}x{}",
+            head_t.rows,
+            head_t.cols
+        );
+        let head = dev.upload_tensor(&head_t)?;
+        let kv_bytes = MAX_CTX * N_EMBD * 4;
+        let mut k_cache = Vec::with_capacity(N_LAYER);
+        let mut v_cache = Vec::with_capacity(N_LAYER);
+        for _ in 0..N_LAYER {
+            k_cache.push(dev.alloc(kv_bytes)?);
+            v_cache.push(dev.alloc(kv_bytes)?);
+        }
+        let scratch = GpuTalkerScratch::new(&dev, 1)?;
+        Ok(TalkerGpu {
+            dev,
+            layers,
+            output_norm,
+            head,
+            k_cache,
+            v_cache,
+            scratch,
+        })
+    }
+
+    fn ensure_scratch(&mut self, rows: usize) -> Result<()> {
+        if rows > self.scratch.cap {
+            let cap = rows.next_power_of_two().max(8);
+            self.scratch = GpuTalkerScratch::new(&self.dev, cap)?;
+        }
+        Ok(())
+    }
+
+    fn forward(&mut self, x_in: &[f32], rows: usize, start_pos: usize) -> Result<Vec<f32>> {
+        ensure!(rows > 0, "talker gpu: empty forward");
+        ensure!(
+            x_in.len() == rows * N_EMBD,
+            "talker gpu: input {} values for {rows} rows",
+            x_in.len()
+        );
+        ensure!(
+            start_pos + rows <= MAX_CTX,
+            "talker gpu: position {} + {rows} exceeds cache {MAX_CTX}",
+            start_pos
+        );
+        self.ensure_scratch(rows)?;
+        let be = &self.dev.be;
+        let s = &self.scratch;
+        self.dev.htod_f32(x_in, &s.x, 0)?;
+        let row_bytes = rows * N_EMBD * 4;
+        for (l, layer) in self.layers.iter().enumerate() {
+            be.rms_norm(
+                s.x.addr(),
+                N_EMBD,
+                layer.attn_norm.addr(),
+                s.normed.addr(),
+                N_EMBD,
+                N_EMBD,
+                rows,
+                RMS_EPS,
+            )?;
+            be.gemm_dense(
+                &layer.q,
+                rows,
+                s.normed.addr(),
+                N_EMBD,
+                s.q.addr(),
+                N_EMBD,
+                0,
+            )?;
+            be.gemm_dense(
+                &layer.k,
+                rows,
+                s.normed.addr(),
+                N_EMBD,
+                s.k.addr(),
+                N_EMBD,
+                0,
+            )?;
+            be.gemm_dense(
+                &layer.v,
+                rows,
+                s.normed.addr(),
+                N_EMBD,
+                s.v.addr(),
+                N_EMBD,
+                0,
+            )?;
+            be.omni_rope_adj(
+                s.q.addr(),
+                rows,
+                N_HEAD,
+                HEAD_DIM,
+                start_pos,
+                HEAD_DIM,
+                ROPE_BASE,
+            )?;
+            be.omni_rope_adj(
+                s.k.addr(),
+                rows,
+                N_HEAD,
+                HEAD_DIM,
+                start_pos,
+                HEAD_DIM,
+                ROPE_BASE,
+            )?;
+            let off = start_pos * N_EMBD * 4;
+            be.dtod(&s.k, 0, &self.k_cache[l], off, row_bytes)?;
+            be.dtod(&s.v, 0, &self.v_cache[l], off, row_bytes)?;
+            be.omni_talker_attn(
+                s.q.addr(),
+                self.k_cache[l].addr(),
+                self.v_cache[l].addr(),
+                s.attn.addr(),
+                rows,
+                start_pos,
+                N_HEAD,
+                HEAD_DIM,
+                MAX_CTX,
+                0.125,
+            )?;
+            be.gemm_dense(
+                &layer.o,
+                rows,
+                s.attn.addr(),
+                N_EMBD,
+                s.proj.addr(),
+                N_EMBD,
+                0,
+            )?;
+            be.add(s.x.addr(), s.proj.addr(), rows * N_EMBD)?;
+            be.rms_norm(
+                s.x.addr(),
+                N_EMBD,
+                layer.ffn_norm.addr(),
+                s.normed.addr(),
+                N_EMBD,
+                N_EMBD,
+                rows,
+                RMS_EPS,
+            )?;
+            be.gemm_dense(
+                &layer.gate,
+                rows,
+                s.normed.addr(),
+                N_EMBD,
+                s.gate.addr(),
+                N_FF,
+                0,
+            )?;
+            be.gemm_dense(
+                &layer.up,
+                rows,
+                s.normed.addr(),
+                N_EMBD,
+                s.up.addr(),
+                N_FF,
+                0,
+            )?;
+            be.swiglu(s.gate.addr(), s.up.addr(), rows * N_FF)?;
+            be.gemm_dense(
+                &layer.down,
+                rows,
+                s.gate.addr(),
+                N_FF,
+                s.down.addr(),
+                N_EMBD,
+                0,
+            )?;
+            be.add(s.x.addr(), s.down.addr(), rows * N_EMBD)?;
+        }
+        let last = s.x.addr() + ((rows - 1) * N_EMBD * 4) as u64;
+        be.rms_norm(
+            last,
+            N_EMBD,
+            self.output_norm.addr(),
+            s.hidden.addr(),
+            N_EMBD,
+            N_EMBD,
+            1,
+            RMS_EPS,
+        )?;
+        be.gemm_dense(
+            &self.head,
+            1,
+            s.hidden.addr(),
+            N_EMBD,
+            s.logits.addr(),
+            VOCAB,
+            0,
+        )?;
+        let mut logits = vec![0f32; VOCAB];
+        self.dev.dtoh_f32(&s.logits, 0, &mut logits)?;
+        Ok(logits)
+    }
 }
 
 /// Sampling parameters of the reference `TTSSamplingParams`.
@@ -73,6 +364,8 @@ pub struct Talker {
     /// Next sequence position of the streaming duplex context (reset per turn).
     stream_pos: usize,
     stream_rng: SplitMix,
+    /// CUDA Talker path (when opened with [`Talker::open_gpu`]); `layers` is then empty.
+    gpu: Option<TalkerGpu>,
 }
 
 fn rms_norm_rows(x: &[f32], rows: usize, w: &[f32], eps: f32) -> Vec<f32> {
@@ -253,7 +546,26 @@ impl Talker {
             inv_freq,
             stream_pos: 0,
             stream_rng: SplitMix(42),
+            gpu: None,
         })
+    }
+
+    /// Open the talker with its transformer layers on the CUDA device (quantized weights stay F16 in
+    /// VRAM, the KV cache is F32 in VRAM). Condition building (projector embeddings) stays on the CPU.
+    pub fn open_gpu(
+        tts_path: &Path,
+        projector_path: Option<&Path>,
+        dev: Rc<GpuDev>,
+    ) -> Result<Talker> {
+        let mut talker = Self::open(tts_path, projector_path)?;
+        let g: &'static Gguf = Box::leak(Box::new(
+            Gguf::open(tts_path).with_context(|| format!("opening {}", tts_path.display()))?,
+        ));
+        talker.gpu = Some(TalkerGpu::new(dev, g)?);
+        talker.layers.clear();
+        talker.k_cache.clear();
+        talker.v_cache.clear();
+        Ok(talker)
     }
 
     /// Reset the streaming (duplex) KV cache and position counter for a new turn.
@@ -364,6 +676,9 @@ impl Talker {
     }
 
     fn reset_cache(&mut self) {
+        if self.gpu.is_some() {
+            return;
+        }
         self.k_cache = vec![Vec::new(); N_LAYER];
         self.v_cache = vec![Vec::new(); N_LAYER];
     }
@@ -391,7 +706,16 @@ impl Talker {
 
     /// Feed `rows` token embeddings at `start_pos`, writing KV slots `[start_pos, start_pos+rows)`.
     /// Returns the normalized hidden state of the last row and its 6562 head_code logits.
-    fn forward(&mut self, x_in: &[f32], rows: usize, start_pos: usize) -> (Vec<f32>, Vec<f32>) {
+    fn forward(
+        &mut self,
+        x_in: &[f32],
+        rows: usize,
+        start_pos: usize,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        if let Some(gpu) = &mut self.gpu {
+            let logits = gpu.forward(x_in, rows, start_pos)?;
+            return Ok((Vec::new(), logits));
+        }
         let mut x = x_in.to_vec();
         let mut attn_out = vec![0f32; rows * N_EMBD];
         for l in 0..N_LAYER {
@@ -483,7 +807,7 @@ impl Talker {
         let last = &x[(rows - 1) * N_EMBD..rows * N_EMBD];
         let hidden = rms_norm_rows(last, 1, &self.output_norm, RMS_EPS);
         let logits = self.head_code.mul(&hidden, 1);
-        (hidden, logits)
+        Ok((hidden, logits))
     }
 
     /// Sample `max_new` audio tokens from `cond`; stops at `AUDIO_EOS` (not included) or `max_new`.
@@ -511,7 +835,7 @@ impl Talker {
             );
             flat.extend_from_slice(row);
         }
-        let (_hidden, mut logits) = self.forward(&flat, n, 0);
+        let (_hidden, mut logits) = self.forward(&flat, n, 0)?;
         let mut out: Vec<u16> = Vec::new();
         let mut rng = SplitMix(smp.seed.max(1));
         let greedy = smp.temperature <= 0.0;
@@ -539,7 +863,7 @@ impl Talker {
             }
             let mut emb = vec![0f32; N_EMBD];
             self.emb_code.row(idx, &mut emb);
-            let (_, l) = self.forward(&emb, 1, n + t);
+            let (_, l) = self.forward(&emb, 1, n + t)?;
             logits = l;
         }
         Ok(out)
@@ -575,7 +899,7 @@ impl Talker {
             );
             flat.extend_from_slice(row);
         }
-        let (_hidden, mut logits) = self.forward(&flat, c, start);
+        let (_hidden, mut logits) = self.forward(&flat, c, start)?;
         let mut out: Vec<u16> = Vec::new();
         let mut rng = std::mem::replace(&mut self.stream_rng, SplitMix(1));
         let greedy = smp.temperature <= 0.0;
@@ -610,7 +934,7 @@ impl Talker {
             out.push(idx as u16);
             let mut emb = vec![0f32; N_EMBD];
             self.emb_code.row(idx, &mut emb);
-            let (_h, l) = self.forward(&emb, 1, start + c + t);
+            let (_h, l) = self.forward(&emb, 1, start + c + t)?;
             logits = l;
         }
         self.stream_rng = rng;

@@ -346,8 +346,39 @@ fn chat(a: ChatArgs) -> anyhow::Result<()> {
             bail!("--speak requires --audio-mmproj to encode the reference voice audio");
         }
         let tr = Instant::now();
-        let talker = Talker::open(tts, a.tts_projector.as_deref())?;
-        let t2w = Token2Wav::open(t2w_dir)?;
+        let dev = if a.gpu {
+            omni.gpu_backend()
+                .and_then(|b| ai00_engine::omni::gpu::GpuDev::open(b).ok())
+                .map(std::rc::Rc::new)
+        } else {
+            None
+        };
+        let (talker, t2w) = match dev {
+            Some(dev) => {
+                let res = (|| -> anyhow::Result<(Talker, Token2Wav)> {
+                    let talker = Talker::open_gpu(tts, a.tts_projector.as_deref(), dev.clone())?;
+                    let t2w = Token2Wav::open_gpu(t2w_dir, dev)?;
+                    Ok((talker, t2w))
+                })();
+                match res {
+                    Ok(pair) => {
+                        eprintln!("speech: talker + DiT on GPU");
+                        pair
+                    }
+                    Err(e) => {
+                        eprintln!("speech: GPU speech modules unavailable ({e:#}); using CPU");
+                        (
+                            Talker::open(tts, a.tts_projector.as_deref())?,
+                            Token2Wav::open(t2w_dir)?,
+                        )
+                    }
+                }
+            }
+            None => (
+                Talker::open(tts, a.tts_projector.as_deref())?,
+                Token2Wav::open(t2w_dir)?,
+            ),
+        };
         eprintln!(
             "speech: talker + token2wav loaded in {:.1} s",
             tr.elapsed().as_secs_f64()

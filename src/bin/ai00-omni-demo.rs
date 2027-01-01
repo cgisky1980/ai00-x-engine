@@ -111,8 +111,39 @@ fn main() -> Result<()> {
         bail!("the GPU load failed (see the message above); drop --gpu to use the CPU path");
     }
     let has_vision = omni.projector.is_some();
-    let talker = Talker::open(&a.tts, a.tts_projector.as_deref())?;
-    let t2w = Token2Wav::open(&a.token2wav)?;
+    let dev = if a.gpu {
+        omni.gpu_backend()
+            .and_then(|b| ai00_engine::omni::gpu::GpuDev::open(b).ok())
+            .map(std::rc::Rc::new)
+    } else {
+        None
+    };
+    let (talker, t2w) = match dev {
+        Some(dev) => {
+            let res = (|| -> Result<(Talker, Token2Wav)> {
+                let talker = Talker::open_gpu(&a.tts, a.tts_projector.as_deref(), dev.clone())?;
+                let t2w = Token2Wav::open_gpu(&a.token2wav, dev)?;
+                Ok((talker, t2w))
+            })();
+            match res {
+                Ok(pair) => {
+                    eprintln!("demo: speech modules on GPU (Talker + Token2Wav DiT)");
+                    pair
+                }
+                Err(e) => {
+                    eprintln!("demo: GPU speech modules unavailable ({e:#}); using CPU");
+                    (
+                        Talker::open(&a.tts, a.tts_projector.as_deref())?,
+                        Token2Wav::open(&a.token2wav)?,
+                    )
+                }
+            }
+        }
+        None => (
+            Talker::open(&a.tts, a.tts_projector.as_deref())?,
+            Token2Wav::open(&a.token2wav)?,
+        ),
+    };
     let cfg = DuplexConfig {
         seed: a.seed,
         ..DuplexConfig::default()

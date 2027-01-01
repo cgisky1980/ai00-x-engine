@@ -544,8 +544,33 @@ registerProcessor('mic-capture', MicCapture);
 
   function rtAddTimeline(u, live) {
     const tl = $('d-units');
+    // Consecutive waiting/listen units collapse into one row at the top instead of streaming rows.
+    if (u.is_listen) {
+      const top = tl.firstElementChild;
+      if (top && top.dataset.kind === 'listen') {
+        const n = parseInt(top.dataset.n || '1', 10) + 1;
+        const totalSecs = parseFloat(top.dataset.secs || '0') + u.secs;
+        const firstIdx = parseInt(top.dataset.firstIdx || String(u.index), 10);
+        top.dataset.n = String(n);
+        top.dataset.secs = totalSecs.toFixed(3);
+        top.dataset.lastIdx = String(u.index);
+        top.querySelector('.idx').textContent =
+          'unit ' + String(firstIdx).padStart(2, '0') + '–' + String(u.index).padStart(2, '0');
+        top.querySelector('.txt').textContent = `（倾听 ×${n} · 等待）`;
+        top.querySelector('.meta').textContent = `${totalSecs.toFixed(2)}s`;
+        tl.scrollTop = 0;
+        return;
+      }
+    }
     const div = document.createElement('div');
     div.className = 'unit';
+    div.dataset.kind = u.is_listen ? 'listen' : 'speak';
+    if (u.is_listen) {
+      div.dataset.n = '1';
+      div.dataset.secs = u.secs.toFixed(3);
+      div.dataset.firstIdx = String(u.index);
+      div.dataset.lastIdx = String(u.index);
+    }
     const idx = document.createElement('span'); idx.className = 'idx';
     idx.textContent = 'unit ' + String(u.index).padStart(2, '0');
     const tag = document.createElement('span');
@@ -558,7 +583,9 @@ registerProcessor('mic-capture', MicCapture);
       ? `${u.secs.toFixed(2)}s`
       : `tts ${u.tts_tokens} · ${u.audio_secs.toFixed(2)}s音频 · ${u.secs.toFixed(2)}s`;
     div.append(idx, tag, txt, meta);
-    tl.append(div);
+    // Newest unit first, so the live list grows downward only inside older history.
+    tl.prepend(div);
+    tl.scrollTop = 0;
   }
 
   function rtHandleUnits(units, epoch) {

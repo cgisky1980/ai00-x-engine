@@ -7,12 +7,15 @@
 //! and the final window of `n` tokens produces `2*n` frames. Caches grow with every window and are trimmed
 //! back to prompt + 100 frames the same way the reference session does.
 
+use crate::backend::{Buf, GpuTensor};
 use crate::gguf::Gguf;
 use crate::omni::dense::linear_f32;
+use crate::omni::gpu::GpuDev;
 use crate::weights::sgemm_nt;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::path::Path;
+use std::rc::Rc;
 
 const D_MODEL: usize = 512;
 const N_HEAD: usize = 8;
@@ -1170,6 +1173,8 @@ struct Flow {
     init_up_cache: Vec<f32>,
     init_token_caches: Vec<(Vec<f32>, Vec<f32>, usize)>,
     init_up_caches: Vec<(Vec<f32>, Vec<f32>, usize)>,
+    /// CUDA DiT path (when enabled via [`Flow::enable_gpu`]); the CPU estimator caches are then unused.
+    gpu: Option<GpuFlow>,
 }
 
 impl Flow {
@@ -1345,12 +1350,35 @@ impl Flow {
             init_up_cache,
             init_token_caches,
             init_up_caches,
+            gpu: None,
         })
     }
 
+    /// Move the DiT estimator onto the CUDA device (weights + prompt caches stay in VRAM); the conformer
+    /// encoder and HiFT vocoder remain on the CPU.
+    pub(crate) fn enable_gpu(&mut self, dev: Rc<GpuDev>) -> Result<()> {
+        let gpu = GpuFlow::new(
+            dev,
+            &self.dit,
+            &self.init_caches,
+            self.prompt_frames,
+            self.steps,
+        )?;
+        self.gpu = Some(gpu);
+        Ok(())
+    }
+
+    pub(crate) fn gpu_active(&self) -> bool {
+        self.gpu.is_some()
+    }
+
     /// Restore the prompt caches to their state right after open (new turn / new synthesis).
-    fn reset_caches(&mut self) {
-        self.caches = self.init_caches.clone();
+    fn reset_caches(&mut self) -> Result<()> {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.reset()?;
+        } else {
+            self.caches = self.init_caches.clone();
+        }
         self.encoder.pre_cache = self.init_pre_cache.clone();
         self.encoder.up_cache = self.init_up_cache.clone();
         for (layer, (k, v, t)) in self
@@ -1368,6 +1396,7 @@ impl Flow {
             layer.v_cache = v.clone();
             layer.t_cache = *t;
         }
+        Ok(())
     }
 
     /// Speaker embedding after `normalize` + `spk_embed_affine_layer` (`[80]`).
@@ -1443,6 +1472,25 @@ impl Flow {
             "token2wav: encoder_proj shape"
         );
         let spk = self.project_spk();
+        if self.gpu.is_some() {
+            let offset = self.gpu.as_ref().unwrap().t;
+            let mut x = vec![0f32; t_frames * N_MEL];
+            for ti in 0..t_frames {
+                for c in 0..N_MEL {
+                    x[ti * N_MEL + c] = noise.window_val(c, offset, ti);
+                }
+            }
+            let n = self.steps;
+            let mut t_span = vec![0f32; n + 1];
+            for (i, v) in t_span.iter_mut().enumerate() {
+                let lin = i as f32 / n as f32;
+                *v = 1.0 - (lin * 0.5 * std::f32::consts::PI).cos();
+            }
+            let no_cfg = std::env::var_os("AI00_OMNI_NO_CFG").is_some();
+            let Flow { gpu, dit, .. } = self;
+            let g = gpu.as_mut().context("token2wav: gpu flow missing")?;
+            return g.run(dit, &x, t_frames, &mu, &spk, &t_span, no_cfg);
+        }
         let zero_mu = vec![0f32; mu.len()];
         let zero_spk = vec![0f32; N_MEL];
 
@@ -1501,9 +1549,762 @@ impl Flow {
         Ok(x)
     }
 
-    fn trim(&mut self) {
-        self.trim_estimator();
+    fn trim(&mut self) -> Result<()> {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.trim(self.prompt_frames)?;
+        } else {
+            self.trim_estimator();
+        }
         self.encoder.trim(self.prompt_frames);
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// GPU DiT estimator (CUDA): weights, prompt caches and per-step KV/conv caches live in VRAM.
+// ---------------------------------------------------------------------------------------------
+
+const DIT_BLOCKS: usize = 16;
+const BLOCK_KV_ELEMS: usize = 2 * N_HEAD * EST_CAP * HEAD_DIM;
+const BLOCK_CNN_ELEMS: usize = 2 * 2048; // cnn1 (2x2x512) then cnn2 (2x2x512)
+
+struct GpuDitBlock {
+    q: GpuTensor,
+    k: GpuTensor,
+    v: GpuTensor,
+    proj: GpuTensor,
+    q_b: Buf,
+    k_b: Buf,
+    v_b: Buf,
+    proj_b: Buf,
+    qn_w: Buf,
+    qn_b: Buf,
+    kn_w: Buf,
+    kn_b: Buf,
+    fc1: GpuTensor,
+    fc1_b: Buf,
+    fc2: GpuTensor,
+    fc2_b: Buf,
+    conv1: GpuTensor,
+    conv1_b: Buf,
+    conv2: GpuTensor,
+    conv2_b: Buf,
+    ln_w: Buf,
+    ln_b: Buf,
+    adaln: GpuTensor,
+    adaln_b: Buf,
+}
+
+struct GpuFlowScratch {
+    cap: usize,
+    x: Buf,
+    mu: Buf,
+    spk: Buf,
+    csilu: Buf,
+    d0: Buf,
+    d1: Buf,
+    inp: Buf,
+    h: Buf,
+    xn: Buf,
+    q: Buf,
+    k: Buf,
+    v: Buf,
+    attn: Buf,
+    proj: Buf,
+    cn: Buf,
+    xc: Buf,
+    xconv: Buf,
+    mn: Buf,
+    m1: Buf,
+    m2: Buf,
+    col: Buf,
+    adaln: Buf,
+    final_adaln: Buf,
+    final_h: Buf,
+}
+
+impl GpuFlowScratch {
+    fn new(dev: &GpuDev, cap: usize) -> Result<GpuFlowScratch> {
+        let cap = cap.max(8);
+        let f = |n: usize| dev.alloc(n * 4);
+        Ok(GpuFlowScratch {
+            cap,
+            x: f(cap * N_MEL)?,
+            mu: f(cap * N_MEL)?,
+            spk: f(N_MEL)?,
+            csilu: f(D_MODEL)?,
+            d0: f(cap * N_MEL)?,
+            d1: f(cap * N_MEL)?,
+            inp: f(cap * 320)?,
+            h: f(cap * D_MODEL)?,
+            xn: f(cap * D_MODEL)?,
+            q: f(cap * D_MODEL)?,
+            k: f(cap * D_MODEL)?,
+            v: f(cap * D_MODEL)?,
+            attn: f(cap * D_MODEL)?,
+            proj: f(cap * D_MODEL)?,
+            cn: f(cap * D_MODEL)?,
+            xc: f(cap * D_MODEL)?,
+            xconv: f(cap * D_MODEL)?,
+            mn: f(cap * D_MODEL)?,
+            m1: f(cap * 2048)?,
+            m2: f(cap * D_MODEL)?,
+            col: f(cap * 3 * D_MODEL)?,
+            adaln: f(4608)?,
+            final_adaln: f(1024)?,
+            final_h: f(cap * D_MODEL)?,
+        })
+    }
+}
+
+struct GpuFlow {
+    dev: Rc<GpuDev>,
+    in_proj: GpuTensor,
+    in_b: Buf,
+    blocks: Vec<GpuDitBlock>,
+    final_adaln: GpuTensor,
+    final_adaln_b: Buf,
+    final_lin: GpuTensor,
+    final_lin_b: Buf,
+    steps: usize,
+    prompt_frames: usize,
+    t: usize,
+    kv_k: Vec<Buf>,
+    kv_v: Vec<Buf>,
+    cnn: Vec<Buf>,
+    init_kv_k: Vec<Buf>,
+    init_kv_v: Vec<Buf>,
+    init_cnn: Vec<Buf>,
+    scratch: GpuFlowScratch,
+}
+
+fn gpu_mat(dev: &GpuDev, m: &Mat) -> Result<(GpuTensor, Buf)> {
+    ensure!(
+        m.w.len() == m.rows * m.cols,
+        "token2wav gpu: matrix shape {}x{} has {} values",
+        m.rows,
+        m.cols,
+        m.w.len()
+    );
+    let w = dev.upload_f32(m.rows, m.cols, m.w)?;
+    let b = if m.b.is_empty() {
+        dev.upload_buf_f32(&vec![0f32; m.rows])?
+    } else {
+        ensure!(
+            m.b.len() == m.rows,
+            "token2wav gpu: bias len {} != rows {}",
+            m.b.len(),
+            m.rows
+        );
+        dev.upload_buf_f32(&m.b)?
+    };
+    Ok((w, b))
+}
+
+fn gpu_conv(dev: &GpuDev, c: &Conv) -> Result<(GpuTensor, Buf)> {
+    let cols = c.k * c.cin;
+    ensure!(
+        c.w.len() == c.cout * cols,
+        "token2wav gpu: conv shape {}x{} has {} values",
+        c.cout,
+        cols,
+        c.w.len()
+    );
+    let w = dev.upload_f32(c.cout, cols, &c.w)?;
+    let b = if c.b.is_empty() {
+        dev.upload_buf_f32(&vec![0f32; c.cout])?
+    } else {
+        ensure!(
+            c.b.len() == c.cout,
+            "token2wav gpu: conv bias len {} != cout {}",
+            c.b.len(),
+            c.cout
+        );
+        dev.upload_buf_f32(&c.b)?
+    };
+    Ok((w, b))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gemm_bias(
+    be: &dyn crate::backend::Backend,
+    w: &GpuTensor,
+    t: usize,
+    cols: usize,
+    x: u64,
+    x_stride: usize,
+    y: u64,
+    y_stride: usize,
+    bias: u64,
+) -> Result<()> {
+    ensure!(
+        w.cols == cols && w.rows == y_stride,
+        "token2wav gpu: gemm_bias {}x{} vs cols {} stride {}",
+        w.rows,
+        w.cols,
+        cols,
+        y_stride
+    );
+    be.gemm_dense(w, t, x, x_stride, y, y_stride, 0)?;
+    be.bias_add(y, bias, t, y_stride)
+}
+
+impl GpuFlow {
+    fn new(
+        dev: Rc<GpuDev>,
+        dit: &DiT,
+        init_caches: &[EstStep],
+        prompt_frames: usize,
+        steps: usize,
+    ) -> Result<GpuFlow> {
+        ensure!(
+            dit.blocks.len() == DIT_BLOCKS,
+            "token2wav gpu: {} DiT blocks, expected {DIT_BLOCKS}",
+            dit.blocks.len()
+        );
+        ensure!(
+            init_caches.len() == steps && steps > 0,
+            "token2wav gpu: {} cache steps for {steps}",
+            init_caches.len()
+        );
+        let (in_proj, in_b) = gpu_mat(&dev, &dit.in_proj)?;
+        let mut blocks = Vec::with_capacity(DIT_BLOCKS);
+        for b in &dit.blocks {
+            let (q, q_b) = gpu_mat(&dev, &b.attn.q)?;
+            let (k, k_b) = gpu_mat(&dev, &b.attn.k)?;
+            let (v, v_b) = gpu_mat(&dev, &b.attn.v)?;
+            let (proj, proj_b) = gpu_mat(&dev, &b.attn.proj)?;
+            let (fc1, fc1_b) = gpu_mat(&dev, &b.fc1)?;
+            let (fc2, fc2_b) = gpu_mat(&dev, &b.fc2)?;
+            let (conv1, conv1_b) = gpu_conv(&dev, &b.conv.conv1)?;
+            let (conv2, conv2_b) = gpu_conv(&dev, &b.conv.conv2)?;
+            let (adaln, adaln_b) = gpu_mat(&dev, &b.adaln)?;
+            blocks.push(GpuDitBlock {
+                q,
+                k,
+                v,
+                proj,
+                q_b,
+                k_b,
+                v_b,
+                proj_b,
+                qn_w: dev.upload_buf_f32(&b.attn.qn_w)?,
+                qn_b: dev.upload_buf_f32(&b.attn.qn_b)?,
+                kn_w: dev.upload_buf_f32(&b.attn.kn_w)?,
+                kn_b: dev.upload_buf_f32(&b.attn.kn_b)?,
+                fc1,
+                fc1_b,
+                fc2,
+                fc2_b,
+                conv1,
+                conv1_b,
+                conv2,
+                conv2_b,
+                ln_w: dev.upload_buf_f32(&b.conv.ln_w)?,
+                ln_b: dev.upload_buf_f32(&b.conv.ln_b)?,
+                adaln,
+                adaln_b,
+            });
+        }
+        let (final_adaln, final_adaln_b) = gpu_mat(&dev, &dit.final_adaln)?;
+        let (final_lin, final_lin_b) = gpu_mat(&dev, &dit.final_lin)?;
+        let kv_bytes = DIT_BLOCKS * BLOCK_KV_ELEMS * 4;
+        let cnn_bytes = DIT_BLOCKS * BLOCK_CNN_ELEMS * 4;
+        let mut kv_k = Vec::with_capacity(steps);
+        let mut kv_v = Vec::with_capacity(steps);
+        let mut cnn = Vec::with_capacity(steps);
+        let mut init_kv_k = Vec::with_capacity(steps);
+        let mut init_kv_v = Vec::with_capacity(steps);
+        let mut init_cnn = Vec::with_capacity(steps);
+        for s in 0..steps {
+            ensure!(
+                init_caches[s].blocks.len() == DIT_BLOCKS,
+                "token2wav gpu: step {s} has {} blocks",
+                init_caches[s].blocks.len()
+            );
+            let mut kflat = Vec::with_capacity(DIT_BLOCKS * BLOCK_KV_ELEMS);
+            let mut vflat = Vec::with_capacity(DIT_BLOCKS * BLOCK_KV_ELEMS);
+            let mut cflat = Vec::with_capacity(DIT_BLOCKS * BLOCK_CNN_ELEMS);
+            for blk in &init_caches[s].blocks {
+                ensure!(
+                    blk.k.len() == BLOCK_KV_ELEMS && blk.v.len() == BLOCK_KV_ELEMS,
+                    "token2wav gpu: cache block shape {} / {}",
+                    blk.k.len(),
+                    blk.v.len()
+                );
+                ensure!(
+                    blk.cnn1.len() == 2048 && blk.cnn2.len() == 2048,
+                    "token2wav gpu: conv cache shape {} / {}",
+                    blk.cnn1.len(),
+                    blk.cnn2.len()
+                );
+                kflat.extend_from_slice(&blk.k);
+                vflat.extend_from_slice(&blk.v);
+                cflat.extend_from_slice(&blk.cnn1);
+                cflat.extend_from_slice(&blk.cnn2);
+            }
+            let ik = dev.alloc(kv_bytes)?;
+            dev.htod_f32(&kflat, &ik, 0)?;
+            let iv = dev.alloc(kv_bytes)?;
+            dev.htod_f32(&vflat, &iv, 0)?;
+            let ic = dev.alloc(cnn_bytes)?;
+            dev.htod_f32(&cflat, &ic, 0)?;
+            let ck = dev.alloc(kv_bytes)?;
+            dev.be.dtod(&ik, 0, &ck, 0, kv_bytes)?;
+            let cv = dev.alloc(kv_bytes)?;
+            dev.be.dtod(&iv, 0, &cv, 0, kv_bytes)?;
+            let cc = dev.alloc(cnn_bytes)?;
+            dev.be.dtod(&ic, 0, &cc, 0, cnn_bytes)?;
+            init_kv_k.push(ik);
+            init_kv_v.push(iv);
+            init_cnn.push(ic);
+            kv_k.push(ck);
+            kv_v.push(cv);
+            cnn.push(cc);
+        }
+        let scratch = GpuFlowScratch::new(&dev, 64)?;
+        Ok(GpuFlow {
+            dev,
+            in_proj,
+            in_b,
+            blocks,
+            final_adaln,
+            final_adaln_b,
+            final_lin,
+            final_lin_b,
+            steps,
+            prompt_frames,
+            t: prompt_frames,
+            kv_k,
+            kv_v,
+            cnn,
+            init_kv_k,
+            init_kv_v,
+            init_cnn,
+            scratch,
+        })
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        let kv_bytes = DIT_BLOCKS * BLOCK_KV_ELEMS * 4;
+        let cnn_bytes = DIT_BLOCKS * BLOCK_CNN_ELEMS * 4;
+        for s in 0..self.steps {
+            self.dev
+                .be
+                .dtod(&self.init_kv_k[s], 0, &self.kv_k[s], 0, kv_bytes)?;
+            self.dev
+                .be
+                .dtod(&self.init_kv_v[s], 0, &self.kv_v[s], 0, kv_bytes)?;
+            self.dev
+                .be
+                .dtod(&self.init_cnn[s], 0, &self.cnn[s], 0, cnn_bytes)?;
+        }
+        self.t = self.prompt_frames;
+        Ok(())
+    }
+
+    fn trim(&mut self, prompt_frames: usize) -> Result<()> {
+        let limit = prompt_frames + 100;
+        if self.t <= limit {
+            return Ok(());
+        }
+        let t_old = self.t;
+        for s in 0..self.steps {
+            for bi in 0..DIT_BLOCKS {
+                let off = (bi * BLOCK_KV_ELEMS * 4) as u64;
+                self.dev.be.omni_est_trim(
+                    self.kv_k[s].addr() + off,
+                    2 * N_HEAD,
+                    EST_CAP,
+                    HEAD_DIM,
+                    t_old,
+                    limit,
+                    prompt_frames,
+                    100,
+                )?;
+                self.dev.be.omni_est_trim(
+                    self.kv_v[s].addr() + off,
+                    2 * N_HEAD,
+                    EST_CAP,
+                    HEAD_DIM,
+                    t_old,
+                    limit,
+                    prompt_frames,
+                    100,
+                )?;
+            }
+        }
+        self.t = limit;
+        Ok(())
+    }
+
+    fn ensure_scratch(&mut self, frames: usize) -> Result<()> {
+        if frames > self.scratch.cap {
+            let cap = frames.next_power_of_two().max(64);
+            self.scratch = GpuFlowScratch::new(&self.dev, cap)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_batch(
+        &self,
+        step: usize,
+        t: usize,
+        t_old: usize,
+        batch: usize,
+        cond: bool,
+    ) -> Result<()> {
+        let be: &dyn crate::backend::Backend = self.dev.be.as_ref();
+        let s = &self.scratch;
+        be.omni_dit_pack(s.inp.addr(), s.x.addr(), s.mu.addr(), s.spk.addr(), t, cond)?;
+        gemm_bias(
+            be,
+            &self.in_proj,
+            t,
+            320,
+            s.inp.addr(),
+            320,
+            s.h.addr(),
+            D_MODEL,
+            self.in_b.addr(),
+        )?;
+        for (bi, block) in self.blocks.iter().enumerate() {
+            be.gemm_dense(
+                &block.adaln,
+                1,
+                s.csilu.addr(),
+                D_MODEL,
+                s.adaln.addr(),
+                4608,
+                0,
+            )?;
+            be.bias_add(s.adaln.addr(), block.adaln_b.addr(), 1, 4608)?;
+            let ad = s.adaln.addr();
+            let p = |i: usize| ad + (i * 4) as u64;
+            // attention
+            be.omni_ln_mod(
+                s.h.addr(),
+                s.xn.addr(),
+                t,
+                D_MODEL,
+                0,
+                0,
+                p(512),
+                p(0),
+                1e-6,
+                0,
+                0.0,
+            )?;
+            gemm_bias(
+                be,
+                &block.q,
+                t,
+                D_MODEL,
+                s.xn.addr(),
+                D_MODEL,
+                s.q.addr(),
+                D_MODEL,
+                block.q_b.addr(),
+            )?;
+            gemm_bias(
+                be,
+                &block.k,
+                t,
+                D_MODEL,
+                s.xn.addr(),
+                D_MODEL,
+                s.k.addr(),
+                D_MODEL,
+                block.k_b.addr(),
+            )?;
+            gemm_bias(
+                be,
+                &block.v,
+                t,
+                D_MODEL,
+                s.xn.addr(),
+                D_MODEL,
+                s.v.addr(),
+                D_MODEL,
+                block.v_b.addr(),
+            )?;
+            let off = (bi * BLOCK_KV_ELEMS * 4) as u64;
+            let kc = self.kv_k[step].addr() + off;
+            let vc = self.kv_v[step].addr() + off;
+            be.omni_dit_kv_norm(
+                s.q.addr(),
+                s.k.addr(),
+                s.v.addr(),
+                kc,
+                vc,
+                block.qn_w.addr(),
+                block.qn_b.addr(),
+                block.kn_w.addr(),
+                block.kn_b.addr(),
+                t,
+                t_old,
+                batch,
+                N_HEAD,
+                HEAD_DIM,
+                EST_CAP,
+            )?;
+            be.omni_dit_attn(
+                s.q.addr(),
+                kc,
+                vc,
+                s.attn.addr(),
+                t,
+                t_old,
+                batch,
+                N_HEAD,
+                HEAD_DIM,
+                EST_CAP,
+                0.125,
+            )?;
+            gemm_bias(
+                be,
+                &block.proj,
+                t,
+                D_MODEL,
+                s.attn.addr(),
+                D_MODEL,
+                s.proj.addr(),
+                D_MODEL,
+                block.proj_b.addr(),
+            )?;
+            be.omni_gate_add(s.h.addr(), s.proj.addr(), p(1024), t * D_MODEL, D_MODEL)?;
+            // causal conv block
+            be.omni_ln_mod(
+                s.h.addr(),
+                s.cn.addr(),
+                t,
+                D_MODEL,
+                0,
+                0,
+                p(3584),
+                p(3072),
+                1e-6,
+                0,
+                0.0,
+            )?;
+            let c1_el = bi * BLOCK_CNN_ELEMS + batch * 1024;
+            let c1 = self.cnn[step].addr() + (c1_el * 4) as u64;
+            be.c2w_conv_im2col(
+                s.cn.addr(),
+                c1,
+                s.col.addr(),
+                t,
+                D_MODEL,
+                3,
+                1,
+                2,
+                3 * D_MODEL,
+            )?;
+            gemm_bias(
+                be,
+                &block.conv1,
+                t,
+                3 * D_MODEL,
+                s.col.addr(),
+                3 * D_MODEL,
+                s.xc.addr(),
+                D_MODEL,
+                block.conv1_b.addr(),
+            )?;
+            be.omni_ln_mod(
+                s.xc.addr(),
+                s.xc.addr(),
+                t,
+                D_MODEL,
+                block.ln_w.addr(),
+                block.ln_b.addr(),
+                0,
+                0,
+                1e-5,
+                1,
+                0.0,
+            )?;
+            be.dtod(
+                &s.cn,
+                (t - 2) * D_MODEL * 4,
+                &self.cnn[step],
+                c1_el * 4,
+                2 * D_MODEL * 4,
+            )?;
+            let c2_el = bi * BLOCK_CNN_ELEMS + 2048 + batch * 1024;
+            let c2 = self.cnn[step].addr() + (c2_el * 4) as u64;
+            be.c2w_conv_im2col(
+                s.xc.addr(),
+                c2,
+                s.col.addr(),
+                t,
+                D_MODEL,
+                3,
+                1,
+                2,
+                3 * D_MODEL,
+            )?;
+            gemm_bias(
+                be,
+                &block.conv2,
+                t,
+                3 * D_MODEL,
+                s.col.addr(),
+                3 * D_MODEL,
+                s.xconv.addr(),
+                D_MODEL,
+                block.conv2_b.addr(),
+            )?;
+            be.dtod(
+                &s.xc,
+                (t - 2) * D_MODEL * 4,
+                &self.cnn[step],
+                c2_el * 4,
+                2 * D_MODEL * 4,
+            )?;
+            be.omni_gate_add(s.h.addr(), s.xconv.addr(), p(4096), t * D_MODEL, D_MODEL)?;
+            // MLP
+            be.omni_ln_mod(
+                s.h.addr(),
+                s.mn.addr(),
+                t,
+                D_MODEL,
+                0,
+                0,
+                p(2048),
+                p(1536),
+                1e-6,
+                0,
+                0.0,
+            )?;
+            gemm_bias(
+                be,
+                &block.fc1,
+                t,
+                D_MODEL,
+                s.mn.addr(),
+                D_MODEL,
+                s.m1.addr(),
+                2048,
+                block.fc1_b.addr(),
+            )?;
+            be.omni_unary(s.m1.addr(), t * 2048, 0, 0.0)?;
+            gemm_bias(
+                be,
+                &block.fc2,
+                t,
+                2048,
+                s.m1.addr(),
+                2048,
+                s.m2.addr(),
+                D_MODEL,
+                block.fc2_b.addr(),
+            )?;
+            be.omni_gate_add(s.h.addr(), s.m2.addr(), p(2560), t * D_MODEL, D_MODEL)?;
+        }
+        be.gemm_dense(
+            &self.final_adaln,
+            1,
+            s.csilu.addr(),
+            D_MODEL,
+            s.final_adaln.addr(),
+            1024,
+            0,
+        )?;
+        be.bias_add(s.final_adaln.addr(), self.final_adaln_b.addr(), 1, 1024)?;
+        be.omni_ln_mod(
+            s.h.addr(),
+            s.final_h.addr(),
+            t,
+            D_MODEL,
+            0,
+            0,
+            s.final_adaln.addr() + (512 * 4) as u64,
+            s.final_adaln.addr(),
+            1e-6,
+            0,
+            0.0,
+        )?;
+        let out = if batch == 0 { s.d0.addr() } else { s.d1.addr() };
+        gemm_bias(
+            be,
+            &self.final_lin,
+            t,
+            D_MODEL,
+            s.final_h.addr(),
+            D_MODEL,
+            out,
+            N_MEL,
+            self.final_lin_b.addr(),
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        dit: &DiT,
+        x_init: &[f32],
+        frames: usize,
+        mu: &[f32],
+        spk: &[f32],
+        t_span: &[f32],
+        no_cfg: bool,
+    ) -> Result<Vec<f32>> {
+        ensure!(frames >= 2, "token2wav gpu: window of {frames} frames");
+        ensure!(
+            x_init.len() == frames * N_MEL && mu.len() == frames * N_MEL && spk.len() == N_MEL,
+            "token2wav gpu: input shapes {} / {} / {} for {frames} frames",
+            x_init.len(),
+            mu.len(),
+            spk.len()
+        );
+        let t_old = self.t;
+        ensure!(
+            t_old + frames <= EST_CAP,
+            "token2wav gpu: estimator cache overflow {} + {frames} > {EST_CAP}",
+            t_old
+        );
+        self.ensure_scratch(frames)?;
+        self.dev.htod_f32(x_init, &self.scratch.x, 0)?;
+        self.dev.htod_f32(mu, &self.scratch.mu, 0)?;
+        self.dev.htod_f32(spk, &self.scratch.spk, 0)?;
+        for step in 0..self.steps {
+            let t_cur = t_span[step];
+            let dt = t_span[step + 1] - t_cur;
+            let c_silu = silu(&dit.time_embed(t_cur));
+            self.dev.htod_f32(&c_silu, &self.scratch.csilu, 0)?;
+            self.forward_batch(step, frames, t_old, 0, true)?;
+            if no_cfg {
+                self.dev.be.omni_dit_update(
+                    self.scratch.x.addr(),
+                    self.scratch.d0.addr(),
+                    0,
+                    frames * N_MEL,
+                    dt,
+                    1.0,
+                    0.0,
+                    false,
+                )?;
+            } else {
+                self.forward_batch(step, frames, t_old, 1, false)?;
+                self.dev.be.omni_dit_update(
+                    self.scratch.x.addr(),
+                    self.scratch.d0.addr(),
+                    self.scratch.d1.addr(),
+                    frames * N_MEL,
+                    dt,
+                    1.7,
+                    0.7,
+                    true,
+                )?;
+            }
+        }
+        self.t = t_old + frames;
+        let mut mel = vec![0f32; frames * N_MEL];
+        self.dev.dtoh_f32(&self.scratch.x, 0, &mut mel)?;
+        Ok(mel)
     }
 }
 
@@ -1535,7 +2336,7 @@ fn run_session(
             out.extend(std::iter::repeat_n(0f32, 3840));
         }
         out.extend_from_slice(&speech);
-        flow.trim();
+        flow.trim()?;
         offset += 25;
     }
     let mel = flow.inference_chunk(&tokens[offset..], true, noise)?;
@@ -1582,9 +2383,32 @@ impl Token2Wav {
         })
     }
 
+    /// Open with the DiT flow estimator on the CUDA device (conformer encoder and HiFT stay on CPU).
+    pub fn open_gpu(dir: &Path, dev: Rc<GpuDev>) -> Result<Token2Wav> {
+        Self::open_gpu_seeded(dir, 42, dev)
+    }
+
+    pub fn open_gpu_seeded(dir: &Path, seed: u64, dev: Rc<GpuDev>) -> Result<Token2Wav> {
+        let mut flow = Flow::open(dir)?;
+        flow.enable_gpu(dev)?;
+        let hift = HiFT::open(&dir.join("causal_hift.gguf"))?;
+        Ok(Token2Wav {
+            flow,
+            hift,
+            noise: NoiseTable::seeded(seed ^ 0x5EED),
+            sine: SineTable::deterministic(seed ^ 0x51A7),
+            dirty: false,
+            voc: None,
+        })
+    }
+
+    pub fn gpu_active(&self) -> bool {
+        self.flow.gpu_active()
+    }
+
     fn reset_if_dirty(&mut self) -> Result<()> {
         if self.dirty {
-            self.flow.reset_caches();
+            self.flow.reset_caches()?;
             self.dirty = false;
         }
         self.voc = None;
@@ -1600,7 +2424,7 @@ impl Token2Wav {
 
     /// Start a streaming turn: restore the prompt caches and create a fresh vocoder stream.
     pub(crate) fn stream_reset(&mut self) -> Result<()> {
-        self.flow.reset_caches();
+        self.flow.reset_caches()?;
         self.dirty = false;
         self.voc = Some(VocState {
             st: self.hift.new_stream(),
@@ -1654,7 +2478,7 @@ impl Token2Wav {
                     out.extend(std::iter::repeat_n(0f32, 3840));
                 }
                 out.extend_from_slice(&sp);
-                self.flow.trim();
+                self.flow.trim()?;
             }
             for v in out.iter_mut() {
                 *v = v.clamp(-1.0, 1.0);

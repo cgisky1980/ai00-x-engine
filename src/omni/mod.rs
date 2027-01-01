@@ -6,6 +6,7 @@ pub mod audio;
 pub mod chat;
 mod dense;
 pub mod duplex;
+pub mod gpu;
 pub mod hift;
 pub mod mrope;
 pub mod prompt;

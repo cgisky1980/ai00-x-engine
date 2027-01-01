@@ -818,6 +818,43 @@ pub trait Backend: Send {
     fn c2w_post_conv(&self, _x: u64, _st: u64, _w: u64, _bias: u64, _y: u64, _t: usize, _ic: usize, _k: usize) -> anyhow::Result<()> {
         anyhow::bail!("{}: c2w_post_conv not implemented", self.name())
     }
+    /// MiniCPM-o TTS GPU helpers (CUDA today).
+    #[allow(clippy::too_many_arguments)]
+    fn omni_ln_mod(&self, _x: u64, _out: u64, _rows: usize, _n: usize, _w: u64, _b: u64, _scale: u64, _shift: u64, _eps: f32, _act: u32, _act_p: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_ln_mod not implemented", self.name())
+    }
+    fn omni_unary(&self, _x: u64, _n: usize, _kind: u32, _p: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_unary not implemented", self.name())
+    }
+    fn omni_gate_add(&self, _x: u64, _y: u64, _scale: u64, _n: usize, _cols: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_gate_add not implemented", self.name())
+    }
+    fn omni_rope_adj(&self, _x: u64, _rows: usize, _nh: usize, _hd: usize, _pos0: usize, _n_rot: usize, _base: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_rope_adj not implemented", self.name())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_talker_attn(&self, _q: u64, _kc: u64, _vc: u64, _out: u64, _rows: usize, _pos0: usize, _nh: usize, _hd: usize, _cap: usize, _scale: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_talker_attn not implemented", self.name())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_dit_kv_norm(&self, _q: u64, _k: u64, _v: u64, _kc: u64, _vc: u64, _qn_w: u64, _qn_b: u64, _kn_w: u64, _kn_b: u64, _t: usize, _t_old: usize, _batch: usize, _nh: usize, _hd: usize, _cap: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_dit_kv_norm not implemented", self.name())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_dit_attn(&self, _q: u64, _kc: u64, _vc: u64, _out: u64, _t: usize, _t_old: usize, _batch: usize, _nh: usize, _hd: usize, _cap: usize, _scale: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_dit_attn not implemented", self.name())
+    }
+    fn omni_dit_pack(&self, _inp: u64, _x: u64, _mu: u64, _spk: u64, _t: usize, _cond: bool) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_dit_pack not implemented", self.name())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_dit_update(&self, _x: u64, _d0: u64, _d1: u64, _n: usize, _dt: f32, _g0: f32, _g1: f32, _use_d1: bool) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_dit_update not implemented", self.name())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn omni_est_trim(&self, _kv: u64, _groups: usize, _cap: usize, _hd: usize, _t_old: usize, _t_new: usize, _head_rows: usize, _tail_rows: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: omni_est_trim not implemented", self.name())
+    }
     /// g = silu(min(g, lim)) * clamp(u, -lim, lim).
     /// NemoChonk recurrent layer, one token, after the conv: `mixed` (q, then r updates of k, then r of v), the raw
     /// `al` (h), `be` (r * h) and `gt` (h * dv) projections; updates the state `s` (h * dv rows of dk) and writes the

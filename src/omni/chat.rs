@@ -122,6 +122,11 @@ impl Omni {
         self.llm.is_gpu()
     }
 
+    /// A shared CUDA backend handle (same device/stream) for the speech modules, when the LLM runs on GPU.
+    pub fn gpu_backend(&self) -> Option<Box<dyn crate::backend::Backend>> {
+        self.llm.gpu_backend().and_then(|b| b.share().ok())
+    }
+
     pub fn n_embd(&self) -> usize {
         self.cfg.n_embd
     }
