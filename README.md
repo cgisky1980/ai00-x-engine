@@ -226,7 +226,7 @@ fn main() {
 | **简体中文** | [README](docs/zh/README.md) | [USAGE](docs/zh/USAGE.md) | [MODELS](docs/zh/MODELS.md) | [API](docs/zh/API.md) | [KVMEM](docs/zh/KVMEM.md) | [THANKS](docs/zh/THANKS.md) |
 | **English** | [README](docs/en/README.md) | [USAGE](docs/en/USAGE.md) | [MODELS](docs/en/MODELS.md) | [API](docs/en/API.md) | [KVMEM](docs/en/KVMEM.md) | [THANKS](docs/en/THANKS.md) |
 
-GUI 检测 / OCR（CUDA / Vulkan）见 [GUI-Vulkan.md](docs/GUI-Vulkan.md)；第三方声明与字体许可见 [NOTICE.md](NOTICE.md)。
+GUI 检测 / OCR（CUDA / Vulkan）见 [GUI-Vulkan.md](docs/GUI-Vulkan.md)；TTS 语音合成分步教程见 [docs/zh/TTS.md](docs/zh/TTS.md)；第三方声明与字体许可见 [NOTICE.md](NOTICE.md)。
 
 ## 许可 · License
 

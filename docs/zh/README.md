@@ -1,6 +1,6 @@
 [简体中文](README.md) · [English](../en/README.md) · [返回文档索引](../../README.md)
 
-[使用文档](USAGE.md) · [模型与模型库](MODELS.md) · [HTTP API](API.md) · [KVMem](KVMEM.md) · [致谢](THANKS.md)
+[使用文档](USAGE.md) · [TTS 语音合成教程](TTS.md) · [模型与模型库](MODELS.md) · [HTTP API](API.md) · [KVMem](KVMEM.md) · [致谢](THANKS.md)
 
 # Ai00-X Engine
 

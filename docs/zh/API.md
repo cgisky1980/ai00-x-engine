@@ -94,7 +94,7 @@ curl --data-binary @speech_16k_mono_f32.pcm \
 
 ### POST `/v1/tts`（`ai00-engine tts`，默认 `127.0.0.1:8092`）
 
-请求 JSON：
+分步入门、示例脚本与排错见 [TTS 语音合成教程](TTS.md)。请求 JSON：
 
 ```json
 {

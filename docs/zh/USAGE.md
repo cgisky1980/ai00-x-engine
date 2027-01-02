@@ -1,6 +1,6 @@
 [简体中文](USAGE.md) · [English](../en/USAGE.md) · [文档索引](../../README.md)
 
-[总览](README.md) · [模型与模型库](MODELS.md) · [HTTP API](API.md) · [KVMem](KVMEM.md) · [致谢](THANKS.md)
+[总览](README.md) · [TTS 语音合成教程](TTS.md) · [模型与模型库](MODELS.md) · [HTTP API](API.md) · [KVMem](KVMEM.md) · [致谢](THANKS.md)
 
 # 使用文档
 
@@ -143,6 +143,8 @@
   `AI00_TINYASR_BEAM`（默认 4，1 为贪婪最快）可调。协议细节与模型文件见 [API.md](API.md)。
 
 ### `tts`（Qwen3-TTS 与 mili-tts）
+
+分步入门、示例脚本与排错见 [TTS 语音合成教程](TTS.md)。
 
 `ai00-engine tts --model-dir DIR [--quant q4_k_m] [--addr 127.0.0.1:8092] [--gpu] [--ctx 8192]`
 
